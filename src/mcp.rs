@@ -58,6 +58,12 @@ const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key,
 
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
+/// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
+const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
+const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
+/// The layout of spaces an agent suggests (0.4.29, W195), after MODEL_RULES: the business's own side, a shared
+/// base, one space per customer built on it. Only suggested: the ops that do it wait for a person.
+const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading its own dataset), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`SpendGoogleDma`, not `AcmeSpendGoogleDma`), with the customer's dataset written `{{dataset}}` in each binding's table; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { dataset: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). If the user keeps them in one space, make each customer's table a kind of one entity (`extends`), as below.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -2165,8 +2171,12 @@ impl<'a> Server<'a> {
 
     /// `open_line` from the warnings themselves.
     fn open_line_of(diags: &[validate::Diag]) -> String {
+        // a layout of spaces to suggest (W195, 0.4.29) is said apart: nothing in it is wrong, and a person decides it
+        let (layout, rest): (Vec<validate::Diag>, Vec<validate::Diag>) = diags.iter().cloned().partition(|d| d.code == "W195");
+        let layout = Self::layout_line(&layout);
+        let diags = &rest[..];
         if diags.is_empty() {
-            return String::new();
+            return layout;
         }
         let n = |code: &str| diags.iter().filter(|d| d.code == code).count();
         let mut parts = Vec::new();
@@ -2195,7 +2205,18 @@ impl<'a> Server<'a> {
         }
         let more = seen.len().saturating_sub(names.len());
         let tail = if more > 0 { format!(" and {} more", crate::ontology::grouped(more)) } else { String::new() };
-        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n", parts.join(", "), names.join(", "), tail)
+        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n{}", parts.join(", "), names.join(", "), tail, layout)
+    }
+
+    /// The layout of spaces a summary suggests (W195, 0.4.29): the first two in their own words, for the agent to put
+    /// to the user. Nothing when there is none.
+    fn layout_line(layout: &[validate::Diag]) -> String {
+        if layout.is_empty() {
+            return String::new();
+        }
+        let said: Vec<String> = layout.iter().take(2).map(|d| format!("{}.", d.message.trim_end_matches('.'))).collect();
+        let more = if layout.len() > 2 { format!(" ({} more like these.)", layout.len() - 2) } else { String::new() };
+        format!("{} {}{} Suggest the layout to the user: one internal space for the business's own side, a shared base for what every customer has in common, and a space per customer built on it; {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
     }
 
     fn summary_text(ont: &Ontology, budget: usize) -> String {
@@ -3187,8 +3208,10 @@ impl<'a> Server<'a> {
                 if let Some(t) = out["content"][0]["text"].as_str().map(str::to_string) {
                     const HEAD: &str = "\n\nStill wrong in how this space is modelled:";
                     const TAIL: &str = "fix these in it too.\n";
-                    if let Some(i) = t.find(HEAD) {
-                        let end = t[i..].find(TAIL).map(|k| i + k + TAIL.len()).unwrap_or(t.len());
+                    // and the layout of spaces said after it (W195), when there is one
+                    let block = |head: &str, tail: &str| t.find(head).map(|i| (i, t[i..].find(tail).map(|k| i + k + tail.len()).unwrap_or(t.len())));
+                    let spans: Vec<(usize, usize)> = [block(HEAD, TAIL), block(LAYOUT_HEAD, LAYOUT_TAIL)].into_iter().flatten().collect();
+                    if let (Some(i), Some(end)) = (spans.iter().map(|s| s.0).min(), spans.iter().map(|s| s.1).max()) {
                         let whole = validate::open_in_model(self.ont);
                         let shown: Vec<validate::Diag> = validate::open_in_model(&p.public.ont).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
                         out["content"][0]["text"] = json!(format!("{}{}{}", &t[..i], Self::open_line_of(&shown), &t[end..]));
@@ -5008,7 +5031,7 @@ impl Hub<'_> {
             LARGE_SPACE,
             self.reads_words(),
             if self.mine.is_some() { ", then saved to your person's branch, which you read at once; the person publishes it" } else if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
-            [MODEL_RULES, if self.tools.has("list_templates") { TEMPLATES_RULE } else { "" }].concat(),
+            [MODEL_RULES, if self.tools.has("list_templates") { TEMPLATES_RULE } else { "" }, SPACES_RULE].concat(),
             KINDS_RULE,
             FILE_RECIPE,
             REFERENCES_RULE,
@@ -5780,6 +5803,8 @@ mod tests {
         hub.can_propose = true;
         let full = words(&mut hub);
         assert!(full.contains(super::MODEL_RULES) && full.contains(super::KINDS_RULE) && !full.contains(super::KINDS_READ), "{}", full);
+        // 0.4.29: the layout of spaces is for a connection that may suggest it, never for one that only reads
+        assert!(full.contains(super::SPACES_RULE) && !read.contains(super::SPACES_RULE) && !read.contains("split_space"), "{}", read);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -24,6 +24,40 @@ None. Every pinned verdict holds.
 - **A customer key's answers are made nameless word by word**: Lorefile's own sentences have plain forms, and its name anywhere else, a space's own text included, is sent as "this server". A space whose own descriptions name Lorefile is therefore changed in what a customer key reads.
 - **A private definition asked for by its exact name** is answered as one that isn't shown, as for any caller without private definitions: a customer who guesses a private name learns that something by that name is hidden.
 
+<!-- 0.4.29 part 2 -->
+
+An AI suggests a space for each customer. When one space holds the business's own definitions beside a customer's (an agency's retainers and invoices beside `AcmeOrders`, `AcmeSpendGoogleDma` and ten more), an AI connected over MCP now suggests a better layout on its own: one internal space for the business's own side, a shared base for what every customer has in common, and one space per customer that builds on it. It only suggests: the ops that do it wait for a person. The file format is still 5, no check's verdict changes, and one warning is added (W195).
+
+### Upgrading from 0.4.28
+
+- Nothing to do. `lorefile validate`, `summary` and a save's answer may now name W195, a warning (format 5 is frozen): a space that validated before validates now.
+- **MCP**: the instructions an AI that may suggest gets at `initialize` gain one passage, after the modelling rules (a connection that only reads doesn't get it). `summary` may add a line of its own after what is still wrong, "A layout of spaces to suggest (W195): …". A save's answer lists W195 in `diagnostics` with its `fix`, as a question (like W177 to W180), never in `still_open`.
+
+### New: a space per customer, suggested
+
+```
+BEFORE (0.4.28)                                 AFTER
+agency-ops: Retainer, Invoice, Engagement,      The AI, on its own: "agency-ops holds Acme's 12 entities beside your
+  AcmeOrders, AcmeSpendGoogleDma … (12 Acme)      own. Shall I suggest a space for Acme, built on a shared base?"
+validate: 0 warnings. No AI suggested            W195: 12 entities start with `Acme` (…) and read one dataset: they look
+  separating them.                                like one customer's … (`split_space`)
+                                                 On a yes: split_space → waits for a person, then Publish
+```
+
+- **The instructions say when and how**: when some definitions belong to one customer, brand, store, region or tenant the business serves, suggest the layout and never make it unasked; name the base's entities for what they are (`SpendGoogleDma`, not `AcmeSpendGoogleDma`), with the customer's dataset written `{{dataset}}` in each binding's table; give each customer a space with `uses: [{ space: <base> }]` and its own `params: { dataset: … }`; once the user agrees, send `split_space` or `move`, never an add in one space and a delete in another. If the user keeps them in one space, each customer's table is a kind of one entity (`extends`), as before.
+- **W195** says when a space looks like that, with a fix that says the same: five or more of the space's own entities whose names start with one word that names nothing else, beside other entities, when the space writes that word as a name: with a capital in the middle of a sentence more often than in lower case, or in the dataset they read or in a client's row ("12 entities start with `Acme` … and read one dataset: they look like one customer's"), or one shape defined under two customers' names, each starting two entities or more ("`AcmeOrders` has the same fields as `GlobexOrders` …: define `Orders` once in a shared base"). An area's word, an entity's name, a plain word (`Daily`, `Raw`, `Client`), a system the business reads (`Shopify`, a shipped pack, a kind of source, one of the space's sources) the space's own name, and a word the space writes in lower case (`GateAssignment` beside "one gate assignment") stay quiet, and so do a space of one customer's entities alone, what a base brings, and retired and private entities.
+- **A question, never a fix**: the save's answer says to look and never to change something only to silence it, and the corrected suggestion is never sent round again for W195 alone.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds. W195 is a new warning from `validate`, never an error. No shipped example, pack or business template has it.
+
+### Known issues
+
+- **There is no way yet to say "these stay here".** When the user declines, W195 stays in `validate` and `summary`; the AI is told not to ask again in that conversation, but a new conversation may suggest it again.
+- **The first words are told apart by lists and by how the space writes them**: plain words and well-known systems, and a word written as a name. A system the lists don't know, written with a capital ("rows from Recharge") and with five entities named after it, is taken for a customer; the AI suggests, and the user says no. A customer's name that nothing writes as a name (no description, binding or row says it) is not found.
+- The known issues of 0.4.28 still hold.
+
 ## 0.4.28 (2026-12-20)
 
 The Entities list folds by area. In Build › Entities, each area heading and sub-area heading with entities in it is now a button: click it, or press Enter or Space on it, to fold or open it. A space with a single heading (one area, or none) has nothing to fold, and while a filter is typed the headings are plain. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.

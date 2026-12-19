@@ -1,0 +1,259 @@
+//! W195 (0.4.29): definitions that look like one customer's, kept beside the rest of a space. It speaks for five
+//! or more of the space's own entities named after one customer, and for one shape defined under two customers'
+//! names; it stays quiet for ordinary first words (an area, an entity, a plain word, a system, the space's own
+//! name), for a space of one customer's entities alone, and for what a base brings, a retired or a private entity.
+//! Every name is made up (Acme, Globex, Initech, Northwind).
+
+use crate::ontology::Ontology;
+use std::path::PathBuf;
+
+fn folder(files: &[(&str, &str)]) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("lorefile-layout-{}-{}", std::process::id(), n));
+    let _ = std::fs::remove_dir_all(&d);
+    for (rel, text) in files {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    d
+}
+
+/// The W195 warnings of the space in `dir`, as "subject: message".
+fn said_in(dir: &std::path::Path) -> Vec<String> {
+    let ont = Ontology::from_raw(crate::loader::load(dir).unwrap());
+    super::validate(&ont).diags.into_iter().filter(|d| d.code == "W195").map(|d| d.subject.map(|s| s.name).unwrap_or_default() + ": " + &d.message).collect()
+}
+
+fn said(files: &[(&str, &str)]) -> Vec<String> {
+    let d = folder(files);
+    let out = said_in(&d);
+    let _ = std::fs::remove_dir_all(&d);
+    out
+}
+
+/// One entity's file, keyed by `id`, with its other fields and an optional binding. Its description names the first
+/// word of its name as a name, the way a customer's entities are described ("… for Acme, as its shop exports them").
+fn entity(name: &str, fields: &str, binding: Option<&str>) -> (String, String) {
+    let first: String = name.chars().take(1).chain(name.chars().skip(1).take_while(|c| !c.is_uppercase())).collect();
+    described(name, &format!("The rows of {} for {}, as its shop exports them.", name, first), fields, binding)
+}
+
+/// `entity` with its own description.
+fn described(name: &str, description: &str, fields: &str, binding: Option<&str>) -> (String, String) {
+    let source = binding.map(|b| format!("source: {{ connection: ops_wh, table: {} }}\n", b)).unwrap_or_default();
+    (format!("types/{}.yaml", name.to_lowercase()), format!("entity: {}\ndescription: {}\nproperties: {{ id: {{ type: string, key: true }}, {} }}\n{}", name, description, fields, source))
+}
+
+/// The business's own side: what any space of an agency holds beside its customers'.
+fn internal() -> Vec<(String, String)> {
+    vec![
+        ("ontology.yaml".into(), "name: agency-ops\nformat: 5\n".into()),
+        ("sources/ops_wh.yaml".into(), "connection: ops_wh\nkind: bigquery\ndataset: ops\n".into()),
+        entity("Retainer", "monthly_fee: number", None),
+        entity("Invoice", "amount: number", None),
+        entity("Engagement", "started_on: date", None),
+    ]
+}
+
+const ACME: [(&str, &str); 6] = [
+    ("AcmeOrders", "total: number"),
+    ("AcmeSpendGoogleDma", "date: date, dma: string, spend: number"),
+    ("AcmeSpendMetaDaily", "date: date, spend: number"),
+    ("AcmeSessions", "date: date, sessions: integer"),
+    ("AcmeRefunds", "amount: number"),
+    ("AcmeCustomers", "email_domain: string"),
+];
+
+fn with(mut files: Vec<(String, String)>, more: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    files.extend(more);
+    files
+}
+
+fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+}
+
+#[test]
+fn five_entities_named_after_one_customer_beside_the_rest_are_said_once() {
+    let files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, Some(&format!("acme_marketing.{}", n.to_lowercase())))));
+    let w = said(&borrowed(&files));
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert_eq!(
+        w[0],
+        "AcmeCustomers: 6 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more) and read one dataset: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. A space for that customer, built on a shared base, keeps them apart (`split_space`)"
+    );
+    // not bound yet: the names alone say it
+    let files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None)));
+    let w = said(&borrowed(&files));
+    assert!(w.len() == 1 && w[0].contains("start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more): they look like one customer's"), "{:?}", w);
+    // bound to one source, no dataset in the tables or the source: one source
+    let mut files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, Some(&n.to_lowercase()))));
+    files[1].1 = "connection: ops_wh\nkind: bigquery\n".into();
+    assert!(said(&borrowed(&files))[0].contains("and 3 more) and read one source: "));
+}
+
+#[test]
+fn the_fix_suggests_the_layout_and_names_the_ops() {
+    let d = super::Diag { level: super::Level::Warning, code: "W195", message: String::new(), file: String::new(), subject: None, pair: None };
+    let fix = super::fix_for(&d).unwrap();
+    for part in ["Tell the user", "change nothing unless they agree", "One internal space", "`SpendGoogleDma`, not `AcmeSpendGoogleDma`", "`{{dataset}}`", "`uses: [{ space: <base> }]`", "`split_space", "`move", "Never an add in one space and a delete in another", "don't ask again"] {
+        assert!(fix.contains(part), "{:?} in {}", part, fix);
+    }
+    assert!(!super::agent_fixes(&d), "the agent suggests it: it never fixes it by itself");
+    assert!(crate::self_check::asks(&d), "a question for the person, never sent round again for it alone");
+}
+
+#[test]
+fn fewer_than_five_or_nothing_else_beside_them_is_quiet() {
+    let files = with(internal(), ACME.iter().take(4).map(|(n, f)| entity(n, f, None)));
+    assert!(said(&borrowed(&files)).is_empty());
+    // a space holding one customer's entities alone is already that customer's
+    let mut files: Vec<(String, String)> = vec![("ontology.yaml".into(), "name: reporting\nformat: 5\n".into())];
+    files.extend(ACME.iter().map(|(n, f)| entity(n, f, None)));
+    assert!(said(&borrowed(&files)).is_empty());
+    // a space named after the customer is its space
+    let mut files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None)));
+    files[0].1 = "name: client-acme\nformat: 5\n".into();
+    assert!(said(&borrowed(&files)).is_empty());
+}
+
+/// Ordinary first words: a system the business reads, a plain word, an entity's name, an area's word, a source.
+#[test]
+fn ordinary_first_words_are_quiet() {
+    let rests = ["Orders", "Refunds", "Customers", "Sessions", "Payouts", "Disputes"];
+    for (word, extra) in [
+        ("Shopify", None),
+        ("Stripe", None),
+        ("Daily", None),
+        ("Raw", None),
+        ("Campaign", None),
+        ("Ledger", Some(("types/ledger.yaml", "entity: Ledger\ndescription: The books.\nproperties: { id: { type: string, key: true } }\n"))),
+        ("Finance", Some(("ontology.yaml", "name: agency-ops\nformat: 5\nareas:\n  - name: Finance\n"))),
+        ("Northwind", Some(("sources/northwind.yaml", "connection: northwind\nkind: postgres\n"))),
+    ] {
+        let mut files = with(internal(), rests.iter().map(|r| entity(&format!("{}{}", word, r), "n: number", None)));
+        if let Some((path, text)) = extra {
+            files.retain(|(p, _)| p != path);
+            files.push((path.into(), text.into()));
+        }
+        assert!(said(&borrowed(&files)).is_empty(), "{} is an ordinary first word", word);
+    }
+}
+
+/// A word the space writes as a plain word, or never as a name, is no customer's: an airport's `GateAssignment`,
+/// `GateSchedule` … beside "One gate assignment". A row or the dataset read says it is one.
+#[test]
+fn a_word_never_written_as_a_name_is_quiet() {
+    let rests = ["Assignment", "Schedule", "Event", "Record", "Request", "Inspection"];
+    let nouns = |text: &dyn Fn(&str) -> String, binding: &dyn Fn(&str) -> Option<String>| with(internal(), rests.iter().map(|r| described(&format!("Gate{}", r), &text(r), "n: number", binding(r).as_deref())));
+    let plain = |r: &str| format!("One gate {} at the airport.", r.to_lowercase());
+    assert!(said(&borrowed(&nouns(&plain, &|_| None))).is_empty());
+    // a capital at the start of a sentence says nothing
+    assert!(said(&borrowed(&nouns(&|r| format!("Gate {} rows.", r.to_lowercase()), &|_| None))).is_empty());
+    // in lower case more often than with a capital: still a plain word
+    let mostly = |r: &str| if r == "Event" { "Kept for the Gate team.".to_string() } else { plain(r) };
+    assert!(said(&borrowed(&nouns(&mostly, &|_| None))).is_empty());
+    // never in lower case, and in the dataset its entities read, or in a row: a name
+    let bare = |r: &str| format!("{} rows.", r);
+    assert!(said(&borrowed(&nouns(&bare, &|_| None))).is_empty(), "nothing says it is a name");
+    assert_eq!(said(&borrowed(&nouns(&bare, &|r| Some(format!("gate_marketing.{}", r.to_lowercase()))))).len(), 1);
+    let mut files = nouns(&bare, &|_| None);
+    files.push(("types/client.yaml".into(), "entity: Client\ndescription: Who the agency works for.\nproperties: { client_id: { type: string, key: true } }\ninstances:\n  - { client_id: gate }\n".into()));
+    assert_eq!(said(&borrowed(&files)).len(), 1, "a client's row");
+    // the same in backticks is code
+    assert!(said(&borrowed(&nouns(&|r| format!("{} rows of `Gate`, for the `Gate` team.", r), &|_| None))).is_empty());
+}
+
+#[test]
+fn what_a_base_brings_a_retired_or_a_private_entity_is_never_counted() {
+    // the customer's entities come from a base beside the space: they are the base's, not this space's
+    let mut files: Vec<(String, String)> = vec![("base/ontology.yaml".into(), "name: reporting\nformat: 5\n".into())];
+    for (n, f) in ACME {
+        let (p, t) = entity(n, f, None);
+        files.push((format!("base/{}", p), t));
+    }
+    for (p, t) in internal() {
+        let t = if p == "ontology.yaml" { "name: agency-ops\nformat: 5\nuses:\n  - { space: base }\n".to_string() } else { t };
+        files.push((format!("main/{}", p), t));
+    }
+    let d = folder(&borrowed(&files));
+    let ont = Ontology::from_raw(crate::loader::load(&d.join("main")).unwrap());
+    assert!(ont.types.contains_key("AcmeOrders"), "the base's entities are read in main");
+    assert!(said_in(&d.join("main")).is_empty() && said_in(&d.join("base")).is_empty());
+    let _ = std::fs::remove_dir_all(&d);
+    // a retired one is not counted: five left in use, then four
+    let retire = |files: &mut Vec<(String, String)>, name: &str| {
+        let f = files.iter_mut().find(|(p, _)| *p == format!("types/{}.yaml", name.to_lowercase())).unwrap();
+        f.1.push_str("retired: { since: 2026-11-03, use: Invoice, reason: Folded into invoices. }\n");
+    };
+    let mut files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None)));
+    retire(&mut files, "AcmeRefunds");
+    assert!(said(&borrowed(&files))[0].starts_with("AcmeCustomers: 5 entities start with `Acme`"));
+    retire(&mut files, "AcmeSessions");
+    assert!(said(&borrowed(&files)).is_empty());
+    // a private one is never counted or named
+    let mut files = with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None)));
+    files.push(entity("AcmeAaaMarginPlan", "margin: number", None));
+    files.last_mut().unwrap().1.push_str("private: true\n");
+    let w = said(&borrowed(&files));
+    assert!(w.len() == 1 && w[0].starts_with("AcmeCustomers: 6 entities start with `Acme`") && !w[0].contains("MarginPlan"), "{:?}", w);
+}
+
+#[test]
+fn one_shape_under_two_customers_names_is_said_once_for_the_pair() {
+    let shapes = |word: &str| vec![entity(&format!("{}SpendGoogleDma", word), "date: date, dma: string, spend: number", None), entity(&format!("{}Orders", word), "total: number, placed_on: date", None)];
+    let files = with(with(internal(), shapes("Acme")), shapes("Globex"));
+    let w = said(&borrowed(&files));
+    assert_eq!(w.len(), 1, "{:?}", w);
+    assert_eq!(
+        w[0],
+        "AcmeOrders: `AcmeOrders` has the same fields as `GlobexOrders`, and 1 more of their entities match the same way: `Acme` and `Globex` look like two customers (or brands, stores or regions) with one shape. Define `Orders` once in a shared base, with each one's dataset as a `{{dataset}}` param, and give each a space that builds on it (`split_space`, `move`)"
+    );
+    // three customers: one warning names all three
+    let files = with(with(with(internal(), shapes("Acme")), shapes("Globex")), shapes("Initech"));
+    let w = said(&borrowed(&files));
+    assert!(w.len() == 1 && w[0].contains(": `Acme`, `Globex` and `Initech` look like several customers"), "{:?}", w);
+    // with five of one customer's: both are said
+    let files = with(with(internal(), ACME.iter().map(|(n, f)| entity(n, f, None))), [entity("GlobexSpendGoogleDma", "date: date, dma: string, spend: number", None), entity("GlobexOrders", "total: number", None)]);
+    let w = said(&borrowed(&files));
+    assert!(w.len() == 2 && w[0].contains("6 entities start with `Acme`") && w[1].contains("`AcmeOrders` has the same fields as `GlobexOrders`"), "{:?}", w);
+}
+
+#[test]
+fn other_shapes_under_two_words_are_quiet() {
+    // one entity under each word: W116 already says it
+    let files = with(internal(), [entity("AcmeSpendGoogleDma", "date: date, spend: number", None), entity("GlobexSpendGoogleDma", "date: date, spend: number", None)]);
+    assert!(said(&borrowed(&files)).is_empty());
+    // different fields
+    let files = with(internal(), [entity("AcmeSpend", "date: date, spend: number", None), entity("AcmeOrders", "total: number", None), entity("GlobexSpend", "week: date, cost: number, clicks: integer", None), entity("GlobexOrders", "count: integer", None)]);
+    assert!(said(&borrowed(&files)).is_empty());
+    // kinds of one entity, each with its own table: the shape of one space that reads both side by side
+    let mut files = with(internal(), [entity("SpendGoogleDma", "date: date, dma: string, spend: number", None)]);
+    for word in ["Acme", "Globex"] {
+        files.push((format!("types/{}_spend.yaml", word.to_lowercase()), format!("entity: {}SpendGoogleDma\ndescription: d\nextends: SpendGoogleDma\nsource: {{ connection: ops_wh, table: {}.spend }}\n", word, word.to_lowercase())));
+        files.push(entity(&format!("{}Orders", word), if word == "Acme" { "total: number" } else { "count: integer" }, None));
+    }
+    assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
+    // plain words with one shape (a day's and a month's numbers)
+    let files = with(internal(), [entity("DailySales", "date: date, total: number", None), entity("DailySpend", "date: date, spend: number", None), entity("MonthlySales", "date: date, total: number", None), entity("MonthlySpend", "date: date, spend: number", None)]);
+    assert!(said(&borrowed(&files)).is_empty());
+}
+
+/// Every shipped example and pack (and the demos) holds no W195: none of them mixes one customer's definitions
+/// with the rest. The business templates are checked clean, every combination, by tests/templates.rs.
+#[test]
+fn no_shipped_example_or_pack_has_it() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut seen = 0;
+    for top in ["examples", "packs", "demos"] {
+        for e in std::fs::read_dir(root.join(top)).into_iter().flatten().flatten() {
+            if e.path().join("ontology.yaml").exists() {
+                assert!(said_in(&e.path()).is_empty(), "{}: {:?}", e.path().display(), said_in(&e.path()));
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen >= 15, "{}", seen);
+}
