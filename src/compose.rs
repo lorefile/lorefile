@@ -125,10 +125,30 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
     out
 }
 
+/// The folder beside the space in `root` that `uses: [{ space: name }]` names (the 0.4.29 security review, B1): a folder
+/// of the same folder whose name, as that folder lists it, is `name` byte for byte, and that holds `ontology.yaml` or
+/// `ontology.yml`. Never a spelling this computer's own files take for the same folder (another case, another Unicode
+/// form of a letter, a letter that folds to another, a trailing dot or slash, a path into it), so a space is read
+/// only by the exact name every check reads it by (`workspace::bases_of`, the internal mark, access per space). `None`
+/// for anything else: the load says there is no such space.
+pub(crate) fn beside(root: &Path, name: &str) -> Option<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name.contains("..") || name.contains(['/', '\\']) || Path::new(name).is_absolute() {
+        return None;
+    }
+    let parent = root.parent()?;
+    let listed = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    let dir = parent.join(name);
+    if !crate::spaces::has_manifest(&dir) {
+        return None;
+    }
+    std::fs::read_dir(listed).ok()?.flatten().any(|e| e.file_name().as_encoded_bytes() == name.as_bytes()).then_some(dir)
+}
+
 /// The sibling space folders `root` is read with: each `uses: [{space: ..}]` of its manifest, and
 /// of those spaces' manifests, at most MAX_DEPTH deep, each folder once, in the order found.
-/// The same naming rule as `used_files`: no `..`, not absolute, `root.parent().join(name)`, and
-/// the folder holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
+/// The same naming rule as `used_files` (`beside`): a folder of the same folder, named exactly so,
+/// that holds `ontology.yaml` or `ontology.yml`. A pack is skipped. A manifest that does
 /// not parse gives no folders (the load says why).
 pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
     // a space in a bucket or a host reads nothing beside its folder, which may be somebody else's
@@ -141,10 +161,8 @@ pub fn base_dirs(root: &Path) -> Vec<PathBuf> {
         let Some(uses) = manifest.get("uses").and_then(|u| u.as_sequence()) else { return vec![] };
         uses.iter()
             .filter(|u| u.get("pack").is_none())
-            .filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(str::trim))
-            .filter(|s| !s.is_empty() && !s.contains("..") && !Path::new(s).is_absolute())
-            .filter_map(|s| root.parent().map(|p| p.join(s)))
-            .filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists())
+            .filter_map(|u| u.get("space").and_then(|s| s.as_str()))
+            .filter_map(|s| beside(root, s))
             .collect()
     }
     fn walk(root: &Path, depth: usize, out: &mut Vec<PathBuf>, top: &Path) {
@@ -219,7 +237,7 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
         }
         (None, Some(s)) => {
             let s = s.trim();
-            if s.contains("..") || Path::new(s).is_absolute() {
+            if s.contains("..") || s.contains(['/', '\\']) || Path::new(s).is_absolute() {
                 return Err(format!("`uses: {{space: {}}}` names a space beside this one by its folder name", s));
             }
             // a space kept in a store (#72) has no folder beside it: it uses packs only
@@ -232,7 +250,8 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
                 return Err(format!("`uses: {{space: {}}}`: there is no space `{}` beside this one on this server; a space kept in a bucket, or opened by a host among other people's, uses packs only", s, s));
             }
             // and one whoever reads may read through it (access per space): any other answers as one that isn't there
-            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).filter(|d| crate::rules::may_read_beside(root, d)).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
+            // by its exact name only (`beside`): a spelling the computer's files fold to another folder's is no space
+            let dir = beside(root, s).filter(|d| crate::rules::may_read_beside(root, d)).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();
             for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();
@@ -766,7 +785,7 @@ fn apply_at(raw: &mut Raw, root: &Path, depth: usize, chain: &mut Vec<String>, o
         // its own bases, whose areas come up with it
         used.manifest = used_manifest;
         if used.manifest.as_ref().map(|m| !m.uses.is_empty()).unwrap_or(false) {
-            let base_root = u.space.as_deref().and_then(|s| root.parent().map(|p| p.join(s.trim()))).unwrap_or_else(|| root.to_path_buf());
+            let base_root = u.space.as_deref().and_then(|s| beside(root, s)).unwrap_or_else(|| root.to_path_buf());
             chain.push(label.clone());
             apply_at(&mut used, &base_root, depth + 1, chain, Some(&label));
             chain.pop();

@@ -1156,7 +1156,8 @@ fn on_main(root: &std::path::Path) -> Saved {
         let s = saved_names(&d);
         out.uses.extend(s.uses.iter().cloned());
         out.refs.extend(s.refs.iter().cloned());
-        todo.extend(s.uses.iter().filter(|u| !u.contains("..") && !std::path::Path::new(u.as_str()).is_absolute()).filter_map(|u| d.parent().map(|p| p.join(u))).filter(|b| crate::spaces::has_manifest(b)));
+        // each base by its exact name, as the loader reads it (`compose::beside`)
+        todo.extend(s.uses.iter().filter_map(|u| crate::compose::beside(&d, u)));
         seen.push(d);
     }
     out

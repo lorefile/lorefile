@@ -423,3 +423,46 @@ fn a_customer_key_answers_through_an_app_that_signs_people_in() {
     assert_eq!(with(addr, &maker, "POST", "/api/keys/globex/revoke", None).status, 200);
     assert_eq!(call(addr, &key, "summary", json!({})).status, 401);
 }
+
+/// The 0.4.29 security review, B1: a `uses:` entry spelled so this computer's own files take it for an internal space's
+/// folder (another case, another Unicode form of the same letter, a letter that folds to another, a slash) never reads
+/// that space. On macOS and Windows the folder opens by any such spelling; the space is read only by the exact name every
+/// check reads it by, so the key is refused, or reads nothing of it.
+#[test]
+fn a_spelling_the_disk_takes_for_an_internal_folder_never_reaches_it() {
+    for (internal, spelt) in [
+        ("acm\u{e9}", "ACM\u{c9}"),
+        ("acm\u{e9}", "acme\u{301}"),
+        ("acme-staff", "acme-\u{17f}taff"),
+        ("kpi", "\u{212a}pi"),
+        ("acme", "ACME"),
+        ("acme", "acme/"),
+        ("acme", "./acme"),
+    ] {
+        let f = acme("spelt");
+        if internal != "acme" {
+            put(&f.0, &format!("{}/ontology.yaml", internal), &format!("name: {}\nformat: 5\ndescription: Kept to the operator.\n", internal));
+            put(&f.0, &format!("{}/types/retainer.yaml", internal), &format!("entity: Retainer\ndescription: What a customer pays every month, the {} included.\nproperties:\n  retainer_id: {{ type: string, key: true, description: Its id. }}\n", ACME_WORD));
+            Workspace::open(&f.0).unwrap().set_internal(internal, true, "Dana").unwrap();
+        }
+        put(&f.0, "customer-globex/ontology.yaml", &format!("name: customer-globex\nformat: 5\ndescription: Globex's numbers.\nuses:\n  - {{ space: customer-base }}\n  - {{ space: {} }}\n", serde_json::to_string(spelt).unwrap()));
+        let server = start(&f);
+        let addr = server.addr();
+        let maker = maker(&f);
+        let made = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex" })));
+        // refused (it builds on the internal space), or made for a space that reads nothing of it
+        assert!(made.status == 409 || made.status == 200, "{:?}: {} {}", spelt, made.status, made.body);
+        assert!(!made.body.contains(ACME_WORD), "{:?}: {}", spelt, made.body);
+        if made.status == 409 {
+            continue;
+        }
+        let key = made.json()["key"].as_str().unwrap().to_string();
+        let described = call(addr, &key, "describe", json!({ "name": "Retainer" }));
+        assert!(described.body.contains("Nothing named 'Retainer'"), "{:?} reached {}: {}", spelt, internal, described.body);
+        for r in [described, call(addr, &key, "search", json!({ "q": &ACME_WORD[..8] })), call(addr, &key, "list", json!({ "kind": "entity" })), call(addr, &key, "summary", json!({}))] {
+            assert!(!r.body.contains(ACME_WORD) && !r.body.contains("\"Retainer\"") && !r.body.contains("- Retainer"), "{:?} reached {}: {}", spelt, internal, r.body);
+        }
+        let sees = with(addr, &maker, "GET", "/api/keys/globex", None);
+        assert!(!sees.body.contains(ACME_WORD) && !sees.body.contains(&format!("\"space\":\"{}\"", internal)), "{:?}: {}", spelt, sees.body);
+    }
+}
