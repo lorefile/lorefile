@@ -1387,7 +1387,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lorefile"
-version = "0.4.27"
+version = "0.4.28"
 dependencies = [
  "anyhow",
  "calamine",
@@ -1422,7 +1422,7 @@ dependencies = [
 
 [[package]]
 name = "lorefile-node"
-version = "0.4.27"
+version = "0.4.28"
 dependencies = [
  "lorefile",
  "napi",

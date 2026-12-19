@@ -365,6 +365,8 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let mut choices_out: Option<Json> = None;
     // the Sources page's chips (0.4.17): how many places of each kind the other filters leave
     let mut places_out: Option<Json> = None;
+    // the Entities list's folded areas (`fold=`): each heading and the row it sits before
+    let mut folded_out: Option<Json> = None;
 
     let (kind, total, mut rows): (String, usize, Vec<Json>) = match word.as_str() {
         "file" | "files" => {
@@ -461,6 +463,14 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             if !retired.is_empty() {
                 names.sort_by_key(|n| retired_tag(n).is_some());
             }
+            // the Entities list folds by area (0.4.28): every area's count first, then the folded ones' rows left out
+            if k == Listed::Entity {
+                let (g, f) = entity_folds(ont, &areas, &mut names, param(p, "groups") == Some("1"), param(p, "fold"))?;
+                if let Some(g) = g {
+                    groups_out = Some(json!({ "groups": g }));
+                }
+                folded_out = f;
+            }
             if let Some(want) = param(p, "at") {
                 // a word with two meanings is listed as `word=Meaning`: a search hit names the word
                 at = Some(names.iter().position(|n| n == want).or_else(|| if k == Listed::Word { names.iter().position(|n| n.rsplit_once('=').map(|(t, _)| t == want).unwrap_or(false)) } else { None }));
@@ -550,7 +560,12 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
     let mut j = json!({ "kind": kind, "total": total, "offset": offset, "limit": limit, "next": next, "rows": rows });
     if let Some(g) = groups_out {
         j["groups"] = g["groups"].clone();
-        j["outside"] = g["outside"].clone();
+        if let Some(o) = g.get("outside") {
+            j["outside"] = o.clone();
+        }
+    }
+    if let Some(f) = folded_out {
+        j["folded"] = f;
     }
     if let Some(at) = at {
         j["at"] = json!(at);
@@ -603,6 +618,73 @@ fn sort(ont: &Ontology, k: Listed, areas: &Areas, names: &mut Vec<String>, by: O
         }
         _ => {}
     }
+}
+
+/// The Entities list folds by area (0.4.28). `groups`: every area of the list in its order (each
+/// sub-area on its own), with how many entities it has and how many of their fields have no plain
+/// words, folded or not: a folded heading still shows what a person would act on. `fold`: a JSON
+/// list of the headings folded, as the list writes them (`["Sales", "Ops / Desk"]`); a folded area
+/// takes its sub-areas. Their entities leave the rows (and the total), so a large space pages only
+/// what is open, and the second answer says where each folded heading sits: before the row `at`.
+/// One pass each, whatever the size of the space.
+fn entity_folds(ont: &Ontology, areas: &Areas, names: &mut Vec<String>, groups: bool, fold: Option<&str>) -> Result<(Option<Json>, Option<Json>), String> {
+    let folded: Vec<String> = match fold.map(str::trim).filter(|f| !f.is_empty()) {
+        Some(f) => serde_json::from_str(f).map_err(|_| "fold is a list of the areas to fold, in JSON: [\"Sales\", \"Ops / Desk\"]".to_string())?,
+        None => Vec::new(),
+    };
+    let counts = groups.then(|| {
+        let mut out: Vec<(&str, usize, usize)> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for n in names.iter() {
+            let g = areas.word(n);
+            let gaps = ont.types.get(n).map(|t| {
+                let (d, f) = described(t);
+                f - d
+            });
+            let i = *at.entry(g).or_insert_with(|| {
+                out.push((g, 0, 0));
+                out.len() - 1
+            });
+            out[i].1 += 1;
+            out[i].2 += gaps.unwrap_or(0);
+        }
+        json!(out.iter().map(|(g, count, gaps)| json!({ "group": g, "count": count, "gaps": gaps })).collect::<Vec<_>>())
+    });
+    if folded.is_empty() {
+        return Ok((counts, None));
+    }
+    // each group's folded heading, worked out once: the area it is a sub-area of when that is folded (a sub-area
+    // ontology.yaml declares under it, as the page draws it; an older flat "A / B" area stands alone), else itself
+    let is = |a: &str| folded.iter().any(|f| f.eq_ignore_ascii_case(a));
+    let declared_sub = |g: &str, top: &str| ont.manifest.domains.iter().any(|d| d.name == top && d.areas.iter().any(|a| crate::ontology::area_path(&d.name, &a.name) == g));
+    let mut head_of: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut kept = Vec::with_capacity(names.len());
+    let mut marks: Vec<Json> = Vec::new();
+    let mut shown: HashSet<&str> = HashSet::new();
+    for n in std::mem::take(names) {
+        let g = areas.word(&n);
+        let head = *head_of.entry(g).or_insert_with(|| {
+            let top = crate::ontology::area_top(g);
+            if top != g && is(top) && declared_sub(g, top) {
+                Some(top)
+            } else if is(g) {
+                Some(g)
+            } else {
+                None
+            }
+        });
+        match head {
+            // once, where its first entity would have been (a retired one listed last goes with it)
+            Some(h) => {
+                if shown.insert(h) {
+                    marks.push(json!({ "group": h, "at": kept.len() }));
+                }
+            }
+            None => kept.push(n),
+        }
+    }
+    *names = kept;
+    Ok((counts, Some(json!(marks))))
 }
 
 /// How many of a source's holdings a list row carries; the rest come from `describe`.

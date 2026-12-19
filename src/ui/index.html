@@ -573,6 +573,10 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .list-more{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-3) var(--sp-2)}
 .list h4{padding:0 var(--sp-3)}
 .list h5.idx-sub{margin:var(--sp-2) 0 var(--sp-1);padding:0 var(--sp-3) 0 var(--sp-5);font-size:var(--fs-small);font-weight:var(--fw-mid);color:var(--ink-2)}
+.list .idx-fold{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--sp-6);padding:0;border:none;background:none;border-radius:var(--r-control);color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left}
+.list .idx-fold:hover:not(:disabled){background:none;color:var(--ink)}.list .idx-fold .idx-name{min-width:0;overflow-wrap:anywhere}
+.list .idx-fold .idx-n{margin-left:var(--sp-2);font-weight:var(--fw-normal);letter-spacing:0;color:var(--ink-2)}
+.list .idx-fold .gap{margin-left:auto;padding-left:var(--sp-2);font-size:var(--fs-small);font-weight:var(--fw-strong);letter-spacing:0;text-transform:none;color:var(--warn)}
 /* the review screen */
 .rv{display:flex;flex-direction:column;gap:var(--sp-4);max-width:880px;min-width:0}
 .rv-title{font:var(--fw-strong) var(--fs-title)/1.3 var(--serif)}
@@ -5943,22 +5947,111 @@ async function thingsBody(d, own, inh){
   }
   return body;
 }
-async function renderThings(v){
-  const f = facts();
-  // the Index: one page of entities at a time from the server, by area and under their parents
-  const EL = await lstOpen('ents', listUrl('entity', { q: LQ.ents }), 300);
-  let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', EL) + lstHead(EL);
+// ---------- the Entities list folds by area (0.4.28) ----------
+// Each area's heading and each sub-area's is a button: click it to fold or open it. It says how many entities are in
+// it and, folded, the orange count of their fields with no plain words, so nothing that needs a person hides. What is
+// folded is kept per space, in this browser. The server leaves a folded area's entities out of the rows (a large space
+// pages only what is open), says before which row each folded heading sits, and counts every area, folded or not.
+// While a filter is typed every match shows, nothing folded. Opening an entity opens the area it is in.
+const FOLD_KEY = () => 'lorefile-folds:' + planeKey();
+let FOLDS = null;
+function entFolds(){
+  if (!FOLDS || FOLDS.key !== FOLD_KEY()) { const v = store(FOLD_KEY(), []); FOLDS = { key: FOLD_KEY(), list: Array.isArray(v) ? v.filter(x => typeof x === 'string') : [] }; }
+  return FOLDS.list;
+}
+const sameArea = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+const isFolded = (g) => entFolds().some(f => sameArea(f, g));
+function setFolds(list){ entFolds(); FOLDS.list = list; if (list.length) keep(FOLD_KEY(), list); else { try { localStorage.removeItem(FOLD_KEY()); } catch (e) {} } }
+// a sub-area of an area ontology.yaml names ("Baggage / Transfer"), as against an area with " / " in no name
+const isSubArea = (g) => !!areaSub(g) && (O.domains || []).some(d => d.top && d.name === g);
+let ENT_NEAR = '';
+async function entFold(g, focus){
+  const L = LISTS.ents; ENT_NEAR = L && L.start > 0 ? entAnchor(L, g) : '';
+  setFolds(isFolded(g) ? entFolds().filter(f => !sameArea(f, g)) : entFolds().concat([g]));
+  await redrawEntIndex(focus);
+}
+// a long list scrolled down stays where it was after a fold: it opens again near the first row after the group (or
+// the last one before it), not at its top
+function entAnchor(L, g){
+  const rows = L.rows, inG = (t) => sameArea(t.group, g) || (isSubArea(t.group) && sameArea(areaTop(t.group), g));
+  let i = rows.findIndex(inG);
+  if (i < 0) { const m = (L.extra.folded || []).find(x => sameArea(x.group, g)); i = m ? m.at - L.start : 0; }
+  else while (i < rows.length && inG(rows[i])) i++;
+  const after = rows[Math.max(0, i)], before = rows.slice(0, Math.max(0, i)).reverse().find(t => !inG(t));
+  return (after && !inG(after) ? after : before || {}).name || '';
+}
+// the area of the entity opened, and the area that one sits in, open again (an entity in no area: Other)
+function entReveal(domain){
+  const F = entFolds(); if (!F.length) return;
+  const g = domain && (O.domains || []).some(d => d.name === domain) ? domain : '';
+  const left = F.filter(f => g ? !(sameArea(f, g) || (isSubArea(g) && sameArea(f, areaTop(g)))) : !['other', 'types'].includes(String(f).toLowerCase()));
+  if (left.length !== F.length) setFolds(left);
+}
+// the Index: one page of entities at a time from the server, by area and under their parents
+async function entIndex(){
+  const f = facts(), q = LQ.ents || '', F = q ? [] : entFolds();
+  const url = listUrl('entity', { q, groups: q ? '' : 1, fold: F.length ? JSON.stringify(F) : '' }), near = ENT_NEAR; ENT_NEAR = '';
+  const EL = near ? await lstOpenNear('ents', url, 300, near) : await lstOpen('ents', url, 300);
+  LIST_REDRAW.ents = () => redrawEntIndex();
+  // the filter box goes by every entity of the space, folded ones too: folding never takes it away
+  const every = Array.isArray(EL.extra.groups) ? EL.extra.groups.reduce((n, s) => n + (s.count || 0), 0) : 0;
+  let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', every > EL.total ? { ...EL, total: every } : EL) + lstHead(EL);
   const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
-  if (EL.start === 0 && EL.rows.length === EL.total && !LQ.ents) {
-    // the whole list is here: every area in its order, an empty one too
+  // each area's count and fields with no plain words from the server, a top area's with its sub-areas' added in
+  const canFold = !q && Array.isArray(EL.extra.groups), shut = (g) => canFold && isFolded(g), G = {};
+  const add = (g, s) => { const o = G[g.toLowerCase()] = G[g.toLowerCase()] || { n: 0, gaps: 0 }; o.n += s.count || 0; o.gaps += s.gaps || 0; };
+  for (const s of (canFold ? EL.extra.groups : [])) { add(s.group, s); if (isSubArea(s.group)) add(areaTop(s.group), s); }
+  // one heading alone (one area, or Types in a space with no areas) is not offered a fold; one folded before still
+  // shows its button, so it can be opened
+  const lone = Object.keys(G).length <= 1;
+  // a heading: a button with its chevron and count where there is something to fold, else its words alone
+  const head = (g, sub) => {
+    const s = G[String(g).toLowerCase()], name = sub ? areaSub(g) : g, tag = (x) => sub ? `<h5 class="idx-sub">${x}</h5>` : `<h4>${x}</h4>`;
+    if (!canFold || !s || !s.n || (lone && !shut(g))) return tag(esc(name));
+    const closed = shut(g), gaps = closed && s.gaps ? plural(s.gaps, 'field') + ' with no plain words' : '';
+    const say = `${name}, ${plural(s.n, 'entity', 'entities')}${gaps ? ', ' + gaps : ''}`;
+    return tag(`<button type="button" id="ef-${skey(g)}" class="idx-fold" aria-expanded="${!closed}" aria-label="${esc(say)}" onclick="entFold(${jq(g)},this.id)">${icon(closed ? 'chevron-left' : 'chevron-down', closed ? 'sm flip' : 'sm')}<span class="idx-name">${esc(name)}<span class="idx-n">${s.n}</span></span>${gaps ? `<span class="gap" title="${esc(gaps)}">${s.gaps}</span>` : ''}</button>`);
+  };
+  const folded = (canFold && EL.extra.folded) || [];
+  if (EL.start === 0 && EL.rows.length === EL.total && !q) {
+    // the whole list is here: every area in its order, an empty one too; a folded area's sub-areas fold with it
     const named = new Set((O.domains || []).map(d => d.name));
+    let closedTop = null;
     // an area's heading, then each of its sub-areas under a smaller one (format 3)
-    for (const d of (O.domains || [])) list += (d.top ? `<h5 class="idx-sub">${esc(areaSub(d.name))}</h5>` : `<h4>${esc(d.name)}</h4>`) + (by[d.name] || []).map(([t, i]) => item(t, i)).join('');
-    for (const [g, rs] of Object.entries(by)) if (!named.has(g)) list += `<h4>${esc(g)}</h4>` + rs.map(([t, i]) => item(t, i)).join('');
-  } else { let g = null, top = null; EL.rows.forEach((t, i) => { if (t.group !== g) { g = t.group; const sub = areaSub(g) && (O.domains || []).some(d => d.top && d.name === g); if (!sub || areaTop(g) !== top) list += `<h4>${esc(sub ? areaTop(g) : g)}</h4>`; top = sub ? areaTop(g) : g; if (sub) list += `<h5 class="idx-sub">${esc(areaSub(g))}</h5>`; } list += item(t, i); }); if (!EL.rows.length && !EL.failed) list += '<div class="hint idx-foot">No entities match.</div>'; }
+    for (const d of (O.domains || [])) {
+      if (!d.top) closedTop = shut(d.name) ? d.name : null; else if (closedTop && sameArea(d.top, closedTop)) continue;
+      list += head(d.name, !!d.top) + (shut(d.name) ? '' : (by[d.name] || []).map(([t, i]) => item(t, i)).join(''));
+    }
+    const rest = [...new Set(Object.keys(by).concat(folded.map(m => m.group)))].filter(g => !named.has(g));
+    for (const g of rest) list += head(g, false) + (shut(g) ? '' : (by[g] || []).map(([t, i]) => item(t, i)).join(''));
+  } else {
+    // a page of a long list (or what a filter found): a heading where the group changes, and each folded heading
+    // where the server says it sits, before the row it names
+    let g = null, top = null;
+    const open = (grp) => { const sub = isSubArea(grp), tp = sub ? areaTop(grp) : grp; if (!sub || tp !== top) list += head(tp, false); top = tp; if (sub) list += head(grp, true); g = grp; };
+    const at = {}; for (const m of folded) (at[m.at] = at[m.at] || []).push(m.group);
+    const marks = (n) => { for (const m of (at[n] || [])) open(m); };
+    EL.rows.forEach((t, i) => { marks(EL.start + i); if (t.group !== g) open(t.group); list += item(t, i); });
+    marks(EL.start + EL.rows.length);
+    if (!EL.rows.length && !folded.length && !EL.failed) list += '<div class="hint idx-foot">No entities match.</div>';
+  }
   list += lstFoot(EL);
   if (f.types.length) list += `<div class="hint idx-foot">The number is how many fields still have no plain words.</div>`;
+  return list;
+}
+// a fold, a filter or another page of rows draws the list column again, not the entity open beside it
+async function redrawEntIndex(focus){
+  const box = document.querySelector('#view > .list .panel-scroll');
+  if (route.screen !== 'entities' || !box) { await render(); }
+  else { const html = await entIndex(); const now = document.querySelector('#view > .list .panel-scroll'); if (!now || route.screen !== 'entities') return; now.innerHTML = html; wireLists(); }
+  if (focus && $(focus)) $(focus).focus();
+}
+async function renderThings(v){
+  const f = facts();
+  // arriving at an entity (not drawing the same one again) opens the area it is in
+  if (route.arg && RENDERED !== 'entities/' + route.arg && entFolds().length) { const d0 = await describe(route.arg); if (d0 && !d0.error) entReveal(d0.domain); }
+  const list = await entIndex();
   const L = (inner) => listCol(list, '', 'Entities') + inner;
   if (ui.newType) { v.innerHTML = L(main(phoneBack('Entities', "ui.newType=null;go('entities')") + newTypeHtml(), '', 'reading')); return; }
   const name = route.arg || (f.types[0] && f.types[0].name);
