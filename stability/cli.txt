@@ -150,6 +150,10 @@ lorefile space delete                        command
 lorefile space delete --by                   a value
 lorefile space delete --confirm              a value, required
 lorefile space delete <id>                   a value, required
+lorefile space internal                      command
+lorefile space internal --by                 a value
+lorefile space internal --off                flag
+lorefile space internal <id>                 a value, required
 lorefile space list                          command
 lorefile space merge                         command
 lorefile space merge --as                    a value, required
@@ -210,12 +214,16 @@ lorefile templates                           command
 lorefile token                               command
 lorefile token add                           command
 lorefile token add --as                      a value
+lorefile token add --customer                a value
 lorefile token add --level                   one of: read, propose, direct
+lorefile token add --makes-keys              flag
 lorefile token add --private                 flag
 lorefile token add --space                   a value, repeatable
 lorefile token add --tools                   a value
 lorefile token add <name>                    a value, required
 lorefile token list                          command
+lorefile token preview                       command
+lorefile token preview <name>                a value, required
 lorefile token revoke                        command
 lorefile token revoke <name>                 a value, required
 lorefile trust                               command

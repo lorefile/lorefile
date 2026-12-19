@@ -86,6 +86,12 @@ pub(crate) struct Entry {
     /// When it was archived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// Marked internal by the workspace's owner (customer keys, specs/2026-12-19-client-data-with-context.md, Part 4.1):
+    /// no customer key is made for it, or for a space that builds on it, and one whose space comes to build on it is
+    /// paused. It only makes things stricter: a Lorefile before it can't read the list, and refuses everybody but the
+    /// owner every space until it is fixed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
 }
 
 /// The access lane's first shape of the file (Part 14): read into the list, never written again.
@@ -197,6 +203,11 @@ impl List {
     #[cfg_attr(not(feature = "bucket"), allow(dead_code))] // a workspace in a bucket
     pub(crate) fn others(&self) -> BTreeMap<&String, &String> {
         self.spaces.iter().filter_map(|(id, e)| Some((id, e.folder.as_ref()?))).collect()
+    }
+
+    /// The spaces marked internal, by id (Part 4.1).
+    pub(crate) fn internal(&self) -> impl Iterator<Item = &String> {
+        self.spaces.iter().filter(|(_, e)| e.internal).map(|(id, _)| id)
     }
 
     /// The archived spaces, by id.

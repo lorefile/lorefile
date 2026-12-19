@@ -1176,7 +1176,10 @@ function drawPublish(v){
   const title = of ? `${esc(r.person || 'Their')}’s branch` : 'Publish your branch';
   // "Your branch → main", "Priya Shah's branch → main"; the git name behind ⓘ (0.4.21)
   const tools = `<span class="hint">${esc(r.branch_words || (of ? (r.person ? r.person + '’s branch' : 'Their branch') : 'Your branch'))} → ${esc(r.main || 'main')}</span>${r.branch ? info('the branch', `In git: <span class="mono">${esc(r.branch)}</span>. Only someone who pulls the repository needs this name.`) : ''}`;
+  // customer keys, Part 4.1: a change that would pause the keys that read this space says so first
+  const pauses = r.pauses ? `<div class="banner warn">${esc(r.pauses)} Once published they answer nothing until that changes: build on a space that isn’t internal to keep them answering.</div>` : '';
   let h = pageHead({ eyebrow: crumb('Use', of ? 'Asked of you' : 'Your branch'), title, desc: of ? 'Accept what you agree with: say Not now on a save to leave it on their branch, with why.' : 'What you and your AIs saved, not yet on main, where everyone else’s agents read. Accept all and publish, take a save out first, or ask another person to review it.', tools });
+  h += pauses;
   if (!live.length && !out.length) {
     h += `<div class="card"><b>${of ? 'Nothing waits on this branch.' : 'Your branch has no saves to publish.'}</b>${joined.length ? `<div class="hint">${esc(plural(joined.length, 'save'))} joined ${esc(r.main || 'main')} already.</div>` : ''}</div>`;
     v.innerHTML = main(h, '', 'reading'); return;
@@ -5176,12 +5179,21 @@ async function renameSpace(){
 // Settings › Workspace › Spaces, for the workspace's owner: Archive (never a space another builds on) and Restore
 let WS_SPACES = null;
 async function loadWorkspaceSpaces(){ WS_SPACES = null; if (!AUTH || !AUTH.owner || !AUTH.required || BY_APP() || (SPACES && SPACES.single)) return; try { const r = await api('/api/workspace/spaces'); if (r && r.spaces) WS_SPACES = r; } catch (e) {} }
+// customer keys (specs/2026-12-19-client-data-with-context.md, Part 4.1): a space marked internal is never given to a key
+const internalWords = (s) => s.internal ? `<span><b>internal</b></span><span class="hint">never given to a customer key</span>` : `${s.customer_keys ? `<span class="hint">${esc(plural(s.customer_keys, 'customer key'))}</span>` : ''}${s.reads_internal ? `<span class="hint">builds on ${esc(s.reads_internal)}, which is internal: its keys are paused</span>` : ''}`;
+const internalButton = (s) => `<button class="small" onclick="markInternal(${jq(s.id)}, ${s.internal ? 'false' : 'true'})" title="${esc(s.internal ? 'Customer keys may read it again' : 'No customer key reads it, or a space built on it; people are not affected')}">${s.internal ? 'Not internal' : 'Mark internal'}</button>`;
+async function markInternal(id, on){
+  if (on && !confirm(`Mark ${id} internal? No customer key is made for it, or for a space that builds on it, and keys whose space builds on it are paused. People are not affected.`)) return;
+  const r = await post('/api/workspace/spaces/' + encodeURIComponent(id) + '/internal', { on });
+  if (r.error) { note(r.error, true); return; }
+  WS_SPACES = r; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Saved'); render();
+}
 function workspaceSpacesCard(){
   if (!WS_SPACES) return '';
-  const row = (s) => `<div class="row"><b>${esc(s.name)}</b><span class="hint mono">${esc(s.id)}</span><span class="push"></span>${(s.built_on_by || []).length ? `<span class="hint">built on by ${esc(s.built_on_by.join(', '))}: can’t be archived</span>` : `<button class="small" onclick="archiveSpace(${jq(s.id)}, false)">Archive</button>`}</div>`;
+  const row = (s) => `<div class="row"><b>${esc(s.name)}</b><span class="hint mono">${esc(s.id)}</span>${internalWords(s)}<span class="push"></span>${internalButton(s)}${(s.built_on_by || []).length ? `<span class="hint">built on by ${esc(s.built_on_by.join(', '))}: can’t be archived</span>` : `<button class="small" onclick="archiveSpace(${jq(s.id)}, false)">Archive</button>`}</div>`;
   const gone = (s) => `<div class="row"><b>${esc(s.name || s.id)}</b><span class="hint mono">${esc(s.id)}</span><span class="hint">archived ${esc(shortDate(s.at))} by ${esc(s.by)}</span><span class="push"></span><a href="${spaceUrl(s.id, '#home')}">Open</a><button class="small" onclick="archiveSpace(${jq(s.id)}, true)">Restore</button><button class="small danger" onclick="deleteSpace(${jq(s.id)}, ${jq(s.name || s.id)})">Delete for good</button></div>`;
   const archived = (WS_SPACES.archived || []).length ? `<div class="label mt-1">Archived</div>${WS_SPACES.archived.map(gone).join('')}` : '';
-  return `<div class="card" id="workspace-spaces"><b>Workspace › Spaces</b>${WS_SPACES.error ? `<div class="d error">${esc(WS_SPACES.error)}</div>` : ''}${WS_SPACES.spaces.map(row).join('')}${archived}<div class="hint">An archived space is hidden from everybody but you, and read-only. Nothing in it is deleted: Restore brings it back as it was.</div></div>`;
+  return `<div class="card" id="workspace-spaces"><b>Workspace › Spaces</b>${WS_SPACES.error ? `<div class="d error">${esc(WS_SPACES.error)}</div>` : ''}${WS_SPACES.spaces.map(row).join('')}${archived}<div class="hint">An archived space is hidden from everybody but you, and read-only. Nothing in it is deleted: Restore brings it back as it was. An internal space is never given to a customer key, nor is a space that builds on it.</div></div>`;
 }
 // delete for good (Part 14): from Archived only, the owner typing the space's name
 async function deleteSpace(id, name){
@@ -6699,7 +6711,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 // --- named agent tokens (#43): one per tool that sends a bearer token, each with its own level ---
 const levelWords = (l) => l === 'direct' ? 'direct (writes straight in when the server allows edits)' : l === 'propose' ? 'propose (may suggest)' : 'read (read only)';
 function tokensCard(){
-  const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
+  const list = ((NAMED_TOKENS && NAMED_TOKENS.tokens) || []).filter(t => !t.kind);
   const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
@@ -6713,9 +6725,47 @@ async function revokeToken(name){
   if (r.error) { note(r.error, true); return; }
   NAMED_TOKENS = r; note(`Revoked ${name}: the tool that uses it gets a 401 on its next request`); render();
 }
-function connectionsCard(){ return oauthCard() + (PERSON() ? '' : tokensCard()); }
+// --- customer keys (specs/2026-12-19-client-data-with-context.md, Part 3): an operator's server keeps one per customer ---
+let KEY_SHOWN = null, KEY_SEES = null;
+function customerKeysCard(){
+  if (!AUTH || !AUTH.owner || BY_APP()) return '';
+  const all = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
+  const keys = all.filter(t => t.kind === 'customer'), makers = all.filter(t => t.kind === 'makes_keys');
+  const lines = (l) => `<pre class="mono small">${esc((l || []).join('\n'))}</pre>`;
+  const shown = KEY_SHOWN ? `<div class="banner"><b>${esc(KEY_SHOWN.name)}</b>: shown once. Keep it in your own server, never in a chat. <code class="mono">${esc(KEY_SHOWN.key)}</code> <button class="small" onclick="copyText(${jq(KEY_SHOWN.key)})">Copy</button> <button class="small" onclick="KEY_SHOWN = null; render()">Done</button>${lines(KEY_SHOWN.lines)}</div>` : '';
+  const sees = KEY_SEES ? `<div class="card"><b>What ${esc(KEY_SEES.name || 'it')} sees</b>${lines(KEY_SEES.lines)}<button class="small" onclick="KEY_SEES = null; render()">Close</button></div>` : '';
+  const row = (t) => `<div class="row"><b>${esc(t.name)}</b><span>reads ${esc((t.spaces || [])[0] || '')}</span><span class="hint">read only · no private definitions</span><span class="hint">made ${esc(shortDate(t.created))}${t.made_by ? ' by ' + esc(t.made_by) : ''}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small" onclick="keySees(${jq(t.name)})">What it sees</button><button class="small danger" onclick="revokeKey(${jq(t.name)})">Revoke</button></div>`;
+  const maker = (t) => `<div class="row"><b>${esc(t.name)}</b><span>makes customer keys</span><span class="hint">${t.spaces ? 'for ' + esc(t.spaces.join(', ')) : 'for every space that isn’t internal'}</span><span class="hint">reads no space</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`;
+  const none = '<div class="hint">None yet. Make one here, or let your own server make them through /api/keys with a key-making key (<code>lorefile token add &lt;name&gt; --makes-keys</code>).</div>';
+  return `<div class="card" id="customer-keys"><b>Customer keys <span class="hint normal">for your own server, one per customer</span></b>${shown}${makers.map(maker).join('')}${keys.length ? keys.map(row).join('') : none}<div class="row"><button class="small" onclick="makeKey()">Make a customer key</button></div><div class="hint">${(x => x.lead + (x.rest ? info('A customer key', x.rest) : ''))(splitLead('A customer key reads one space, never a private definition, through ten read tools, and its answers never name Lorefile. Your own server keeps it and answers your customer with it, server to server; your customer never sees it. It is never made for a space marked internal (Workspace › Spaces), or one built on it.'))}</div></div>${sees}`;
+}
+async function makeKey(){
+  const space = prompt('Which space does it read? (its id, like customer-globex)', SPACE || ''); if (!space) return;
+  const name = prompt('Its name (a-z, 0-9, - _ .), like globex', space.replace(/^customer-/, '')); if (!name) return;
+  const r = await post('/api/keys', { name: name.trim(), space: space.trim() });
+  if (r.error) { note(r.error, true); return; }
+  KEY_SHOWN = { name: r.name, key: r.key, lines: (r.sees && r.sees.lines) || [] };
+  try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) {}
+  note(`Made ${r.name}: copy it now, it is shown once`); render();
+}
+async function keySees(name){
+  let r = null; try { r = await api('/api/keys/' + encodeURIComponent(name)); } catch (e) { r = { error: String(e) }; }
+  if (!r || r.error) { note((r && r.error) || 'the server did not answer', true); return; }
+  KEY_SEES = r; render();
+}
+async function revokeKey(name){
+  if (!confirm(`Revoke ${name}? The server that keeps it gets a 401 on its next call.`)) return;
+  const r = await post('/api/keys/' + encodeURIComponent(name) + '/revoke', {});
+  if (r.error) { note(r.error, true); return; }
+  try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) {}
+  if (KEY_SEES && KEY_SEES.name === name) KEY_SEES = null;
+  note(`Revoked ${name}: its next call gets a 401`); render();
+}
+function connectionsCard(){ return oauthCard() + (PERSON() ? '' : tokensCard() + customerKeysCard()); }
 // --- Settings › Team (issue 108): the owner adds and removes people; each gets a sign-in link, shown once ---
-let TEAM = null, LINK_SHOWN = null, AI_SHOWN = null;
+let TEAM = null, LINK_SHOWN = null, AI_SHOWN = null, TEAM_NOTES = [];
+// customer keys, Part 4.2: what a person reads from a base they can't open, through a space they do
+const teamNotes = () => (TEAM_NOTES || []).length ? `<div class="banner">${TEAM_NOTES.map(esc).join('<br>')} <button class="small" onclick="TEAM_NOTES = []; render()">OK</button></div>` : '';
 async function loadTeam(){ try { TEAM = await api('/api/team'); } catch (e) { TEAM = null; } }
 const hereWords = (at) => at ? usedWords(at).replace(/^used/, 'last here') : 'not here yet';
 // --- access per space (specs/2026-12-18-access-per-space-in-workspace.md): a role in each space a person opens ---
@@ -6768,7 +6818,7 @@ function teamCard(){
   const add = own ? teamForm() + `<div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays. A lost link can't be shown again: remove the person and add them again, and they connect their AI apps anew.</div>` : `<div class="hint">The owner of this server adds and removes people, and says who opens which space.</div>`;
   const review = TEAM.review_required ? `<div class="hint">This server requires a review: another person accepts every change before AI apps read it.</div>` : '';
   const log = own && (TEAM.log || []).length ? `<details class="team-log"><summary>What changed, and who changed it</summary>${logLines(TEAM.log)}</details>` : '';
-  return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${rows}${link}${add}${review}${log}</div>`;
+  return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${teamNotes()}${rows}${link}${add}${review}${log}</div>`;
 }
 const logLines = (lines) => `<div class="br-list">${lines.map(l => `<div class="row"><span class="hint nowrap">${esc(shortDate(l.at))} ${esc((l.at || '').slice(11, 16))}</span><b>${esc(l.by)}</b><span>${esc(l.said)}</span></div>`).join('')}</div>`;
 // Add a person, or Change one (the same form without the name). Most invites are one line; the spaces stay in a section
@@ -6820,7 +6870,7 @@ async function teamSave(){
   const name = INVITE && INVITE.editing; if (!name) return;
   const r = await post('/api/team/' + encodeURIComponent(name) + '/access', { access: taAccess() });
   if (r.error) { note(r.error, true); return; }
-  TEAM = r; INVITE = null; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Saved'); render();
+  TEAM = r; INVITE = null; TEAM_NOTES = r.notes || []; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Saved'); render();
 }
 // the space's own people (decision 9): for the workspace's owner, and for an Owner of this space
 async function loadSpacePeople(){ WHO_OPENS = null; if (!SPACE || !AUTH || !AUTH.required || BY_APP() || !(AUTH.owner || ROLE === 'owner')) return; try { const r = await api(B + '/api/access'); if (r && r.people) WHO_OPENS = r; } catch (e) {} }
@@ -6845,7 +6895,7 @@ async function addPerson(){
   taSet();
   const r = await post('/api/team', { name, access: taAccess() });
   if (r.error) { note(r.error, true); return; }
-  TEAM = r; INVITE = null; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
+  TEAM = r; INVITE = null; TEAM_NOTES = r.notes || []; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
   note(`Added ${r.added.name}: copy their link now, it is shown once`); render(); renderDraft();
 }
 async function removePerson(name){

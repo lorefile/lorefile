@@ -298,6 +298,87 @@ pub fn restore(root: &Path, id: &str, by: &str) -> Result<String, String> {
     Ok(said)
 }
 
+// ---- customer keys, Part 4.1: a space marked internal is never given to a key ----------------------------------------
+//
+// The mark lives in the workspace's list of spaces, beside archived, never in a space's YAML (access decision 15): it
+// only makes things stricter, and only the workspace's owner sets it.
+
+/// The spaces of the workspace at `root` marked internal, by id. `Err` with why when its list of spaces can't be read: a
+/// customer key is then refused everything (fail closed).
+pub fn internal(root: &Path) -> Result<Vec<String>, String> {
+    Ok(crate::space_list::read(root)?.internal().cloned().collect())
+}
+
+/// Mark the space `id` internal, or not (`on`), by `by`: a line in the team's log. What happened, in words. Refused for a
+/// space the folder doesn't hold, or one that is so already.
+pub fn set_internal(root: &Path, id: &str, on: bool, by: &str) -> Result<String, String> {
+    let all = spaces_of(root, true)?;
+    let id = all.iter().find(|(k, _)| k == id.trim()).map(|(k, _)| k.clone()).ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    crate::space_list::change(root, |list| {
+        let e = list.spaces.entry(id.clone()).or_default();
+        if e.internal == on {
+            return Err(format!("{} is {} already", id, if on { "internal" } else { "not internal" }));
+        }
+        e.internal = on;
+        Ok(())
+    })?;
+    let said = if on { format!("marked {} internal: no customer key reads it, or a space built on it", id) } else { format!("took the internal mark off {}", id) };
+    crate::team::log_line(root, by, "", std::slice::from_ref(&id), &said);
+    Ok(said)
+}
+
+/// The spaces `id` builds on, as its saved files name them (`uses:` and references, as `built_on` reads them), and the
+/// ones those build on, each once, nearest first; archived ones too (they are still read). A name that is no space
+/// here (a pack, a typo) is passed over.
+pub fn bases_of(root: &Path, id: &str) -> Vec<String> {
+    let Ok(all) = spaces_of(root, true) else { return Vec::new() };
+    let named = |u: &str| all.iter().find(|(k, d)| k.eq_ignore_ascii_case(u) || space_name(d).eq_ignore_ascii_case(u)).map(|(k, _)| k.clone());
+    let mut out: Vec<String> = Vec::new();
+    let mut next: Vec<String> = vec![id.to_string()];
+    while let Some(at) = next.pop() {
+        let Some((_, dir)) = all.iter().find(|(k, _)| *k == at) else { continue };
+        for u in names_saved(dir) {
+            if let Some(k) = named(&u).filter(|k| k != id && !out.contains(k)) {
+                out.push(k.clone());
+                next.insert(0, k);
+            }
+        }
+    }
+    out
+}
+
+/// The internal space a key for `id` would read (Part 4.1): `id` itself when it is marked, else the nearest space it
+/// builds on, directly or through another base, that is; with the base of `id`'s own that brings it in, when that is
+/// another. `Err` when the list can't be read.
+pub fn reads_internal(root: &Path, id: &str) -> Result<Option<(String, Option<String>)>, String> {
+    let marked = internal(root)?;
+    if marked.iter().any(|m| m == id) {
+        return Ok(Some((id.to_string(), None)));
+    }
+    if marked.is_empty() {
+        return Ok(None);
+    }
+    let Some(b) = bases_of(root, id).into_iter().find(|b| marked.contains(b)) else { return Ok(None) };
+    let direct = direct_bases(root, id);
+    if direct.contains(&b) {
+        return Ok(Some((b, None)));
+    }
+    let through = direct.into_iter().find(|d| bases_of(root, d).contains(&b));
+    Ok(Some((b, through)))
+}
+
+/// The space of the workspace at `root` that `name` names, by its id or its `name:`, in any case: its id.
+pub fn space_named(root: &Path, name: &str) -> Option<String> {
+    spaces_of(root, true).ok()?.into_iter().find(|(k, d)| k.eq_ignore_ascii_case(name) || space_name(d).eq_ignore_ascii_case(name)).map(|(k, _)| k)
+}
+
+/// The spaces `id`'s own saved files name, by id.
+fn direct_bases(root: &Path, id: &str) -> Vec<String> {
+    let Ok(all) = spaces_of(root, true) else { return Vec::new() };
+    let Some((_, dir)) = all.iter().find(|(k, _)| k == id) else { return Vec::new() };
+    names_saved(dir).iter().filter_map(|u| all.iter().find(|(k, d)| k.eq_ignore_ascii_case(u) || space_name(d).eq_ignore_ascii_case(u)).map(|(k, _)| k.clone())).filter(|k| k != id).collect()
+}
+
 /// A name as YAML writes it: plain when it reads back as itself, else quoted.
 fn yaml_text(name: &str) -> String {
     let plain = serde_yaml::from_str::<serde_yaml::Value>(name).is_ok_and(|v| v.as_str() == Some(name)) && !name.contains(": ") && !name.starts_with(['"', '\'', '#', '&', '*', '!', '|', '>', '%', '@', '`']);

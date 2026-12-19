@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Customer keys, experimental ([the spec](specs/2026-12-19-client-data-with-context.md)): a business that serves customers through its own server (its MCP server, or the AI in its own app) gives each customer's AI its context, server to server. A **customer key** reads one space, read only, never a private definition, with ten read tools at most, and its answers never name Lorefile. The operator's onboarding code makes and revokes them on `/api/keys` with a **key-making key**, and every make says what the key will see. The owner marks the operator's own business **internal**: no key is made for it or for a space built on it, and a key whose space comes to build on one is paused. When a key or a person is given a space whose base they can't open, Lorefile says how much they read through it. Lorefile still never reads a warehouse row or holds a warehouse login. The file format is still 5, no check's verdict changes, and no W or E code is added.
+
+### Upgrading from 0.4.28
+
+- **`tokens.json` is written as version 4** once it holds a customer key or a key-making key, and as before once neither is left. Lorefile 0.4.28 and older refuse version 4 whole (every named token off), never read a customer key without its limits. Before going back, revoke them.
+- **`.lorefile/spaces.json` may say `"internal": true`** of a space. Lorefile 0.4.28 can't read such a list and refuses everybody but the owner every space until it is fixed: take the marks off (`lorefile space internal <id> --off`) before going back.
+- **New routes**: `/api/keys`, `/api/keys/<name>`, `/api/keys/preview`, `/api/keys/<name>/revoke`, and `/api/workspace/spaces/<id>/internal`. `/api/keys` takes a key-making key as its bearer, the one write a bearer makes; every other page write still refuses one.
+- **New commands**: `lorefile token add --customer <space>` and `--makes-keys`, `lorefile token preview <name>`, `lorefile space internal <id> [--off]`. `token list` and `space list` say which tokens are customer keys and which spaces are internal.
+- **Answers gain**: `kind` and `made_by` in the tokens' list (`TokenRow::kind`, `TokenRow::made_by`); `internal`, `customer_keys` and `reads_internal` on each space of `/api/workspace/spaces`; `notes` on `/api/team` after a person is added or their access changes; `pauses` on `/api/draft/saves`.
+- **Events**: `key_made` and `key_revoked` (`Event::KeyMade`, `Event::KeyRevoked`), each also a line in `.lorefile/team-log.jsonl`. A webhook or log that lists kinds sees two more.
+- **Library**: `TokenSpec::customer`, `TokenSpec::makes_keys`, `Tokens::preview`, `Workspace::set_internal`, `Workspace::internal`.
+- The hosted app's part (letting customer keys through its own door) comes after it moves onto this release.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **A customer key's answers are made nameless word by word**: Lorefile's own sentences have plain forms, and its name anywhere else, a space's own text included, is sent as "this server". A space whose own descriptions name Lorefile is therefore changed in what a customer key reads.
+- **A private definition asked for by its exact name** is answered as one that isn't shown, as for any caller without private definitions: a customer who guesses a private name learns that something by that name is hidden.
+
 ## 0.4.28 (2026-12-20)
 
 The Entities list folds by area. In Build › Entities, each area heading and sub-area heading with entities in it is now a button: click it, or press Enter or Space on it, to fold or open it. A space with a single heading (one area, or none) has nothing to fold, and while a filter is typed the headings are plain. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.

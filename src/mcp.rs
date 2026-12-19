@@ -4542,6 +4542,9 @@ pub struct Hub<'r> {
     /// it reaches, worked out by the server for this request from its person and what it was given (the lesser
     /// of the two). `None`: no role to keep (stdio, the agent token, a library session): `can_propose` decides.
     pub roles: Option<Roles>,
+    /// A customer key (specs/2026-12-19-client-data-with-context.md, Part 3): its own instructions, written without
+    /// Lorefile's name; the server also takes the name out of every answer it is sent (`keys::nameless`).
+    pub customer: bool,
 }
 
 /// A caller's role in each space it reaches (access per space, Part 5), and whose they are.
@@ -4949,6 +4952,12 @@ impl Hub<'_> {
     }
 
     fn instructions(&self) -> String {
+        // a customer key (Part 3.4): its own few lines, for its one space, without Lorefile's name
+        #[cfg(feature = "serve")]
+        if self.customer {
+            let space = self.only.clone().or_else(|| self.spaces.as_ref().and_then(|s| s.first().cloned())).unwrap_or_default();
+            return crate::keys::instructions(&space, &self.offered());
+        }
         let r = self.reg();
         // a caller with a list (#78) is told of its own spaces only
         let mine: Vec<&crate::spaces::Space> = r.user_spaces().into_iter().filter(|s| self.may_reach(&s.id)).collect();
@@ -5534,7 +5543,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
     let archived: Vec<String> = Vec::new();
     let spaces = (!archived.is_empty()).then(|| reg.spaces.keys().filter(|k| !archived.contains(k)).cloned().collect::<Vec<_>>());
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces, mine: None, cards: false, roles: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces, mine: None, cards: false, roles: None, customer: false };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -5738,7 +5747,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -5763,7 +5772,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let words = |hub: &mut super::Hub<'_>| hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
         let read = words(&mut hub);
         assert!(read.contains(super::KINDS_READ) && read.contains("This connection may only read"), "{}", read);
@@ -5812,7 +5821,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

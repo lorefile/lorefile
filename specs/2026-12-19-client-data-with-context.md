@@ -4,7 +4,7 @@ Written 2026-12-19 and made general on 2026-12-20. **Status: decided.**
 - **Vinay, 2026-12-18:** the connection model (decisions 1 and 2).
 - **Vinay, 2026-12-20:** decisions 3 to 17, as recommended. He also asked that the spec not be about one kind of business. Lorefile is for every kind of business, and the measurement agency was one example.
 
-Spec only: no code.
+Lorefile's part (Parts 3 and 4) is built on the branch `claude/customer-keys` for the release after 0.4.28 (2026-12-20, "Yes, build it next"); the hosted app's part (Part 6) comes after that release.
 
 **Base:** read at `main` `1ea6fc8` (0.4.27, tagged on `5382fb8`, plus one change to RELEASING.md). Line numbers are that commit's. 0.4.28 (being tagged now, `claude/release-0-4-28`) adds only the Entities fold (`src/page.rs`, `src/ui/index.html`) and moves none of the lines cited here. The hosted app was read at `lorefile-app` `origin/main` `71853ff`, which is on Lorefile 0.4.27 since lorefile-app PR #56. It was read only.
 
@@ -340,7 +340,7 @@ globex would see                                                              (m
 | Instructions | "This Lorefile server holds the ontology space 'customer-globex'." | "These are the definitions for customer-globex." |
 | Any answer's link to the page | "Open it in Lorefile: https://…" | left out |
 
-Tool names (`can_answer`, `where_is`) stay as they are, because they don't name anyone. What the space's own people wrote, such as descriptions and caveats, is never changed.
+Tool names (`can_answer`, `where_is`) stay as they are, because they don't name anyone. What the space's own people wrote, such as descriptions and caveats, is sent as written, unless it names Lorefile itself: then that name is sent as "this server" too, so the customer never reads it. (Built this way: every string a customer key is sent goes through the same plain words.)
 
 ---
 

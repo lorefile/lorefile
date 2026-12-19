@@ -672,6 +672,26 @@ per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
              '<id>'`), and nothing in a space's own files ever lets anybody
              in. Access is the server's: stdio and the folder are not
              limited.
+Customer    (unreleased) customer keys
+keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
+             token add --customer` and `--makes-keys`, `lorefile token
+             preview`, `lorefile space internal`, the page's `/api/keys`
+             routes and their answers (`key`, `sees`, `warnings`, the
+             preview's keys and `lines`), `internal`, `customer_keys` and
+             `reads_internal` on `/api/workspace/spaces` and its
+             `/internal` route, `notes` on `/api/team`, `pauses` on
+             `/api/draft/saves`, `kind` and `made_by` in the tokens' list,
+             `internal` in `.lorefile/spaces.json`, `tokens.json` version
+             4, the events `key_made` and `key_revoked`
+             (`Event::KeyMade`, `Event::KeyRevoked`), `TokenSpec::customer`,
+             `TokenSpec::makes_keys`, `Tokens::preview`,
+             `Workspace::set_internal`, `Workspace::internal`, the customer
+             key's instructions and the plain words its answers carry, and
+             the refusal and pause sentences. What stays: a customer key
+             only reads, one space, never a private definition, with the
+             ten read tools at most; it is never made for an internal space
+             or one that builds on one; and Lorefile never reads a
+             warehouse row or holds a warehouse login.
 Changing    (0.4.27) changing a workspace's spaces on your branch
 spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
              space, a move, a merge and a split on a person's branch, the
