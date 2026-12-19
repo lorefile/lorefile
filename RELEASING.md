@@ -112,8 +112,10 @@ newer). Done for lorefile/lorefile on 2026-12-17 (0.4.26):
    until then anyone could take the names.
 2. **The GitHub environment.** github.com › lorefile/lorefile › Settings › Environments › New
    environment `npm` › Deployment branches and tags › Selected branches and tags › add the tag rule
-   `v*`; and Required reviewers › yourself, so each publish waits for your click. (The tag rule alone
-   doesn't stop someone who can push a `v*` tag; the reviewer does.)
+   `v*`. No required reviewer: npm then publishes on the tag, as crates.io, PyPI and ghcr do. (The
+   tag rule doesn't stop someone who can push a `v*` tag; Required reviewers › yourself does, at the
+   cost of a click on each release. lorefile/lorefile had one for 0.4.26 and took it off on
+   2026-12-19, as only its owner pushes tags.)
 3. **The five packages.** For each name, stage a placeholder from an empty folder. npm then creates
    the package, with a placeholder version of its own (`0.0.0-stage`, which npm shows publicly and
    Lorefile never installs):
