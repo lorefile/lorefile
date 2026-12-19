@@ -226,6 +226,8 @@ pub struct Outcome {
     pub new_rows_more: usize,
     /// The open questions this change asks (`decided:` with `status: open`), three at most (`open_questions`).
     pub open_questions: Vec<Json>,
+    /// How many more it asks than `open_questions` lists (`open_questions_more`).
+    pub open_questions_more: usize,
     /// The commit a save on a branch made (`apply_draft`), never said in the answer: what a save's id comes from.
     pub branch_commit: Option<String>,
 }
@@ -419,6 +421,9 @@ impl Outcome {
         }
         if !self.open_questions.is_empty() {
             j["open_questions"] = json!(self.open_questions);
+            if self.open_questions_more > 0 {
+                j["open_questions_more"] = json!(self.open_questions_more);
+            }
         }
         if !self.files.is_empty() {
             j["files"] = json!(self.files);
@@ -615,6 +620,13 @@ pub fn describe_content(rel: &str, content: &str) -> (String, String) {
 /// Load the folder with the change laid over it and run the validator.
 /// Returns the would-be ontology and its full report. Nothing is written.
 pub fn check(root: &Path, rel: &str, change: &Change) -> anyhow::Result<(Ontology, Report)> {
+    // a save of one file (`apply`) comes through here, not `compile_save_raised`: the same question about a space
+    // its saver can't open (access per space)
+    if let Change::Write(text) = change {
+        if let Some(sentence) = crate::rules::names_unopened(root, &[(rel.to_string(), Some(text.clone()))]) {
+            anyhow::bail!("{}", sentence);
+        }
+    }
     let mut ov = Overrides::new();
     ov.insert(
         rel.to_string(),
@@ -785,6 +797,10 @@ pub fn compile_save_raised(root: &Path, base: &Overrides, files: &mut Vec<(Strin
     };
     // a space in an older format is read, never written, until a person migrates it (W157)
     if let Some(sentence) = older_on_disk(root, base) {
+        anyhow::bail!("{}", sentence);
+    }
+    // nor does a save name a space its saver can't open, through `uses:` or a reference (access per space)
+    if let Some(sentence) = crate::rules::names_unopened(root, files) {
         anyhow::bail!("{}", sentence);
     }
     // each text keeps the line ends of the file it replaces (a draft's, or the folder's), so what is
@@ -1963,6 +1979,11 @@ pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     if before.manifest.policy != after.manifest.policy {
         out.push("it changes the space's policy (only a person changes which changes need more than one click)".into());
     }
+    // a template (experimental): 10 to 20 definitions at once, which every AI then reads; every way of
+    // adding one writes `extra.started_from`, so a change to it waits for a person on every route
+    if before.manifest.extra.get("started_from") != after.manifest.extra.get("started_from") {
+        out.push("it starts the space from a template (a person sees what a template adds before AIs read it)".into());
+    }
     // `checked_with:` silences W156: an agent must not say a person has seen a change (format 5, M3)
     if before.manifest.checked_with != after.manifest.checked_with {
         out.push("it changes `checked_with:` in the manifest (only a person says which announced check changes they have seen)".into());
@@ -2720,13 +2741,13 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
 /// and `{{input}}` placeholders the page fills in.
 pub fn templates() -> Json {
     json!({
-        "type": include_str!("starter/templates/type.yaml"),
-        "constraint": include_str!("starter/templates/constraint.yaml"),
-        "action": include_str!("starter/templates/action.yaml"),
-        "relationship": include_str!("starter/templates/relationship.yaml"),
-        "source": include_str!("starter/templates/source.yaml"),
-        "metric": include_str!("starter/templates/metric.yaml"),
-        "function": include_str!("starter/templates/function.yaml"),
+        "type": include_str!("starter/skeletons/type.yaml"),
+        "constraint": include_str!("starter/skeletons/constraint.yaml"),
+        "action": include_str!("starter/skeletons/action.yaml"),
+        "relationship": include_str!("starter/skeletons/relationship.yaml"),
+        "source": include_str!("starter/skeletons/source.yaml"),
+        "metric": include_str!("starter/skeletons/metric.yaml"),
+        "function": include_str!("starter/skeletons/function.yaml"),
     })
 }
 

@@ -294,3 +294,44 @@ fn tools_written_wrong_exits_2() {
     assert!(!scratch.join(".lorefile/tokens.json").exists(), "no token was made");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// Business templates (experimental): `lorefile templates` lists four; `init --template saas,services`
+/// writes a space that validates clean; `init` with no flag still writes the small starter; an
+/// unknown template is refused with the list, and nothing is written.
+#[test]
+fn templates_list_four_and_init_starts_from_them_or_from_the_starter() {
+    let top = std::env::temp_dir().join(format!("lorefile-cli-templates-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    std::fs::create_dir_all(&top).unwrap();
+    let out = bin().arg("templates").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout);
+    for (name, title) in [("d2c", "D2C brand"), ("saas", "SaaS"), ("services", "Services"), ("agency", "Agency")] {
+        assert!(said.lines().any(|l| l.starts_with(name) && l.contains(title)), "{}: {}", name, said);
+    }
+    let json: serde_json::Value = serde_json::from_slice(&bin().args(["templates", "--json"]).output().unwrap().stdout).unwrap();
+    assert_eq!(json["templates"].as_array().unwrap().len(), 4);
+    // from two templates
+    let sam = top.join("sam-co");
+    let out = bin().args(["init", sam.to_str().unwrap(), "--template", "saas,services"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("started from saas@1, services@1: 14 entities, 7 guardrails, 14 words, 12 questions"), "{}", err);
+    assert!(err.contains("suggested packs (not added): stripe, amplitude, crm"), "{}", err);
+    let out = bin().args(["validate", "--no-examples", "--dir", sam.to_str().unwrap()]).output().unwrap();
+    let v = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && v.contains("14 types") && v.contains("0 errors · 0 warnings"), "{}", v);
+    assert!(std::fs::read_to_string(sam.join("ontology.yaml")).unwrap().starts_with("name: sam-co\n"));
+    // with no flag: today's starter, as the tutorial uses it
+    let starter = top.join("starter");
+    assert!(bin().args(["init", starter.to_str().unwrap()]).output().unwrap().status.success());
+    assert!(std::fs::read_to_string(starter.join("ontology.yaml")).unwrap().starts_with("name: starter\n"));
+    assert!(starter.join("actions/close_account.yaml").exists() && !starter.join("types/offer.yaml").exists());
+    // an unknown template
+    let shop = top.join("shop");
+    let out = bin().args(["init", shop.to_str().unwrap(), "--template", "shop"]).output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no template called 'shop'. The templates are: d2c, saas, services, agency"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!shop.exists());
+    let _ = std::fs::remove_dir_all(&top);
+}

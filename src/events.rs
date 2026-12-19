@@ -440,6 +440,46 @@ pub fn token_used(token: &str, via: &str, level: &str) -> Event {
     Event::TokenUsed { token: token.to_string(), via: via.to_string(), level: level.to_string(), at: now() }
 }
 
+/// Who opens which space changed (access per space, Part 8): `by` is the author, `Dana via page`.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn access_changed(person: &str, by: &str, spaces: &[String], said: &str) -> Event {
+    Event::AccessChanged { person: person.to_string(), by: actor(by), spaces: spaces.to_vec(), said: said.to_string(), at: now() }
+}
+
+/// A branch that changes the workspace's spaces was published (changing spaces on a branch, Part 6), by `by`:
+/// what it made, moved, merged, renamed and archived, in words.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+#[cfg(feature = "serve")]
+pub fn structure_published(r: &crate::structure::Record, renamed: &[(String, String, String)], by: &str) -> Event {
+    Event::StructurePublished {
+        person: r.person.clone(),
+        by: actor(by),
+        said: crate::structure::card::headline(r, renamed),
+        made: r.spaces.iter().map(|s| s.id.clone()).collect(),
+        moved: r.moves.iter().map(|m| format!("{} {}: {} → {}{}", crate::structure::kind_words(&m.kind), m.name, m.from, m.to, m.renamed.as_ref().map(|n| format!(" (as {})", n)).unwrap_or_default())).collect(),
+        merged: r.merges.iter().map(|m| format!("{} → {}", m.from, m.into)).collect(),
+        renamed: renamed.iter().map(|(id, _, now)| format!("{}: {}", id, now)).collect(),
+        archived: r.merges.iter().map(|m| m.from.clone()).collect(),
+        at: now(),
+    }
+}
+
+/// A space archived, or restored (Part 14), by `by` (`Dana via page`); its space is named when it is told.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn space_archived(by: &str, restored: bool) -> Event {
+    if restored {
+        Event::SpaceRestored { space: String::new(), by: actor(by), at: now() }
+    } else {
+        Event::SpaceArchived { space: String::new(), by: actor(by), at: now() }
+    }
+}
+
+/// A space deleted for good (Part 14), by `by`; named by its id, as its folder is gone.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn space_deleted(id: &str, by: &str) -> Event {
+    Event::SpaceDeleted { space: id.to_string(), by: actor(by), at: now() }
+}
+
 /// The webhook dropped `count` events.
 #[cfg_attr(not(feature = "webhook"), allow(dead_code))]
 pub fn dropped(count: u64) -> Event {

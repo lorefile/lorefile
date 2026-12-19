@@ -8,7 +8,14 @@
 //! kept as `tokens.json` is: the same lock, the same place (`signin`), mode 0600, read again when its
 //! size or time changes, and a file that can't be read signs everybody out, never in. When each person
 //! was last here goes to `team-seen.json`, so a page load can't race a Remove and put a person back.
+//!
+//! Access per space (specs/2026-12-18-access-per-space-in-workspace.md): a person may carry `access`,
+//! the spaces they open and their role in each, or one role in every space. One without it opens every
+//! space as an Editor, as everybody did before. The file is version 2 once anybody carries `access`, so
+//! a Lorefile before that refuses it and signs nobody in but the owner, never everybody everywhere.
+//! Every change to who opens what is a line in `team-log.jsonl`, beside the file, never in git.
 
+use crate::api::{Access, Role};
 use crate::oauth::{hash, hmac, random, stamp, write_private};
 use crate::serve::{base64url, same_token};
 use crate::tokens::Fail;
@@ -26,8 +33,18 @@ pub const MAX: usize = 100;
 /// "Last here" is saved at most this often for one person, in seconds.
 const SEEN_SAVE_EVERY: i64 = 300;
 const VERSION: u32 = 1;
+/// The file's version once a person carries `access`: an older Lorefile refuses it, and so signs nobody
+/// in but the owner, rather than reading it without the lists and opening every space to everybody.
+const VERSION_ACCESS: u32 = 2;
 const NAME: &str = "team.json";
 const SEEN: &str = "team-seen.json";
+/// Who changed what, one JSON line each (access per space, Part 8).
+const LOG: &str = "team-log.jsonl";
+/// Who a change from the command line is by, in the log.
+#[cfg_attr(not(feature = "cli"), allow(dead_code))]
+pub const BY_CLI: &str = "the command line";
+/// Who a change from an app's `lorefile::Team` is by, in the log.
+pub const BY_LIBRARY: &str = "an app (lorefile::Team)";
 pub(crate) const LOCK: &str = "team.lock";
 
 /// One person, as the rest of the server knows them.
@@ -50,6 +67,16 @@ struct Stored {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     sign_out: String,
     created: String,
+    /// The spaces they open and their role in each (access per space); `None`: every space, as an Editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    access: Option<Access>,
+}
+
+impl Stored {
+    /// What they open: their `access`, or every space as an Editor.
+    fn access(&self) -> Access {
+        self.access.clone().unwrap_or_else(|| Access::every(Role::Editor))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,6 +92,10 @@ pub struct Row {
     pub name: String,
     pub created: String,
     pub last_seen: Option<String>,
+    /// Which spaces they open, and as what.
+    pub access: Access,
+    /// Spaces of their list the folder no longer holds.
+    pub gone: Vec<String>,
 }
 
 /// Two names that stand for one person, or that would share one draft.
@@ -93,8 +124,14 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if f.version != VERSION {
-        return Err(format!("it is version {}, and this Lorefile reads version {}", f.version, VERSION));
+    if !(VERSION..=VERSION_ACCESS).contains(&f.version) {
+        return Err(format!("it is version {}, and this Lorefile reads versions {} and {}", f.version, VERSION, VERSION_ACCESS));
+    }
+    // a version 1 file that holds a list is not one Lorefile wrote: an older one would read it without
+    if f.version == VERSION {
+        if let Some(p) = f.people.iter().find(|p| p.access.is_some()) {
+            return Err(format!("the entry `{}` says which spaces they open, which a version 1 file never does", p.who.name.chars().take(40).collect::<String>()));
+        }
     }
     let hashed = |h: &str| h.strip_prefix("sha256:").is_some_and(|x| x.len() == 64);
     for (i, p) in f.people.iter().enumerate() {
@@ -108,7 +145,11 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
 fn write(root: &Path, people: &[Stored]) -> Result<(), String> {
     let at = crate::signin::place(root, NAME, true);
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
-    let text = serde_json::to_string_pretty(&File { version: VERSION, people: people.to_vec() }).map_err(|e| e.to_string())? + "\n";
+    // version 2 once anybody carries a list, or a space is archived or made on somebody's branch (an older Lorefile
+    // would show it, and publish it space by space), back to 1 when the last of these goes
+    let archived = crate::space_list::read(root).map(|l| l.spaces.values().any(|e| !e.state.is_live())).unwrap_or(true);
+    let version = if archived || people.iter().any(|p| p.access.is_some()) { VERSION_ACCESS } else { VERSION };
+    let text = serde_json::to_string_pretty(&File { version, people: people.to_vec() }).map_err(|e| e.to_string())? + "\n";
     write_private(&path, &text).map_err(|e| format!("could not save {}: {}", path.display(), e))
 }
 
@@ -144,8 +185,18 @@ pub fn name_ok(name: &str) -> Result<String, String> {
 
 /// Add a person: who they are now, and the token of their sign-in link, to be shown once.
 pub fn add(root: &Path, name: &str) -> Result<(Person, String), Fail> {
+    add_with(root, name, None, BY_LIBRARY)
+}
+
+/// Add a person who opens what `access` says (`None`: every space, as an Editor), by `by` (the log's
+/// name for whoever added them). A space id the folder doesn't hold is refused.
+pub fn add_with(root: &Path, name: &str, access: Option<&Access>, by: &str) -> Result<(Person, String), Fail> {
     let name = name_ok(name).map_err(Fail::Refused)?;
-    change(root, |people| {
+    let access = match access.filter(|a| !plain(a)) {
+        Some(a) => Some(known(root, a).map_err(Fail::Refused)?),
+        None => None,
+    };
+    let made = change(root, |people| {
         if let Some(p) = people.iter().find(|p| same_person(&p.who.name, &name)) {
             return Err(Fail::Refused(if p.who.name == name { format!("{} is on the team already. Remove {} first to make a new link.", name, name) } else { format!("\"{}\" and {}, who is on the team, would read as one person. Add a family name or an initial.", name, p.who.name) }));
         }
@@ -155,26 +206,298 @@ pub fn add(root: &Path, name: &str) -> Result<(Person, String), Fail> {
         let none = || Fail::Io("the operating system gave no random bytes for the sign-in link".into());
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(none)?);
         let who = Person { id: format!("u{}", random(9).ok_or_else(none)?), name };
-        people.push(Stored { who: who.clone(), hash: hash(&token), page: Some(hash(&cookie_of(&token, ""))), sign_out: String::new(), created: stamp(chrono::Utc::now().timestamp()) });
+        people.push(Stored { who: who.clone(), hash: hash(&token), page: Some(hash(&cookie_of(&token, ""))), sign_out: String::new(), created: stamp(chrono::Utc::now().timestamp()), access: access.clone() });
         Ok((who, token))
-    })
+    })?;
+    let opens = access.clone().unwrap_or_else(|| Access::every(Role::Editor));
+    log(root, by, &made.0.name, &touched(None, &opens), &format!("added {}: {}", made.0.name, opens_words(&opens)));
+    Ok(made)
+}
+
+/// What a person opens, as the log says it: `every space, Editor`, `acme-base (Reader), client-globex (Suggester)`.
+pub fn opens_words(a: &Access) -> String {
+    match a.spaces() {
+        None => format!("every space, {}", a.every_role().unwrap_or(Role::Editor).title()),
+        Some(l) if l.is_empty() => "no space".into(),
+        Some(l) => l.iter().map(|(k, r)| format!("{} ({})", k, r.title())).collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// Every space as an Editor: what a person with no `access` opens, so it is kept as none (and the file stays version
+/// 1 while nobody opens less).
+fn plain(a: &Access) -> bool {
+    *a == Access::every(Role::Editor)
+}
+
+/// The spaces a change from `before` to `after` touches, for the log and the event: those either names, or
+/// none when both are every space.
+fn touched(before: Option<&Access>, after: &Access) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in before.into_iter().chain(std::iter::once(after)) {
+        for (k, _) in a.spaces().unwrap_or_default() {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
+}
+
+/// The spaces of the folder `root`, by id.
+fn spaces_here(root: &Path) -> Vec<String> {
+    crate::spaces::Registry::discover(root, false, false).map(|r| r.user_spaces().iter().map(|s| s.id.clone()).collect()).unwrap_or_default()
+}
+
+/// `a` with each space resolved to the folder's own id (in any capitals); one the folder doesn't hold is
+/// refused with the registry's sentence, so a typo never gives somebody a space that isn't there.
+fn known(root: &Path, a: &Access) -> Result<Access, String> {
+    let Some(list) = a.spaces() else { return Ok(a.clone()) };
+    let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
+    let mut out: Vec<(String, Role)> = Vec::new();
+    for (id, role) in list {
+        if id.trim().is_empty() {
+            return Err("a space is named by its id, like acme-dev".into());
+        }
+        let found = reg.resolve(Some(&id))?;
+        if reg.info(&found).is_some_and(|s| s.builtin) {
+            return Err(format!("{} is a shipped example: everybody who opens every space reads it, and nobody else", found));
+        }
+        out.retain(|(k, _)| *k != found);
+        out.push((found, role));
+    }
+    Ok(Access::only(out.iter().map(|(k, r)| (k.as_str(), *r))))
+}
+
+/// One change to who opens what, as it was made.
+#[derive(Debug, Clone)]
+pub struct Changed {
+    pub person: Person,
+    /// The spaces it touches, by id; empty for every space.
+    pub spaces: Vec<String>,
+    /// In words, as the log keeps it: `gave Priya client-northwind as Reader`.
+    pub said: String,
+}
+
+/// Change what a person opens to `access` (`None`: every space, as an Editor), by `by`. A space id the folder
+/// doesn't hold is refused. Nothing is written, and nothing logged, when it is what they open already.
+pub fn set_access(root: &Path, name: &str, access: Option<&Access>, by: &str) -> Result<Changed, Fail> {
+    let access = match access.filter(|a| !plain(a)) {
+        Some(a) => Some(known(root, a).map_err(Fail::Refused)?),
+        None => None,
+    };
+    let (who, before) = change(root, |people| {
+        let p = find(people, name)?;
+        let before = p.access();
+        p.access = access.clone();
+        Ok((p.who.clone(), before))
+    })?;
+    let after = access.unwrap_or_else(|| Access::every(Role::Editor));
+    let said = if before == after { format!("left {} as they were: {}", who.name, opens_words(&after)) } else { format!("changed {}: {} → {}", who.name, opens_words(&before), opens_words(&after)) };
+    let spaces = touched(Some(&before), &after);
+    if before != after {
+        log(root, by, &who.name, &spaces, &said);
+    }
+    Ok(Changed { person: who, spaces, said })
+}
+
+/// Give a person `role` in one space, or take the space away (`None`), by `by`. `as_owner_of`: the change is
+/// made by an Owner of that space, not the workspace's owner (Part 8): it is refused for somebody set to every
+/// space, whom only the workspace's owner changes. For the workspace's owner, a person set to every space who
+/// is given one space opens that space only from then on (the answer says so).
+pub fn set_role(root: &Path, name: &str, space: &str, role: Option<Role>, by: &str, as_owner_of: bool) -> Result<Changed, Fail> {
+    let space = match role {
+        // taking a space away needs no folder of that name: a list may name one that is gone
+        None => space.trim().to_string(),
+        Some(_) => known(root, &Access::only([(space, Role::Reader)])).map_err(Fail::Refused)?.spaces().unwrap_or_default().into_iter().next().map(|(k, _)| k).unwrap_or_default(),
+    };
+    let (who, before, after) = change(root, |people| {
+        let p = find(people, name)?;
+        let before = p.access();
+        if before.every_role().is_some() {
+            if as_owner_of {
+                return Err(Fail::Refused(format!("{} opens every space, as {}: only the workspace's owner changes that.", p.who.name, before.every_role().unwrap_or(Role::Editor).title())));
+            }
+            if role.is_none() {
+                return Err(Fail::Refused(format!("{} opens every space. Give them a list of their own first: lorefile team access {} --space <id>=<role>", p.who.name, p.who.name)));
+            }
+        }
+        let after = match (before.every_role(), role) {
+            (Some(_), Some(r)) => Access::only([(space.as_str(), r)]),
+            _ => before.with(&space, role),
+        };
+        p.access = Some(after.clone()).filter(|a| !plain(a));
+        Ok((p.who.clone(), before, after))
+    })?;
+    let said = match (before.role_in(&space).filter(|_| before.every_role().is_none()), role) {
+        (_, _) if before == after => format!("left {} as they were in {}", who.name, space),
+        (None, Some(r)) if before.every_role().is_some() => format!("gave {} {} as {}; they open that space only now (was: {})", who.name, space, r.title(), opens_words(&before)),
+        (None, Some(r)) => format!("gave {} {} as {}", who.name, space, r.title()),
+        (Some(b), Some(r)) => format!("changed {} in {}: {} → {}", who.name, space, b.title(), r.title()),
+        (Some(b), None) => format!("took {} away from {} (was {})", space, who.name, b.title()),
+        (None, None) => format!("left {} as they were in {}", who.name, space),
+    };
+    if before != after {
+        log(root, by, &who.name, std::slice::from_ref(&space), &said);
+    }
+    Ok(Changed { person: who, spaces: vec![space], said })
+}
+
+/// Several of `set_role`'s changes to one person as one: each space in `give` with its role, then each in `take` taken
+/// away, checked together first and written once, with one line in the log (`lorefile team access` with several
+/// `--space` and `--remove-space`). Any one refused leaves the person as they were. By the workspace's owner.
+pub fn set_roles(root: &Path, name: &str, give: &[(String, Role)], take: &[String], by: &str) -> Result<Changed, Fail> {
+    let give = match give.is_empty() {
+        true => Vec::new(),
+        false => known(root, &Access::only(give.iter().map(|(k, r)| (k.as_str(), *r)))).map_err(Fail::Refused)?.spaces().unwrap_or_default(),
+    };
+    let take: Vec<String> = take.iter().map(|s| s.trim().to_string()).collect();
+    let (who, before, after) = change(root, |people| {
+        let p = find(people, name)?;
+        let before = p.access();
+        let mut after = match (before.every_role(), give.is_empty()) {
+            // somebody set to every space who is given spaces opens those only from then on, as with one
+            (Some(_), false) => Access::only(give.iter().map(|(k, r)| (k.as_str(), *r))),
+            (Some(_), true) if !take.is_empty() => return Err(Fail::Refused(format!("{} opens every space. Give them a list of their own first: lorefile team access {} --space <id>=<role>", p.who.name, p.who.name))),
+            _ => give.iter().fold(before.clone(), |a, (k, r)| a.with(k, Some(*r))),
+        };
+        for id in &take {
+            after = after.with(id, None);
+        }
+        p.access = Some(after.clone()).filter(|a| !plain(a));
+        Ok((p.who.clone(), before, after))
+    })?;
+    let said = if before == after { format!("left {} as they were: {}", who.name, opens_words(&after)) } else { format!("changed {}: {} → {}", who.name, opens_words(&before), opens_words(&after)) };
+    let spaces = touched(Some(&before), &after);
+    if before != after {
+        log(root, by, &who.name, &spaces, &said);
+    }
+    Ok(Changed { person: who, spaces, said })
+}
+
+/// The people whose list names the space `id`, by name (access per space, Part 10: a new space that takes an id
+/// still on somebody's list asks first). Somebody set to every space has no list, and is not one of them.
+pub fn listing(root: &Path, id: &str) -> Vec<String> {
+    read_at(&crate::signin::place(root, NAME, false)).map(|people| people.iter().filter(|p| p.access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.iter().any(|(k, _)| k == id))).map(|p| p.who.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Take the space `id` out of every person's list, by `by`, a line in the log each: what a new space that takes
+/// the id does when its maker says "Clear them". The people it was taken from.
+pub fn drop_space(root: &Path, id: &str, by: &str) -> Result<Vec<String>, Fail> {
+    if listing(root, id).is_empty() {
+        return Ok(Vec::new());
+    }
+    let gone = change(root, |people| {
+        let mut gone = Vec::new();
+        for p in people.iter_mut() {
+            if let Some(a) = p.access.as_ref().filter(|a| a.role_in(id).is_some() && a.every_role().is_none()) {
+                p.access = Some(a.with(id, None));
+                gone.push(p.who.name.clone());
+            }
+        }
+        Ok(gone)
+    })?;
+    for name in &gone {
+        log(root, by, name, &[id.to_string()], &format!("took {} away from {}: a new space took its id", id, name));
+    }
+    Ok(gone)
+}
+
+/// The person a typed name is, in the file as it is being changed.
+fn find<'a>(people: &'a mut [Stored], name: &str) -> Result<&'a mut Stored, Fail> {
+    let i = people.iter().position(|p| p.who.name == name.trim()).or_else(|| people.iter().position(|p| same_person(&p.who.name, name)));
+    let i = i.ok_or_else(|| Fail::Refused(format!("nobody named {} is on the team. lorefile team list shows who is.", name.trim())))?;
+    Ok(&mut people[i])
+}
+
+/// Where the log is: beside `team.json`.
+fn log_file_of(root: &Path) -> PathBuf {
+    file_of(root).with_file_name(LOG)
+}
+
+/// One line in the log. A log that can't be written loses the line, never the change: the change is in
+/// `team.json` already.
+fn log(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
+    let line = json!({ "at": stamp(chrono::Utc::now().timestamp()), "by": by, "person": person, "spaces": spaces, "said": said }).to_string() + "\n";
+    let path = log_file_of(root);
+    let _lock = crate::bucket::list_lock(root, LOG_LOCK);
+    let had = crate::spaces::read_plain(&path).unwrap_or_default();
+    // the newest 2,000 lines are kept
+    let mut lines: Vec<&str> = had.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() >= 2000 {
+        lines.drain(..lines.len() + 1 - 2000);
+    }
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(&line);
+    let _ = write_private(&path, &text);
+}
+
+/// Held while a line is added to the log (a bucket's server holds it too, while it lines the log up with the bucket's).
+pub(crate) const LOG_LOCK: &str = "team-log.lock";
+
+/// A line in the team's log about something else than one person (a space archived or restored, Part 14).
+pub fn log_line(root: &Path, by: &str, person: &str, spaces: &[String], said: &str) {
+    log(root, by, person, spaces, said);
+}
+
+/// Write `team.json` again, unchanged but for its version: after a space is archived or restored, so a Lorefile
+/// before this release refuses it while any space is archived. No file, nothing to write.
+pub fn write_again(root: &Path) {
+    if read_at(&crate::signin::place(root, NAME, false)).is_ok_and(|p| !p.is_empty()) {
+        let _ = change(root, |_| Ok(()));
+    }
+}
+
+/// The log, newest first: each line `{at, by, person, spaces, said}`. `only`: the lines that touch this space.
+pub fn read_log(root: &Path, only: Option<&str>) -> Vec<Json> {
+    let text = crate::spaces::read_plain(&log_file_of(root)).unwrap_or_default();
+    let touches = |j: &Json, s: &str| j["spaces"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(s)));
+    let all: Vec<Json> = text.lines().filter_map(|l| serde_json::from_str::<Json>(l).ok()).collect();
+    // a space's own lines start after its id was last deleted for good: a new space with that id has a log of its own
+    let from = only.and_then(|s| all.iter().rposition(|j| touches(j, s) && j["said"].as_str() == Some(deleted_said(s).as_str())).map(|i| i + 1)).unwrap_or(0);
+    let mut out: Vec<Json> = all.into_iter().skip(from).filter(|j| only.is_none_or(|s| touches(j, s))).collect();
+    out.reverse();
+    out
+}
+
+/// The log's line for a space deleted for good (`workspace::delete`), which ends that space's own log.
+pub(crate) fn deleted_said(id: &str) -> String {
+    format!("deleted {} for good", id)
 }
 
 /// Every person, in the order they were added. Reads only.
 pub fn list(root: &Path) -> Result<Vec<Row>, String> {
     let people = read_at(&crate::signin::place(root, NAME, false)).map_err(|why| unread(root, &why))?;
     let seen = read_seen(root);
-    Ok(people.iter().map(|p| Row { name: p.who.name.clone(), created: p.created.clone(), last_seen: seen.get(&p.who.id).cloned() }).collect())
+    let here = if people.iter().any(|p| p.access.as_ref().is_some_and(|a| a.spaces().is_some())) { spaces_here(root) } else { Vec::new() };
+    Ok(people
+        .iter()
+        .map(|p| {
+            let access = p.access();
+            let gone = access.spaces().unwrap_or_default().into_iter().map(|(k, _)| k).filter(|k| !here.contains(k)).collect();
+            Row { name: p.who.name.clone(), created: p.created.clone(), last_seen: seen.get(&p.who.id).cloned(), access, gone }
+        })
+        .collect())
 }
 
 /// Remove a person: their sign-in, and with it every token and connection that is theirs, is refused
 /// from the server's next request. Their tokens leave `tokens.json` too; their draft stays.
 pub fn remove(root: &Path, name: &str) -> Result<Person, Fail> {
-    let gone = change(root, |people| {
+    remove_by(root, name, BY_LIBRARY)
+}
+
+/// `remove`, said in the log as by `by`.
+pub fn remove_by(root: &Path, name: &str, by: &str) -> Result<Person, Fail> {
+    let (gone, had) = change(root, |people| {
         let i = people.iter().position(|p| p.who.name == name.trim()).or_else(|| people.iter().position(|p| same_person(&p.who.name, name)));
         let i = i.ok_or_else(|| Fail::Refused(format!("nobody named {} is on the team. lorefile team list shows who is.", name.trim())))?;
-        Ok(people.remove(i).who)
+        let p = people.remove(i);
+        let had = p.access();
+        Ok((p.who, had))
     })?;
+    log(root, by, &gone.name, &touched(None, &had), &format!("removed {} (was: {})", gone.name, opens_words(&had)));
     // refused already, as the person they belong to is gone: this only tidies the list
     let _ = crate::tokens::revoke_theirs(root, &gone.id);
     Ok(gone)
@@ -262,6 +585,23 @@ impl Live {
         self.lock().people.iter().any(|p| p.who.id == id)
     }
 
+    /// What the person `id` opens, read from the file as it is now (access per space): `None` when they are
+    /// not on the team, so their tokens and connections open nothing.
+    pub fn access_of(&self, id: &str) -> Option<Access> {
+        self.lock().people.iter().find(|p| p.who.id == id).map(Stored::access)
+    }
+
+    /// Whether anybody opens some spaces only, or another role than Editor (Settings › Team starts the
+    /// invite's "Choose spaces and roles" open then, decision 3; the start-up lines mention it).
+    pub fn any_limited(&self) -> bool {
+        self.lock().people.iter().any(|p| p.access.is_some())
+    }
+
+    /// Everybody, with what they open: for a space's own people card.
+    pub fn everyone(&self) -> Vec<(Person, Access)> {
+        self.lock().people.iter().map(|p| (p.who.clone(), p.access())).collect()
+    }
+
     /// The person a typed name would be taken for.
     pub fn named(&self, name: &str) -> Option<Person> {
         self.lock().people.iter().find(|p| same_person(&p.who.name, name)).map(|p| p.who.clone())
@@ -339,7 +679,8 @@ impl Live {
         let st = self.lock();
         let mut seen = read_seen(&self.root);
         seen.extend(st.seen.iter().map(|(id, at)| (id.clone(), stamp(*at))));
-        let people: Vec<Json> = st.people.iter().map(|p| if whole { json!({ "name": p.who.name, "created": p.created, "last_seen": seen.get(&p.who.id) }) } else { json!({ "name": p.who.name }) }).collect();
+        // which spaces each opens is the owner's to see (Part 3): everybody else sees names only
+        let people: Vec<Json> = st.people.iter().map(|p| if whole { json!({ "name": p.who.name, "created": p.created, "last_seen": seen.get(&p.who.id), "access": p.access() }) } else { json!({ "name": p.who.name }) }).collect();
         let mut j = json!({ "people": people });
         if let Some(why) = st.broken.as_ref().filter(|_| whole) {
             j["error"] = json!(unread(&self.root, why));
@@ -449,7 +790,7 @@ mod tests {
         let c2 = team.sign_in(&t2).unwrap();
         let file = d.join(".lorefile/team.json");
         let good = std::fs::read_to_string(&file).unwrap();
-        for bad in ["", "{", "{\"version\": 2, \"people\": []}", &good.replace("\"Sam\"", "\"Claude\""), &good.replace("sha256:", "")] {
+        for bad in ["", "{", "{\"version\": 3, \"people\": []}", &good.replace("\"Sam\"", "\"Claude\""), &good.replace("sha256:", "")] {
             std::fs::write(&file, bad).unwrap();
             assert!(team.by_cookie(&c2).is_none() && !team.has(&again.id) && team.json(true)["error"].is_string(), "{}", bad);
             assert!(matches!(add(&d, "Priya"), Err(Fail::Io(_))), "nothing writes over it");

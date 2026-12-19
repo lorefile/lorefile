@@ -297,10 +297,12 @@ enum Cmd {
         /// itself on the command line.
         #[arg(long, value_name = "FILE")]
         events_secret_file: Option<PathBuf>,
-        /// [experimental] Keep the space in a Google Cloud Storage bucket, e.g. gs://restaurant/hr:
+        /// [experimental] Keep the workspace in a Google Cloud Storage bucket, e.g. gs://restaurant/acme:
         /// the folder becomes a working copy, and nothing is said to be saved until the bucket has
-        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. The key is
-        /// the file GOOGLE_APPLICATION_CREDENTIALS names, or a Google Cloud server's own account.
+        /// it. An empty bucket is filled from the folder, an empty folder from the bucket. A folder of
+        /// spaces, an empty one too, is a workspace: each space saves by itself; a folder that is one
+        /// space keeps that space alone. The key is the file GOOGLE_APPLICATION_CREDENTIALS names, or a
+        /// Google Cloud server's own account.
         #[arg(long, value_name = "ADDRESS", conflicts_with_all = ["no_commit_edits", "no_history"])]
         bucket: Option<String>,
     },
@@ -320,8 +322,17 @@ enum Cmd {
         #[command(subcommand)]
         op: ProposeCmd,
     },
-    /// Write a small starter ontology into a folder.
-    Init { path: Option<PathBuf> },
+    /// Write a small starter ontology into a folder, or with `--template` a space from business templates.
+    Init {
+        path: Option<PathBuf>,
+        /// [experimental] Start from business templates instead of the small starter: one or more, with
+        /// commas (`saas,services`). `lorefile templates` lists them.
+        #[arg(long)]
+        template: Option<String>,
+    },
+    /// [experimental] The business templates a new space can start from, with what each brings:
+    /// `lorefile init sam-co --template saas,services`.
+    Templates,
     /// Move a space to the file format this Lorefile writes (format 5), as one commit. Until then
     /// a space in an older format is read as it would be in format 5 and never saved to (W157). On
     /// a folder of spaces it moves each, a base before the spaces built on it.
@@ -417,6 +428,20 @@ enum Cmd {
     Team {
         #[command(subcommand)]
         op: Option<TeamCmd>,
+    },
+    /// [experimental] The workspace's spaces: `list` (the default: their names, and which are archived), `rename`,
+    /// `archive`, `restore` and `delete`; and changing spaces on a person's branch: `new`, `move`, `merge`, `split`,
+    /// `update`, `status` and `publish`.
+    #[command(name = "space")]
+    Spaces {
+        #[command(subcommand)]
+        op: Option<SpaceCmd>,
+    },
+    /// [experimental] A workspace: one company's folder of spaces, which share one team, one login and one
+    /// set of tokens and connections.
+    Workspace {
+        #[command(subcommand)]
+        op: WorkspaceCmd,
     },
     /// Write the space for other tools: `--ossie` (Apache Ossie), `--rdf` (OWL, SKOS and SHACL) or `--markdown` (notes for a notes app).
     /// Or the whole space as one file, to load elsewhere: `--to acme.tar`.
@@ -580,16 +605,178 @@ enum TokenCmd {
 
 #[derive(Subcommand)]
 enum TeamCmd {
-    /// Everybody on the team, when they were added and last here (the default). Never a token or a hash.
+    /// Everybody on the team, which spaces they open, and when they were last here (the default). Never a
+    /// token or a hash.
     List,
-    /// Add a person and print their sign-in link's token once. Lorefile keeps only its hash.
+    /// Add a person and print their sign-in link's token once. Lorefile keeps only its hash. Without
+    /// --space or --every-space they open every space as an Editor.
     Add {
         /// The person's name, as History will say it.
         name: String,
+        /// [experimental] A space they open, and their role in it: `acme-dev=editor` (repeatable). The role
+        /// is reader, suggester, editor or owner. They open these spaces only; their AI apps too. Give it
+        /// after `team add`: the global `-s`/`--space` before it is refused here.
+        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_text, conflicts_with = "every_space")]
+        space: Vec<String>,
+        /// [experimental] Every space, and the ones made later, with this role.
+        #[arg(long, value_name = "ROLE", value_parser = role_arg)]
+        every_space: Option<crate::api::Role>,
+    },
+    /// [experimental] Which spaces a person opens, and as what: shown with no flag; changed with --space (add
+    /// or change one), --remove-space or --every-space. A running server takes it from its next request, and
+    /// the person's AI apps with it.
+    Access {
+        /// The person's name.
+        name: String,
+        /// A space they open, and their role in it: `client-globex=suggester` (repeatable). Somebody set to
+        /// every space opens these spaces only from then on.
+        #[arg(long, value_name = "SPACE=ROLE", value_parser = space_role_text, conflicts_with = "every_space")]
+        space: Vec<String>,
+        /// A space they no longer open (repeatable).
+        #[arg(long, value_name = "SPACE", conflicts_with = "every_space")]
+        remove_space: Vec<String>,
+        /// Every space, and the ones made later, with this role.
+        #[arg(long, value_name = "ROLE", value_parser = role_arg)]
+        every_space: Option<crate::api::Role>,
     },
     /// Remove a person: a server running on this folder refuses their sign-in, their AI apps' tokens
     /// and their connections from its next request. Their draft stays.
     Remove { name: String },
+}
+
+#[derive(Subcommand)]
+enum SpaceCmd {
+    /// Every space: its id, its name, what builds on it; and the archived ones (the default).
+    List,
+    /// Give a space another name: queued as one suggestion a person accepts on the page, as every change to a
+    /// space's files is. Its id and address (/s/<id>/) stay, so links, tokens and connected AIs keep working.
+    Rename {
+        /// The space's id.
+        id: String,
+        /// Its new name: one line of 1 to 60 characters.
+        name: String,
+        /// Who renames it, as its history says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Archive a space: hidden from everybody but the workspace's owner, read-only. Nothing is deleted.
+    /// A space another space builds on can't be archived.
+    Archive {
+        id: String,
+        /// Who archives it, as the team's log says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Restore an archived space: everybody who opens it sees it again.
+    Restore {
+        id: String,
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Make a space on a person's branch (changing spaces on a branch): seen by them, the workspace's owner and
+    /// whoever could accept their branch until it is published: `lorefile space new globex-eu --as Priya`.
+    New {
+        /// Its name, as people read it ("Globex EU"); its id is made from it (`globex-eu`).
+        name: String,
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+        /// `blank`, or business templates: `template:saas,services`.
+        #[arg(long, default_value = "blank")]
+        from: String,
+        /// Who opens it once it is live, besides its maker, the owner and everybody set to every space: `Lee=owner`.
+        #[arg(long = "open", value_name = "NAME=ROLE")]
+        open: Vec<String>,
+    },
+    /// Move definitions to another space, on a person's branch: `lorefile space move client-globex entity:Order
+    /// entity:Region --to globex-eu --as Priya`. A move keeps who they are; an entity's guardrails, words and links
+    /// go with it, a source it reads is copied; a retired stub stays where something still names one.
+    Move {
+        /// The space they are in.
+        from: String,
+        /// `entity:Order`, `term:Globex week`, `metric:…`, `action:…`, `guardrail:…`, `function:…`, `link:…` (a link
+        /// in a file of its own); a bare name is an entity.
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The space they go to.
+        #[arg(long)]
+        to: String,
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Merge a space into another, on a person's branch: everything of its own moves and its sources are copied;
+    /// it is archived at Publish, never deleted.
+    Merge {
+        /// The space merged away.
+        from: String,
+        /// The space it merges into.
+        #[arg(long)]
+        into: String,
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Split a space, on a person's branch: a new space holding the definitions named.
+    Split {
+        /// The space split.
+        from: String,
+        /// What goes to the new space, as `move` takes them.
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// The new space's name, as people read it.
+        #[arg(long = "new")]
+        new_space: String,
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Update a person's branch with main, following their moves.
+    Update {
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// A person's branch's changes of structure, as the review card says them, and a publish under way.
+    Status {
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+    },
+    /// Publish a person's branch of structure changes as one, in steps that never leave a definition in neither
+    /// place; or finish a publish another server began.
+    Publish {
+        /// Whose branch: the person, by name.
+        #[arg(long = "as", value_name = "PERSON")]
+        person: String,
+        /// Who publishes it, as History says it.
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// Delete an archived space for good: its folder and its history leave the workspace, and its id may be used
+    /// again. A space another space builds on can't be deleted.
+    Delete {
+        id: String,
+        /// The space's id again, to say you mean it.
+        #[arg(long)]
+        confirm: String,
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCmd {
+    /// Move a folder that is one space into a new workspace folder, as its first space, keeping the login,
+    /// the team, every token and every connection: `lorefile workspace make ./acme-co --from ./acme`. It
+    /// copies and checks, and deletes nothing: the old folder stays as it was. Stop the server on it first.
+    Make {
+        /// The new workspace folder: it must not exist yet, or be empty.
+        to: PathBuf,
+        /// The folder that is one space now.
+        #[arg(long)]
+        from: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1132,9 +1319,15 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
     for dir in writes_to(&cli) {
         bucket::refuse_elsewhere(&dir).map_err(|e| anyhow::anyhow!(e))?;
     }
-    if let Cmd::Init { path } = &cli.cmd {
+    if let Cmd::Init { path, template } = &cli.cmd {
         let target = path.clone().unwrap_or_else(|| PathBuf::from("ontology"));
-        return init(&target);
+        return match template {
+            Some(t) => init_from_templates(&target, t),
+            None => init(&target),
+        };
+    }
+    if let Cmd::Templates = &cli.cmd {
+        return templates_cmd(cli.json);
     }
     if let Cmd::New { name, from, params } = &cli.cmd {
         let folder = resolve_dir(cli.dir.clone());
@@ -1163,11 +1356,25 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
         return token_cmd(op.as_ref().unwrap_or(&TokenCmd::List), &dir, cli.json);
     }
     if let Cmd::Team { op } = &cli.cmd {
+        // the global -s/--space before `team add` or `team access` would be taken as theirs (as for `token add`)
+        if matches!(op, Some(TeamCmd::Add { .. } | TeamCmd::Access { .. })) && global_space_before_add(&words) {
+            bail!("-s/--space before `team {}` names the space other commands work on. Use --space after it for the spaces a person opens: lorefile team add <name> --space <id>=<role>", if matches!(op, Some(TeamCmd::Add { .. })) { "add" } else { "access" });
+        }
         let dir = resolve_dir(cli.dir.clone());
         if !dir.exists() {
             bail!("folder not found: {}", dir.display());
         }
         return team_cmd(op.as_ref().unwrap_or(&TeamCmd::List), &dir, cli.json);
+    }
+    if let Cmd::Workspace { op: WorkspaceCmd::Make { to, from } } = &cli.cmd {
+        return workspace_make(to, from, cli.json);
+    }
+    if let Cmd::Spaces { op } = &cli.cmd {
+        let dir = resolve_dir(cli.dir.clone());
+        if !dir.exists() {
+            bail!("folder not found: {}", dir.display());
+        }
+        return space_cmd(op.as_ref().unwrap_or(&SpaceCmd::List), &dir, cli.json);
     }
     if let Cmd::Import { from: Some(file), into: Some(into), keep_grades, .. } = &cli.cmd {
         return import_one_file(file, into, *keep_grades, cli.json);
@@ -1796,7 +2003,7 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
         Cmd::Export { markdown: true, out, .. } => export_markdown(ont, report, out, cli.json, cli.include_private)?,
         Cmd::Export { ossie: false, rdf: true, format, out, .. } => export_rdf(ont, report, format.as_deref(), out, cli.include_private)?,
         Cmd::Export { ossie, out, .. } => export_ossie(ont, report, ossie, out, cli.json, cli.include_private)?,
-        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
+        Cmd::Mcp { .. } | Cmd::Serve { .. } | Cmd::Init { .. } | Cmd::Templates | Cmd::New { .. } | Cmd::Import { .. } | Cmd::Trust { .. } | Cmd::Preview { .. } | Cmd::Propose { .. } | Cmd::Examples { .. } | Cmd::Token { .. } | Cmd::Team { .. } | Cmd::Workspace { .. } | Cmd::Spaces { .. } | Cmd::Migrate { .. } | Cmd::Push { .. } | Cmd::Pull { .. } | Cmd::Sync { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -2739,13 +2946,20 @@ fn global_space_before_add(args: &[String]) -> bool {
 /// `lorefile team add | list | remove` (#108, experimental).
 fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
     match op {
-        TeamCmd::Add { name } => {
-            let (p, token) = crate::team::add(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        TeamCmd::Add { name, space, every_space } => {
+            let space: Vec<(String, crate::api::Role)> = space.iter().map(|t| space_role(t)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
+            let access = match (every_space, space.is_empty()) {
+                (Some(r), _) => Some(crate::api::Access::every(*r)),
+                (None, false) => Some(crate::api::Access::only(space.iter().map(|(k, r)| (k.as_str(), *r)))),
+                (None, true) => None,
+            };
+            let (p, token) = crate::team::add_with(dir, name, access.as_ref(), crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let opens = access.unwrap_or_else(|| crate::api::Access::every(crate::api::Role::Editor));
             // a draft is kept by its author's name: one that is there becomes this person's
             let spaces: Vec<(String, PathBuf)> = Registry::discover(dir, false, false).map(|r| r.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect()).unwrap_or_default();
             let drafts = crate::branch::drafts_of(dir, &spaces, &p.name);
             if json_out {
-                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token), "drafts": drafts }));
+                print_json(&json!({ "name": p.name, "token": token, "path": format!("/?token={}", token), "drafts": drafts, "access": opens }));
                 return Ok(());
             }
             if !drafts.is_empty() {
@@ -2758,6 +2972,31 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
             println!();
             println!("Shown once: give it to {} and nobody else. Lorefile keeps only its hash, in {}.", p.name, crate::team::file_of(dir).display());
             println!("It opens the page, never the AI connection: {} makes tokens for their own AI apps there.", p.name);
+            println!("{} opens {}{}. Their AI apps follow them.", p.name, crate::team::opens_words(&opens), if opens.spaces().is_none() && opens.every_role() == Some(crate::api::Role::Editor) { ", as everybody did before (--space or --every-space chooses)" } else { "" });
+        }
+        TeamCmd::Access { name, space, remove_space, every_space } => {
+            let space: Vec<(String, crate::api::Role)> = space.iter().map(|t| space_role(t)).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
+            let changed = if let Some(r) = every_space {
+                Some(crate::team::set_access(dir, name, Some(&crate::api::Access::every(*r)), crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?)
+            } else if space.is_empty() && remove_space.is_empty() {
+                None
+            } else if space.len() + remove_space.len() == 1 {
+                let (id, role) = space.first().map(|(k, r)| (k.as_str(), Some(*r))).unwrap_or_else(|| (remove_space[0].as_str(), None));
+                Some(crate::team::set_role(dir, name, id, role, crate::team::BY_CLI, false).map_err(|e| anyhow::anyhow!(e.to_string()))?)
+            } else {
+                // every flag checked first and written once: one refused leaves the person as they were
+                Some(crate::team::set_roles(dir, name, &space, remove_space, crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?)
+            };
+            let list = crate::team::list(dir).map_err(|e| anyhow::anyhow!(e))?;
+            let row = list.iter().find(|r| crate::team::same_person(&r.name, name)).ok_or_else(|| anyhow::anyhow!("nobody named {} is on the team. lorefile team list shows who is.", name.trim()))?;
+            if json_out {
+                print_json(&json!({ "name": row.name, "access": row.access, "gone": row.gone, "changed": changed.map(|c| c.said) }));
+            } else {
+                if let Some(c) = &changed {
+                    println!("{}.", cap_first(&c.said));
+                }
+                println!("{} opens {}{}. A running server takes it from its next request; their AI apps follow them.", row.name, crate::team::opens_words(&row.access), gone_words(&row.gone));
+            }
         }
         TeamCmd::List => {
             let list = crate::team::list(dir).map_err(|e| anyhow::anyhow!(e))?;
@@ -2767,14 +3006,16 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("Nobody was added yet: the owner, who has the login token, is here alone. Add a person: lorefile team add <name>");
             } else {
                 let w = list.iter().map(|p| p.name.chars().count()).max().unwrap_or(0).max(4);
-                println!("{:<w$}  {:<10}  Last here", "Name", "Added", w = w);
-                for p in &list {
-                    println!("{:<w$}  {:<10}  {}", p.name, token_day(Some(&p.created), false), token_day(p.last_seen.as_deref(), true), w = w);
+                let opens: Vec<String> = list.iter().map(|p| format!("{}{}", p.access.words(), gone_words(&p.gone))).collect();
+                let o = opens.iter().map(|x| x.chars().count()).max().unwrap_or(0).max(5);
+                println!("{:<w$}  {:<o$}  {:<10}  Last here", "Name", "Opens", "Added", w = w, o = o);
+                for (p, opens) in list.iter().zip(&opens) {
+                    println!("{:<w$}  {:<o$}  {:<10}  {}", p.name, opens, token_day(Some(&p.created), false), token_day(p.last_seen.as_deref(), true), w = w, o = o);
                 }
             }
         }
         TeamCmd::Remove { name } => {
-            let p = crate::team::remove(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let p = crate::team::remove_by(dir, name, crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if json_out {
                 print_json(&json!({ "removed": p.name }));
             } else {
@@ -2782,6 +3023,191 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// ` (gone: client-globex)` for spaces of a person's list the folder no longer holds, else nothing.
+fn gone_words(gone: &[String]) -> String {
+    if gone.is_empty() { String::new() } else { format!(" (gone: {})", gone.join(", ")) }
+}
+
+/// A word with a capital first: `Gave Priya …`.
+fn cap_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// `--every-space <role>`: reader, suggester, editor or owner.
+fn role_arg(text: &str) -> Result<crate::api::Role, String> {
+    crate::api::Role::parse(text).ok_or_else(|| format!("`{}` is no role: reader, suggester, editor or owner", text))
+}
+
+/// `--space <id>=<role>`: a space a person opens, and their role in it. Kept as its text (the global
+/// `-s/--space` shares the name, and clap hands both one type), and read by `space_role`.
+fn space_role_text(text: &str) -> Result<String, String> {
+    space_role(text).map(|_| text.to_string())
+}
+
+fn space_role(text: &str) -> Result<(String, crate::api::Role), String> {
+    let (id, role) = text.split_once('=').ok_or_else(|| format!("`{}`: say the space and the role, like acme-dev=editor", text))?;
+    if id.trim().is_empty() {
+        return Err("a space is named by its id, like acme-dev=editor".into());
+    }
+    Ok((id.trim().to_string(), role_arg(role)?))
+}
+
+/// `lorefile space list | rename | archive | restore` (access per space, Part 14, experimental).
+fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
+    let done = |said: String| {
+        if json_out {
+            print_json(&json!({ "ok": true, "said": said }));
+        } else {
+            println!("{}. A running server takes it from its next request.", cap_first(&said));
+        }
+    };
+    if matches!(op, SpaceCmd::New { .. } | SpaceCmd::Move { .. } | SpaceCmd::Merge { .. } | SpaceCmd::Split { .. } | SpaceCmd::Update { .. } | SpaceCmd::Status { .. } | SpaceCmd::Publish { .. }) {
+        return space_structure(op, dir, json_out);
+    }
+    match op {
+        SpaceCmd::Rename { id, name, by } => match crate::workspace::rename(dir, id, name, &format!("{} via CLI", by)).map_err(|e| anyhow::anyhow!(e))? {
+            Some(q) if json_out => print_json(&json!({ "ok": true, "queued": q })),
+            Some(q) => println!("Queued the rename of {} as {}: a person accepts it on the page (Needs you), and until then everybody reads the old name. Its id and address stay.", id, q),
+            None => done(format!("{} is called that already", id)),
+        },
+        SpaceCmd::Delete { id, confirm, by } => done(crate::workspace::delete(dir, id, confirm, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::Archive { id, by } => done(crate::workspace::archive(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::Restore { id, by } => done(crate::workspace::restore(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::New { .. } | SpaceCmd::Move { .. } | SpaceCmd::Merge { .. } | SpaceCmd::Split { .. } | SpaceCmd::Update { .. } | SpaceCmd::Status { .. } | SpaceCmd::Publish { .. } => unreachable!("space_structure"),
+        SpaceCmd::List => {
+            let reg = Registry::discover(dir, false, false)?;
+            let gone = crate::workspace::archived(dir).map_err(|e| anyhow::anyhow!(e))?;
+            let on = if reg.single { Default::default() } else { crate::workspace::built_on_all(dir) };
+            let rows: Vec<(String, String, Vec<String>, Option<&crate::workspace::Archived>)> = reg
+                .user_spaces()
+                .iter()
+                .map(|s| (s.id.clone(), crate::workspace::space_name(&s.dir), on.get(&s.id).cloned().unwrap_or_default(), gone.iter().find(|a| a.id == s.id)))
+                .collect();
+            if json_out {
+                print_json(&json!({ "spaces": rows.iter().map(|(id, name, on, a)| json!({ "id": id, "name": name, "built_on_by": on, "archived": a })).collect::<Vec<_>>() }));
+                return Ok(());
+            }
+            let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).max(2);
+            for (id, name, on, a) in &rows {
+                let mut line = format!("{:<w$}  {}", id, name, w = w);
+                if !on.is_empty() {
+                    line.push_str(&format!("   built on by {}", on.join(", ")));
+                }
+                if let Some(a) = a {
+                    line.push_str(&format!("   archived {} by {}", token_day(Some(&a.at), false), a.by));
+                }
+                println!("{}", line);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `lorefile space new | move | merge | split | update | status | publish` (changing spaces on a branch,
+/// experimental): the page's and `/mcp`'s changes of structure, on the folder. Access is the server's: on the folder
+/// the person is everybody's Owner, as `lorefile mcp` over stdio is.
+fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
+    use crate::structure::{self, moves::Who, records::Folder, Ws};
+    let reg = Registry::discover(dir, false, false)?;
+    if reg.single {
+        bail!("{} is one space: changing spaces needs a workspace of several (lorefile workspace make)", dir.display());
+    }
+    let reg = std::sync::Mutex::new(reg);
+    let recs = Folder::new(dir);
+    let ws = Ws { root: dir, reg: &reg, records: &recs, saves: &structure::Plain };
+    let role = |_: &str| Some(crate::api::Role::Owner);
+    let name = match op {
+        SpaceCmd::New { person, .. } | SpaceCmd::Move { person, .. } | SpaceCmd::Merge { person, .. } | SpaceCmd::Split { person, .. } | SpaceCmd::Update { person, .. } | SpaceCmd::Status { person, .. } | SpaceCmd::Publish { person, .. } => person.trim().to_string(),
+        _ => unreachable!(),
+    };
+    if name.is_empty() || crate::trust::who_said(&name) == "a person" {
+        bail!("--as names the person whose branch it is");
+    }
+    let person = crate::trust::who_said(&name);
+    let draft = crate::branch::draft_id(&person);
+    let by = format!("{} via CLI", person);
+    let who = Who { draft: &draft, person: &person, by: &by, role: &role, private: true };
+    // `entity:Order`, `term:Globex week`; a bare name is an entity
+    let names = |list: &[String]| -> Vec<(String, String)> { list.iter().map(|n| match n.split_once(':') { Some((k, v)) => (k.trim().to_string(), v.trim().to_string()), None => ("entity".to_string(), n.trim().to_string()) }).collect() };
+    let cfg_for = |d: &Path| EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(d, dir);
+    let said: std::result::Result<String, String> = match op {
+        SpaceCmd::New { name, from, open, .. } => {
+            let mut opens = Vec::new();
+            for o in open {
+                let (n, r) = o.split_once('=').ok_or_else(|| anyhow::anyhow!("--open takes NAME=ROLE, such as Lee=owner"))?;
+                let role = crate::api::Role::parse(r.trim()).ok_or_else(|| anyhow::anyhow!("`{}` is not a role: reader, suggester, editor or owner", r.trim()))?;
+                opens.push(structure::Open { name: n.trim().to_string(), role });
+            }
+            structure::shape::make_space(&ws, &who, name, opens, true, from).map(|s| format!("Made {} on {}'s branch: it goes live at Publish", s.id, person))
+        }
+        SpaceCmd::Move { from, names: list, to, .. } => structure::moves::move_defs(&ws, &who, &names(list), from, to, &Default::default()).map(|d| d.said),
+        SpaceCmd::Merge { from, into, .. } => structure::shape::merge(&ws, &who, from, into),
+        SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
+        SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
+        SpaceCmd::Status { .. } => {
+            let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false, &|_: &str| true));
+            let publishing = structure::publish::current(&ws).map_err(|e| anyhow::anyhow!(e))?.map(|(p, _)| structure::card::publishing_json(&p));
+            if json_out {
+                print_json(&json!({ "mine": card, "publishing": publishing }));
+                return Ok(());
+            }
+            match &card {
+                None => println!("{}'s branch changes no space's structure.", person),
+                Some(c) => {
+                    println!("{}", c["headline"].as_str().unwrap_or(""));
+                    for m in c["moves"].as_array().into_iter().flatten() {
+                        println!("  move    {}", m["words"].as_str().unwrap_or(""));
+                    }
+                    for s in c["stubs"].as_array().into_iter().flatten() {
+                        println!("  stub    {}", s.as_str().unwrap_or(""));
+                    }
+                    for p in c["pointed"].as_array().into_iter().flatten() {
+                        println!("  pointed {}", p.as_str().unwrap_or(""));
+                    }
+                    for p in c["problems"].as_array().into_iter().flatten() {
+                        println!("  before Publish: {}", p.as_str().unwrap_or(""));
+                    }
+                    println!("  other saves: {}", c["other_saves_words"].as_str().unwrap_or(""));
+                    println!("  after Publish: {}", c["after_words"].as_str().unwrap_or(""));
+                }
+            }
+            if let Some(p) = &publishing {
+                println!("{}{}", p["words"].as_str().unwrap_or(""), p["stopped"].as_str().map(|s| format!(" · {}", s)).unwrap_or_default());
+            }
+            return Ok(());
+        }
+        SpaceCmd::Publish { by: who_by, .. } => {
+            let by = format!("{} via CLI", crate::trust::who_said(who_by));
+            // the command line is the folder's owner: every space is theirs to publish in
+            structure::publish::start(&ws, &draft, &by, &cfg_for, &|_: &str| true).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
+        }
+        _ => unreachable!(),
+    };
+    let said = said.map_err(|e| anyhow::anyhow!(e))?;
+    if json_out {
+        print_json(&json!({ "ok": true, "said": said }));
+    } else {
+        println!("{}", said);
+    }
+    Ok(())
+}
+
+/// `lorefile workspace make <to> --from <one space>` (access per space, Part 11, experimental).
+fn workspace_make(to: &Path, from: &Path, json_out: bool) -> Result<()> {
+    let made = crate::workspace::make(to, from).map_err(|e| anyhow::anyhow!(e))?;
+    if json_out {
+        print_json(&json!({ "workspace": to.display().to_string(), "space": made.id, "copied": made.copied }));
+        return Ok(());
+    }
+    println!("Made the workspace {}, with {} as its first space ({} files copied and checked).", to.display(), made.id, made.copied);
+    println!("The login token, the team, every named token and every connection came with it: everybody signs in and connects as before, and /s/{}/ is the same address.", made.id);
+    println!();
+    println!("Serve it from now on:  lorefile serve --dir {}", to.display());
+    println!("{} is left as it was: delete it when you are happy.", from.display());
     Ok(())
 }
 
@@ -2940,6 +3366,59 @@ fn init(target: &Path) -> Result<()> {
         other => eprintln!("history {}", other),
     }
     eprintln!("\nNext: lorefile validate --dir {}\n      lorefile serve --dir {} --allow-edit", target.display(), target.display());
+    Ok(())
+}
+
+/// `lorefile init <folder> --template saas,services` (experimental): a space from business templates,
+/// its name the folder's. An unknown template is refused with the list, and nothing is written.
+fn init_from_templates(target: &Path, spec: &str) -> Result<()> {
+    if target.join("ontology.yaml").exists() || target.join("ontology.yml").exists() {
+        bail!("{} already has an ontology.yaml", target.display());
+    }
+    let names = templates::parse_text(spec).map_err(|e| anyhow::anyhow!(e))?;
+    let b = templates::assemble(&names).map_err(|e| anyhow::anyhow!(e))?;
+    let title = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "space".into());
+    let id = match spaces::slug(&title) {
+        s if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) => s,
+        _ => "space".to_string(),
+    };
+    for rel in b.write(target, &id, &title)? {
+        eprintln!("wrote {}", target.join(rel).display());
+    }
+    let c = b.counts();
+    eprintln!("\nstarted from {}: {} entities, {} guardrails, {} words, {} questions waiting in Needs you. No rows: rename and delete freely.", b.started_from().join(", "), c.entities, c.guardrails, c.words, c.questions);
+    if !b.suggested_packs().is_empty() {
+        eprintln!("suggested packs (not added): {}", b.suggested_packs().join(", "));
+    }
+    for n in b.notes() {
+        eprintln!("{}", n);
+    }
+    let history = edit::init_space(target, target, "person via CLI");
+    match history.as_str() {
+        "on" => eprintln!("history on: a git repository with one commit, \"Start the space\""),
+        "off (inside another repository)" => eprintln!("history: the folder is inside another git repository, so commit it with the rest of that project"),
+        other => eprintln!("history {}", other),
+    }
+    eprintln!("\nNext: lorefile validate --dir {}\n      lorefile serve --dir {} --allow-edit", target.display(), target.display());
+    Ok(())
+}
+
+/// `lorefile templates` (experimental): each template with what it starts a space with.
+fn templates_cmd(as_json: bool) -> Result<()> {
+    let list = templates::list_json();
+    if as_json {
+        print_json(&list);
+        return Ok(());
+    }
+    for t in list["templates"].as_array().into_iter().flatten() {
+        let c = &t["counts"];
+        println!("{:<10} {}: {}", t["name"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["summary"].as_str().unwrap_or(""));
+        println!("           {} entities · {} guardrails · {} words · {} questions · suggested packs: {}", c["entities"], c["guardrails"], c["words"], c["questions"], t["suggested_packs"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).collect::<Vec<_>>().join(", "));
+        for (other, said) in t["with"].as_object().into_iter().flatten() {
+            println!("           with {}: {}", other, said.as_str().unwrap_or(""));
+        }
+    }
+    println!("\nPick one or more: lorefile init <folder> --template saas,services. Core (Customer, Person, Offer) and shared parts are written once.");
     Ok(())
 }
 

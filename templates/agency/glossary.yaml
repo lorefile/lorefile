@@ -1,0 +1,10 @@
+terms:
+  - term: scope creep
+    means: Deliverable
+    description: Work a client brand asks for that its retainer doesn't cover, done without being billed as extra.
+  - term: sign-off
+    means: Report.signed_off_by
+    description: A person at the client agreeing that a report's numbers are right, before it is sent.
+  - term: client space
+    means: ClientBrand.client_space
+    description: The space of a client brand's own, made from the D2C template, that holds its shoppers, orders and campaigns.

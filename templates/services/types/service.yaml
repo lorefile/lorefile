@@ -1,0 +1,8 @@
+entity: Service
+extends: Offer
+where: { kind: service }
+description: >
+  A service you sell: a managed service, a consulting package, a monthly
+  retainer. Its rows are the offers whose kind is service.
+properties:
+  billing: { type: string, description: "How it is charged, in your words (fixed price, by the hour, a monthly fee)." }

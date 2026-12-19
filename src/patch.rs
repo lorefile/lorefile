@@ -66,7 +66,7 @@ impl BatchPlan {
 }
 
 /// Ops that write more than one file, so they go through `plan_many` and are saved as one change.
-pub const MULTI_FILE_OPS: [&str; 3] = ["make_parent", "rename_area", "move_to_area"];
+pub const MULTI_FILE_OPS: [&str; 4] = ["make_parent", "rename_area", "move_to_area", "add_template"];
 
 /// Does this one op write several files?
 pub fn multi_file(op: &Json) -> bool {
@@ -117,6 +117,10 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
                 queue.push_front((i, e));
             }
             continue;
+        } else if field(&op, "op") == "add_template" {
+            // the templates' files at once: entities, guardrails, links, words, and the manifest's areas and `started_from`
+            check_fields(&op).map_err(|e| format!("op {} (add_template): {}", i + 1, e))?;
+            crate::templates::plan_add(&ws, &op).map_err(|e| format!("op {} (add_template): {}", i + 1, e))?
         } else if AREA_OPS.contains(&field(&op, "op")) {
             plan_area(&ws, &op).map_err(|e| format!("op {} ({}): {}", i + 1, field(&op, "op"), e))?
         } else {
@@ -646,6 +650,8 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_type" => (&["name"], &["domain", "description", "properties", "key", "extends", "where"]),
         "set_kind_of" => (&["type", "extends"], &["where"]),
         "make_parent" => (&["name", "children"], &["description", "fields"]),
+        // business templates (experimental): added as one change, what the space has kept
+        "add_template" => (&["templates"], &[]),
         "add_property" => (&["type", "property"], &["datatype", "description", "unit", "key", "column", "values", "sensitivity"]),
         "add_function" => (&["function", "kind"], &["description", "inputs", "outputs", "server", "tool", "args", "url", "method", "owner", "caveats", "may_be_called_by", "file", "steps", "auth", "writes_back"]),
         "set_does" => (&["action", "?does"], &[]),
@@ -689,13 +695,18 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // 0.4.4 (#75): a definition (or one decided fact) moved up into a space this one builds on,
         // queued in that space's inbox (`promote::promote`, called by the MCP hub)
         "promote" => (&["kind", "name", "to"], &["decision", "include_private"]),
+        // changing a workspace's spaces on a branch (experimental): kept for a person, who accepts it onto their
+        // own branch (`structure`, called by the MCP hub)
+        "move" => (&["names", "to"], &[]),
+        "merge_space" => (&["into"], &[]),
+        "split_space" => (&["new_space", "names"], &[]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 50] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question",
+pub const OPS: [&str; 54] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -703,7 +714,7 @@ pub const OPS: [&str; 50] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 5] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question"];
+pub const EXPERIMENTAL_OPS: [&str; 9] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -1749,13 +1760,63 @@ fn with_domains(text: &str, domains: &[Domain]) -> String {
 }
 
 /// The domains as `ontology.yaml` says them now (pending text first), with the file's text.
-fn domains_now(ws: &Workspace) -> Result<(String, Vec<Domain>), String> {
+pub(crate) fn domains_now(ws: &Workspace) -> Result<(String, Vec<Domain>), String> {
     let text = if ws.exists("ontology.yaml") { ws.read("ontology.yaml")? } else { format!("name: {}\n", ws.ont.manifest.name) };
     let m: crate::schema::Manifest = serde_yaml::from_str(&text).map_err(|e| format!("ontology.yaml does not parse: {}", e))?;
     Ok((text, m.domains))
 }
 
-fn manifest_patch(text: &str, domains: &[Domain], summary: String, name: &str) -> Patch {
+/// The manifest with these entities off its areas' lists, for a move that took them to another space; `None` when no
+/// area lists them. (A sub-area's entity says its area in its own file, which moves with it.)
+pub(crate) fn unlisted(ont: &Ontology, text: &str, names: &[String]) -> Option<String> {
+    let mut domains = ont.manifest.domains.clone();
+    let mut changed = false;
+    for d in domains.iter_mut() {
+        let n = d.types.len();
+        d.types.retain(|t| !names.contains(t));
+        changed |= d.types.len() != n;
+    }
+    changed.then(|| with_domains(text, &domains))
+}
+
+/// The manifest with entities that came from another space in the area they were in there (`area`, that space's;
+/// copied here without its entities, its identity or the sub-areas they aren't in, when this space has no area of
+/// that name): `listed`, those the other space listed by name; `subs`, the sub-areas they are in. `None` when it says
+/// that already.
+pub(crate) fn with_area(ont: &Ontology, text: &str, area: &Domain, listed: &[String], subs: &[String]) -> Option<String> {
+    let mut domains = ont.manifest.domains.clone();
+    let mut changed = false;
+    let i = match domains.iter().position(|d| d.name == area.name) {
+        Some(i) => i,
+        None => {
+            let mut d = area.clone();
+            d.types.clear();
+            d.iri = None;
+            d.areas.clear();
+            domains.push(d);
+            changed = true;
+            domains.len() - 1
+        }
+    };
+    for n in listed {
+        if !domains[i].types.contains(n) {
+            domains[i].types.push(n.clone());
+            changed = true;
+        }
+    }
+    for sub in subs {
+        if !domains[i].areas.iter().any(|a| a.name == *sub) {
+            if let Some(mut a) = area.areas.iter().find(|a| a.name == *sub).cloned() {
+                a.iri = None;
+                domains[i].areas.push(a);
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| with_domains(text, &domains))
+}
+
+pub(crate) fn manifest_patch(text: &str, domains: &[Domain], summary: String, name: &str) -> Patch {
     Patch { file: "ontology.yaml".into(), text: with_domains(text, domains), kind: "area".into(), name: name.to_string(), summary }
 }
 
@@ -2969,7 +3030,7 @@ fn decision_owner(ont: &Ontology, id: &str) -> Option<Target> {
 /// `text` with one top-level key of a file set to `value` written as block YAML under it (its old
 /// lines replaced in place, or the key added at the end), or taken out when `value` is `None`.
 /// Every other line stays as written.
-fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
+pub(crate) fn with_top_key(text: &str, k: &str, value: Option<&Yaml>) -> String {
     let top = |l: &str| l.strip_prefix(k).map(|r| r.starts_with(':')).unwrap_or(false);
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let at = lines.iter().position(|l| top(l));
@@ -3053,6 +3114,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
     match op {
         // queued in another space by the MCP hub or `lorefile propose promote`, never planned here
         "promote" => Err("promote is queued in the space it goes up into: send it on its own through `propose_patch` (not in a batch), or use `lorefile propose promote`".into()),
+        "move" | "merge_space" | "split_space" => Err(format!("{} changes which space definitions live in, and waits for a person: send it on its own through `propose_patch` (not in a batch)", op)),
         "set_type_description" => {
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();

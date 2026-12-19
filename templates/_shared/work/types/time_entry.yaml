@@ -1,0 +1,14 @@
+entity: TimeEntry
+description: >
+  Time one person spent on one engagement on one day. Summed per retainer, it
+  shows the hours spent against the hours the fee covers.
+properties:
+  time_entry_id: { type: string, key: true, description: "The id that names one entry. Map it to the id your time tracker uses with the binding's `columns:`, or rename it." }
+  engagement_id: { type: string, description: "The engagement the time was spent on, a project or a retainer." }
+  person_id: { type: string, description: "Who spent it." }
+  worked_on: { type: date, description: "The day." }
+  hours: { type: number, description: "How many hours." }
+  billable: { type: boolean, description: "True when the time can be billed to the customer." }
+relationships:
+  time_on: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: "The engagement this time was spent on." }
+  time_by: { to: Person, cardinality: many-to-one, via: person_id, description: "The person who spent this time." }

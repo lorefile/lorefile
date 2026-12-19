@@ -1308,6 +1308,9 @@ fn how_words(via: &str) -> String {
         format!("asked in a chat with {}", who)
     } else if via.contains("via API") {
         "from the page's own tool runner".into()
+    } else if via.ends_with(" via page") {
+        // a template picked on an empty space's home (experimental): a person's suggestion, not an agent's
+        "suggested on the page".into()
     } else {
         "from an agent over MCP".into()
     }

@@ -65,8 +65,9 @@
 //! taken whole); and a `lorefile::Server` you start with
 //! edits on (the `serve` feature, below; `ServeOptions::allow_edit(true)`) writes as `lorefile
 //! serve --allow-edit` does: its page accepts and edits under its own sign-in, and an agent's clean
-//! change is written straight in; and \[experimental\] [`Space::copy_to`] copies a space into an
-//! empty store as one change, in a person's name. A space kept in a store ([`Space::open`], #72) is
+//! change is written straight in; \[experimental\] [`Space::copy_to`] copies a space into an
+//! empty store as one change, in a person's name; and \[experimental\]
+//! [`Space::create_from_templates`] writes a new space's files into a folder that holds no space. A space kept in a store ([`Space::open`], #72) is
 //! written only as one [`Store::commit`] the gate made, never as a file. No other call writes a YAML file, and `Space::accept` takes none
 //! without a person's name; [`Space::propose`], [`Space::learn_run`] and
 //! [`Space::import_markdown`] write one proposal under `.lorefile/` (an import from notes, on its
@@ -142,6 +143,8 @@
 // built without the program (`cli` off), much of the inside serves only the program
 #![cfg_attr(not(feature = "cli"), allow(dead_code, unused_imports))]
 
+#[cfg(feature = "serve")]
+mod access;
 mod answer;
 mod api;
 pub use api::*;
@@ -223,7 +226,10 @@ mod surface;
 mod sync;
 mod task;
 #[cfg(feature = "serve")]
+mod structure;
+#[cfg(feature = "serve")]
 mod team;
+mod templates;
 #[cfg(feature = "serve")]
 mod tokens;
 mod trust;
@@ -232,6 +238,9 @@ mod validate;
 mod warehouse;
 #[cfg(feature = "webhook")]
 mod webhook;
+#[cfg(feature = "serve")]
+mod workspace;
+mod space_list;
 #[cfg(feature = "cli")]
 mod cli;
 

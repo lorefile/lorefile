@@ -391,6 +391,33 @@ pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Resu
     })
 }
 
+/// The named tokens whose own list names the space `id`, by name (access per space, Part 10: a new space that
+/// takes an id still on somebody's list asks first).
+pub fn listing(root: &Path, id: &str) -> Vec<String> {
+    read(root).map(|t| t.iter().filter(|t| t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// Take the space `id` out of every token's own list: a token whose list named it alone then reaches no space
+/// ("no space (connect it again)"), never every space. How many lists it was in.
+pub fn drop_space(root: &Path, id: &str) -> Result<usize, Fail> {
+    if listing(root, id).is_empty() {
+        return Ok(0);
+    }
+    change(root, |tokens| {
+        let mut n = 0;
+        for t in tokens.iter_mut() {
+            if let Some(l) = t.spaces.as_mut() {
+                let before = l.len();
+                l.retain(|s| s != id);
+                if l.len() != before {
+                    n += 1;
+                }
+            }
+        }
+        Ok(n)
+    })
+}
+
 /// Take out every token of the person `id`.
 pub fn revoke_theirs(root: &Path, id: &str) -> Result<(), Fail> {
     if !list_of(root, id) {

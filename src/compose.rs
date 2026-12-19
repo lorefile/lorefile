@@ -231,7 +231,8 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             if crate::rules::is_alone(root) {
                 return Err(format!("`uses: {{space: {}}}`: there is no space `{}` beside this one on this server; a space kept in a bucket, or opened by a host among other people's, uses packs only", s, s));
             }
-            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
+            // and one whoever reads may read through it (access per space): any other answers as one that isn't there
+            let dir = root.parent().map(|p| p.join(s)).filter(|d| d.join("ontology.yaml").exists() || d.join("ontology.yml").exists()).filter(|d| crate::rules::may_read_beside(root, d)).ok_or_else(|| format!("`uses: {{space: {}}}`: there is no space `{}` beside this one", s, s))?;
             let mut files = Vec::new();
             for e in walkdir::WalkDir::new(&dir).sort_by_file_name().into_iter().filter_entry(|e| {
                 let n = e.file_name().to_string_lossy();

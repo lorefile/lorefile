@@ -877,9 +877,16 @@ thread_local! {
     static SPACE: std::cell::RefCell<Option<CheckSpaces>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The folder of the space a check runs in, and the spaces beside it read so far (by name; `None`
-/// for a name no space has).
-type CheckSpaces = (std::path::PathBuf, HashMap<String, Option<Ontology>>);
+/// The folder of the space a check runs in, and what a check read beside it so far: each name's folder (`None`
+/// for a name no space has), each folder's space, and whether whoever checks may read each reference
+/// (`may_read_ref`), asked once a check.
+#[derive(Default)]
+struct CheckSpaces {
+    root: std::path::PathBuf,
+    dirs: HashMap<String, Option<std::path::PathBuf>>,
+    loaded: HashMap<std::path::PathBuf, Option<Ontology>>,
+    allowed: HashMap<Ref, bool>,
+}
 
 /// The metric values a check was given, as `metric()` reads them: text that reads as a number or as
 /// true/false is read as one (`--metric managed_starts=7`).
@@ -902,7 +909,7 @@ pub fn set_metric_values(v: IndexMap<String, Json>) {
 
 /// Sets the space a check runs in (its folder), for `defined()` and `accepted()`.
 pub fn set_space(root: &std::path::Path) {
-    SPACE.with(|s| *s.borrow_mut() = Some((root.to_path_buf(), HashMap::new())));
+    SPACE.with(|s| *s.borrow_mut() = Some(CheckSpaces { root: root.to_path_buf(), ..Default::default() }));
 }
 
 /// The kinds a reference may name: `acme:metric:revenue`.
@@ -994,10 +1001,274 @@ pub fn is_alone(root: &std::path::Path) -> bool {
     ALONE.read().unwrap_or_else(|e| e.into_inner()).names.contains_key(&real)
 }
 
-/// The folder of the space a reference names, beside `root` on this server: a folder of that
-/// name, or one whose `ontology.yaml` says `name:` so. The space itself by either name too, which is
-/// all a space kept in a store, or one with no space beside it, can name.
-fn sibling_space(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
+/// Whether whoever reads opens a space of the workspace, by its id (`READER`).
+pub type Opens = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+thread_local! {
+    /// Who is reading, while a server answers one of their requests (access per space; the 0.4.27 security review,
+    /// B1): whether they open a space of the workspace, by its id. `None`: whoever reads the folder itself (the
+    /// command line, `lorefile mcp`, the library, the workspace's owner), who opens every space in it.
+    static READER: std::cell::RefCell<Option<Opens>> = const { std::cell::RefCell::new(None) };
+    /// Whether, since the reader was set, a space read beside another hung on who reads (`may_read_beside`): a view
+    /// worked out so is that reader's own, and is never kept for anybody else (`mine`'s views).
+    static READER_ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Who is reading (`READER`), for as long as this is kept: the one before comes back when it goes.
+pub struct Reading {
+    was: Option<Opens>,
+    asked: bool,
+}
+
+impl Reading {
+    /// `opens`: whether the person (or their AI) opens a space, by its id; `None` for somebody who opens every one.
+    pub fn set(opens: Option<Opens>) -> Reading {
+        let was = READER.with(|r| r.replace(opens));
+        let asked = READER_ASKED.with(|a| a.replace(false));
+        Reading { was, asked }
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READER.with(|r| *r.borrow_mut() = self.was.take());
+        let asked = self.asked;
+        READER_ASKED.with(|a| a.set(asked || a.get()));
+    }
+}
+
+/// Whether a space read beside another since the reader was set hung on who reads (`READER_ASKED`).
+pub fn reader_asked() -> bool {
+    READER_ASKED.with(|a| a.get())
+}
+
+/// Whether the space in `root` may read the space in `dir` beside it through its `uses:`, for whoever is reading
+/// now (access per space, B1). Never an archived space, for anybody. One the `uses:` saved in its folder (on `main`)
+/// names, or its bases' do: read the same for everybody who opens this one, as Part 6 says. Any other only by
+/// somebody who opens it, so an entry on somebody's branch shows nothing of a space they can't open. Refused, it
+/// reads as a space that isn't there.
+pub(crate) fn may_read_beside(root: &std::path::Path, dir: &std::path::Path) -> bool {
+    read_beside(root, dir, None)
+}
+
+/// `may_read_beside` for a reference (`defined`, `accepted`): also one saved on `main` as it is, the same function
+/// and the same words, reads the same for everybody, so a guardrail on `main` gives everybody the same answer. Only
+/// that reference: a space one reference on `main` names is not opened to every other.
+fn may_read_ref(root: &std::path::Path, dir: &std::path::Path, func: &str, arg: &str) -> bool {
+    read_beside(root, dir, Some((func.to_string(), arg.trim().to_string())))
+}
+
+fn read_beside(root: &std::path::Path, dir: &std::path::Path, reference: Option<Ref>) -> bool {
+    if same_folder(dir, root) {
+        return true;
+    }
+    let Some(id) = dir.file_name().map(|f| f.to_string_lossy().to_string()) else { return false };
+    #[cfg(feature = "serve")]
+    if dir.parent().is_some_and(|top| crate::workspace::is_archived(top, &id)) {
+        return false;
+    }
+    let Some(opens) = READER.with(|r| r.borrow().clone()) else { return true };
+    let m = on_main(root);
+    if names_dir(&m.uses, dir) || reference.is_some_and(|r| m.refs.contains(&r)) {
+        return true;
+    }
+    READER_ASKED.with(|a| a.set(true));
+    opens(&id)
+}
+
+fn same_folder(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b || (a.canonicalize().ok().is_some() && a.canonicalize().ok() == b.canonicalize().ok())
+}
+
+/// Whether one of `names` (as `uses:` writes them) is the space in `dir`: by its folder or its `name:`.
+fn names_dir(names: &[String], dir: &std::path::Path) -> bool {
+    let named = |n: &str| names.iter().any(|m| m.eq_ignore_ascii_case(n.trim()));
+    dir.file_name().is_some_and(|f| named(&f.to_string_lossy())) || (!names.is_empty() && crate::spaces::manifest_name(dir).is_some_and(|n| named(&n)))
+}
+
+/// One reference, as it is compared: its function (`defined`, `accepted`) and its argument, trimmed.
+pub(crate) type Ref = (String, String);
+
+/// What the files saved in a space's folder name beside it, as written: its manifest's `uses: { space: … }`, and
+/// every literal `defined("…")` and `accepted("…")` reference in any of its files. A reference built from a
+/// check's input (`accepted(order.space + ":…")`) names its space only when it is checked, so it is in neither.
+#[derive(Default)]
+pub(crate) struct Saved {
+    pub uses: Vec<String>,
+    pub refs: Vec<Ref>,
+}
+
+impl Saved {
+    /// The spaces it names, through `uses:` and references alike.
+    pub fn spaces(&self) -> Vec<String> {
+        self.uses.iter().cloned().chain(self.refs.iter().filter_map(|(_, a)| parse_ref(a)).map(|(space, _, _)| space)).collect()
+    }
+}
+
+/// `Saved` for the folder `root`, worked out once for each state of its files (`spaces::fingerprint_all`: one `stat` a
+/// file, as every read of a space already does) and kept: after the first, a reference reads none of its files.
+pub(crate) fn saved_names(root: &std::path::Path) -> std::sync::Arc<Saved> {
+    type Kept = std::collections::HashMap<std::path::PathBuf, (crate::spaces::Fingerprint, std::sync::Arc<Saved>)>;
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> = std::sync::LazyLock::new(Default::default);
+    let fp = crate::spaces::fingerprint_all(&[root.to_path_buf()]);
+    if let Some((f, s)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(root) {
+        if *f == fp {
+            return s.clone();
+        }
+    }
+    let mut saved = Saved::default();
+    for e in walkdir::WalkDir::new(root).sort_by_file_name().into_iter().filter_entry(|e| {
+        let n = e.file_name().to_string_lossy();
+        e.depth() == 0 || !(n.starts_with('.') || n == "data" || n == "target")
+    }) {
+        let Ok(e) = e else { continue };
+        let ext = e.path().extension().and_then(|x| x.to_str()).unwrap_or("");
+        if !e.file_type().is_file() || !(ext == "yaml" || ext == "yml") {
+            continue;
+        }
+        let rel = e.path().strip_prefix(root).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let (uses, refs) = names_split(&rel, &text);
+        saved.uses.extend(uses);
+        saved.refs.extend(refs);
+    }
+    saved.uses.sort_by_key(|n| n.to_ascii_lowercase());
+    saved.uses.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    saved.refs.sort();
+    saved.refs.dedup();
+    let saved = std::sync::Arc::new(saved);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() >= 1024 {
+        kept.clear();
+    }
+    kept.insert(root.to_path_buf(), (fp, saved.clone()));
+    saved
+}
+
+/// What is on `main` for whoever reads `root`: what its saved files name, and what the bases its `uses:` names
+/// name, through theirs (a base's guardrails are checked in the space built on it).
+fn on_main(root: &std::path::Path) -> Saved {
+    let (mut out, mut seen, mut todo) = (Saved::default(), Vec::<std::path::PathBuf>::new(), vec![root.to_path_buf()]);
+    while let Some(d) = todo.pop() {
+        if seen.contains(&d) || seen.len() > 16 {
+            continue;
+        }
+        let s = saved_names(&d);
+        out.uses.extend(s.uses.iter().cloned());
+        out.refs.extend(s.refs.iter().cloned());
+        todo.extend(s.uses.iter().filter(|u| !u.contains("..") && !std::path::Path::new(u.as_str()).is_absolute()).filter_map(|u| d.parent().map(|p| p.join(u))).filter(|b| crate::spaces::has_manifest(b)));
+        seen.push(d);
+    }
+    out
+}
+
+/// A file's `uses:` entries (in a manifest) and its references. The references are read as the rule engine reads
+/// them (the security re-check, N1): from the file's values as YAML gives them, unquoted, each compiled as a rule,
+/// so no quoting (`'defined(''x:…'')'`) or escape in a rule's own string hides one. Every value of every file, so
+/// each kind of file that can hold a rule (a guardrail's `rule:`, an approval's or a step's `when:`) is read.
+fn names_split(rel: &str, text: &str) -> (Vec<String>, Vec<Ref>) {
+    let mut uses = Vec::new();
+    let mut refs = Vec::new();
+    match serde_yaml::from_str::<serde_yaml::Value>(text) {
+        Ok(y) => {
+            if rel == "ontology.yaml" || rel == "ontology.yml" {
+                for u in y.get("uses").and_then(|u| u.as_sequence()).into_iter().flatten() {
+                    if let Some(s) = u.get("space").and_then(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                        uses.push(s.to_string());
+                    }
+                }
+            }
+            each_text(&y, &mut |t| refs.extend(refs_in(t)));
+        }
+        // a file YAML can't read is no rule's: its text is read for one all the same, so nothing slips by
+        Err(_) => refs.extend(refs_in(text)),
+    }
+    (uses, refs)
+}
+
+/// Every text in a YAML value, keys too.
+fn each_text(v: &serde_yaml::Value, f: &mut dyn FnMut(&str)) {
+    match v {
+        serde_yaml::Value::String(s) => f(s),
+        serde_yaml::Value::Sequence(l) => l.iter().for_each(|x| each_text(x, f)),
+        serde_yaml::Value::Mapping(m) => m.iter().for_each(|(k, x)| {
+            each_text(k, f);
+            each_text(x, f);
+        }),
+        serde_yaml::Value::Tagged(t) => each_text(&t.value, f),
+        _ => {}
+    }
+}
+
+/// A text's `defined(…)` and `accepted(…)` references: as a rule compiles it (its literal arguments, CEL's own
+/// quoting and escapes undone), and as written, for a text that is no rule as a whole. Only real references.
+fn refs_in(text: &str) -> Vec<Ref> {
+    static CALL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    if !(text.contains("defined") || text.contains("accepted")) {
+        return Vec::new();
+    }
+    let mut out: Vec<Ref> = match compile(text) {
+        Ok(p) => literal_calls(&p, &["defined", "accepted"]).into_iter().map(|(f, a)| (f, a.trim().to_string())).collect(),
+        Err(_) => Vec::new(),
+    };
+    let re = CALL.get_or_init(|| regex::Regex::new(r#"(defined|accepted)\s*\(\s*\\?["']+([^"'\\]*)\\?["']"#).expect("a fixed pattern"));
+    out.extend(re.captures_iter(text).map(|c| (c[1].to_string(), c[2].trim().to_string())));
+    out.retain(|(_, a)| parse_ref(a).is_some());
+    out
+}
+
+/// Whether a reference reads the same for everybody who reads `root` (`may_read_ref`): it is saved on `main` as it
+/// is, or the space it names is one `main`'s `uses:` names. A space kept in a store or a bucket, or opened by a host
+/// among others, reads nothing beside it, so every reference from it answers the same already: yes.
+pub(crate) fn ref_on_main(root: &std::path::Path, func: &str, arg: &str) -> bool {
+    if crate::store::is_bound(root) || is_alone(root) {
+        return true;
+    }
+    let m = on_main(root);
+    let Some((space, _, _)) = parse_ref(arg) else { return false };
+    m.refs.contains(&(func.to_string(), arg.trim().to_string())) || m.uses.iter().any(|u| u.eq_ignore_ascii_case(space.trim())) || find_beside(root, &space).is_some_and(|d| names_dir(&m.uses, &d))
+}
+
+/// Why a save is refused, when its files add a `uses:` entry or a reference (one the same file on `main` hasn't)
+/// naming a space beside this one that whoever saves doesn't open, unless it reads the same for everybody already:
+/// a `uses:` space `main` names, or the very reference saved on `main` (access per space, B1). "no space named 'x'",
+/// the same for a space that isn't there. Every save comes through `edit::compile_save_raised`: the page, an AI's
+/// save or suggestion, an Accept and a Publish, so the one who accepts or publishes must open it too. `None` for
+/// somebody who opens every space.
+pub fn names_unopened(root: &std::path::Path, files: &[(String, Option<String>)]) -> Option<String> {
+    let opens = READER.with(|r| r.borrow().clone())?;
+    if crate::store::is_bound(root) || is_alone(root) {
+        return None;
+    }
+    let m = on_main(root);
+    // a space whoever saves opens, or this one
+    let may = |name: &str| match find_beside(root, name) {
+        Some(d) if same_folder(&d, root) => true,
+        Some(d) => names_dir(&m.uses, &d) || d.file_name().is_some_and(|f| opens(&f.to_string_lossy())),
+        None => false,
+    };
+    for (rel, text) in files {
+        let Some(text) = text else { continue };
+        let was = crate::edit::safe_rel_path(rel).ok().and_then(|r| crate::store::read(root, &r).ok()).unwrap_or_default();
+        let (had_uses, had_refs) = names_split(rel, &was);
+        let (uses, refs) = names_split(rel, text);
+        for u in uses.iter().filter(|u| !had_uses.iter().any(|h| h.eq_ignore_ascii_case(u))) {
+            if !m.uses.iter().any(|x| x.eq_ignore_ascii_case(u)) && !may(u) {
+                return Some(format!("no space named '{}'", u));
+            }
+        }
+        for r in refs.iter().filter(|r| !had_refs.contains(r) && !m.refs.contains(r)) {
+            let Some((space, _, _)) = parse_ref(&r.1) else { continue };
+            if !m.uses.iter().any(|x| x.eq_ignore_ascii_case(space.trim())) && !may(&space) {
+                return Some(format!("no space named '{}'", space));
+            }
+        }
+    }
+    None
+}
+
+/// `sibling_space`, whoever reads.
+fn find_beside(root: &std::path::Path, space: &str) -> Option<std::path::PathBuf> {
     let parent = root.parent()?;
     let own_name = |dir: &std::path::Path| -> Option<String> {
         let text = crate::store::read(dir, "ontology.yaml").ok()?;
@@ -1057,7 +1328,8 @@ fn accepted_in(ont: &Ontology, kind: &str, name: &str) -> Result<bool, String> {
 /// is no reference.
 pub fn resolve_ref(ont: &Ontology, s: &str, want_accepted: bool) -> Result<bool, String> {
     let (space, kind, name) = parse_ref(s).ok_or_else(|| format!("`{}` is not a reference: write `space:kind:name` (kind one of {}) or `space:name`", s, REF_KINDS.join(", ")))?;
-    let dir = sibling_space(&ont.root, &space).ok_or_else(|| format!("there is no space `{}` beside this one on this server", space))?;
+    let func = if want_accepted { "accepted" } else { "defined" };
+    let dir = find_beside(&ont.root, &space).filter(|d| may_read_ref(&ont.root, d, func, s)).ok_or_else(|| format!("there is no space `{}` beside this one on this server", space))?;
     let other = crate::loader::load(&dir).map(Ontology::from_raw).map_err(|e| format!("space `{}` could not be read ({:#})", space, e))?;
     match find_in(&other, kind.as_deref(), &name) {
         None => Err(format!("space `{}` has no {}`{}`", space, kind.as_deref().map(|k| format!("{} ", k)).unwrap_or_default(), name)),
@@ -1072,13 +1344,16 @@ fn ref_value(func: &str, s: &str) -> Result<bool, String> {
     let (space, kind, name) = parse_ref(s).ok_or_else(|| format!("`{}` is not a reference: write `space:kind:name` or `space:name`", s))?;
     SPACE.with(|cell| {
         let mut slot = cell.borrow_mut();
-        let Some((root, loaded)) = slot.as_mut() else { return Err("no space is set for this check".to_string()) };
-        let key = space.to_ascii_lowercase();
-        if !loaded.contains_key(&key) {
-            let ont = sibling_space(root, &space).and_then(|d| crate::loader::load(&d).ok()).map(Ontology::from_raw);
-            loaded.insert(key.clone(), ont);
+        let Some(c) = slot.as_mut() else { return Err("no space is set for this check".to_string()) };
+        let missing = || format!("there is no space `{}` beside this one on this server", space);
+        let root = c.root.clone();
+        let dir = c.dirs.entry(space.to_ascii_lowercase()).or_insert_with(|| find_beside(&root, &space)).clone().ok_or_else(missing)?;
+        // whoever checks reads it only as `may_read_ref` says, each reference on its own, asked once a check
+        if !*c.allowed.entry((func.to_string(), s.trim().to_string())).or_insert_with(|| may_read_ref(&root, &dir, func, s)) {
+            return Err(missing());
         }
-        let Some(other) = loaded.get(&key).and_then(|o| o.as_ref()) else { return Err(format!("there is no space `{}` beside this one on this server", space)) };
+        let other = c.loaded.entry(dir.clone()).or_insert_with(|| crate::loader::load(&dir).ok().map(Ontology::from_raw));
+        let Some(other) = other.as_ref() else { return Err(missing()) };
         match find_in(other, kind.as_deref(), &name) {
             None => Ok(false),
             Some((k, n)) if func == "accepted" => accepted_in(other, k, &n),

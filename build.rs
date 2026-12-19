@@ -3,6 +3,10 @@
 //! `(group, "name/relative/path", bytes)` entry per file; `spaces.rs` writes
 //! them out under `.lorefile/examples/` at start-up.
 //!
+//! `templates/` (the business templates a new space starts from) goes to `$OUT_DIR/templates.rs`,
+//! `(group, "part/relative/path", bytes)` for each file, in every build: the library's too, and an
+//! app's with `choose-packs`, since a template suggests packs and never uses one.
+//!
 //! The program (`cli`) carries every example and every pack. The library alone
 //! carries no example (no library function reads them), and every pack unless
 //! the app turns on `choose-packs`: then only the packs it names with a
@@ -64,4 +68,11 @@ fn main() {
         body, all
     );
     fs::write(Path::new(&out_dir).join("builtin.rs"), code).unwrap();
+    // the templates: always, whatever packs the build carries
+    let templates = Path::new(&manifest).join("templates");
+    println!("cargo:rerun-if-changed={}", templates.display());
+    let mut tbody = String::new();
+    walk(&templates, &templates, "template", &mut tbody);
+    let tcode = format!("/// (group, \"part/relative/path\", bytes) for every file under templates/.\npub static FILES: &[(&str, &str, &[u8])] = &[\n{}];\n", tbody);
+    fs::write(Path::new(&out_dir).join("templates.rs"), tcode).unwrap();
 }

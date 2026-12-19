@@ -1,0 +1,39 @@
+terms:
+  - term: MRR
+    means: Subscription.mrr
+    description: Monthly recurring revenue. What the running subscriptions bring in a month.
+    decided:
+      - id: mrr-annual
+        by: Space owner
+        statement: Does MRR count annual plans divided by 12?
+        status: open
+  - term: ARR
+    means: Subscription
+    description: Annual recurring revenue. MRR times 12, from the running subscriptions' `mrr`.
+  - term: churn
+    means: Subscription.ended_on
+    description: Customers who stop paying in a period, or the revenue they took with them.
+    decided:
+      - id: churn-unit
+        by: Space owner
+        statement: Is churn counted in customers or in revenue?
+        status: open
+  - term: net revenue retention
+    means: Subscription
+    description: The MRR a group of customers brings now, divided by what the same customers brought a year ago, upgrades and churn included.
+  - term: active user
+    means: User.last_seen_on
+    description: A login that was used in the period you are looking at.
+    decided:
+      - id: active-user
+        by: Space owner
+        statement: "What makes a user active: a sign-in or a key action?"
+        status: open
+  - term: trial
+    means: Subscription.trial_ends_on
+    description: Time on a plan before the customer pays for it.
+    decided:
+      - id: trial-end
+        by: Space owner
+        statement: When does a trial become a customer?
+        status: open

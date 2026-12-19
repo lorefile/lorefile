@@ -1,0 +1,19 @@
+entity: ServiceLevel
+description: >
+  A level of service you promised in an engagement (an SLA): what is measured
+  and the target, such as a first reply within 4 hours. What was measured each
+  time (tickets, uptime) isn't kept here: add it when you connect the tool that
+  records it.
+properties:
+  service_level_id: { type: string, key: true, description: "The id that names one promised level. Map it to the id your contract or helpdesk uses with the binding's `columns:`, or rename it." }
+  engagement_id: { type: string, description: "The engagement that promises it." }
+  measure: { type: string, description: "What is measured, in the contract's words (first reply, fix time, uptime)." }
+  target: { type: number, description: "The promised value of the measure." }
+  unit: { type: string, description: "The unit of the target (hours, percent)." }
+relationships:
+  promised_in: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: "The engagement that promises this level." }
+decided:
+  - id: sla-on-time
+    by: Space owner
+    statement: What does 'on time' mean in your SLA?
+    status: open

@@ -1,0 +1,12 @@
+terms:
+  - term: customer
+    means: Customer
+    description: Who pays you, whatever a team calls them (buyer, account, client).
+  - term: currency
+    means: Offer.currency
+    description: The currency an amount is in. Which one you report in is a question for you.
+    decided:
+      - id: report-in
+        by: Space owner
+        statement: Which currency and time zone do you report in?
+        status: open

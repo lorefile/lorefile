@@ -720,7 +720,7 @@ fn names_of(tools: &[serde_json::Value]) -> Vec<String> {
 }
 
 /// The tools a server with one space offers by default: 18, the checked-in list.
-const ALL_ON_ONE_SPACE: [&str; 22] = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "needs_you", "releases", "can_answer", "match_file", "learn_file", "learn_schema", "learn_run", "propose_patch", "propose_change", "propose_bundle"];
+const ALL_ON_ONE_SPACE: [&str; 23] = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "needs_you", "releases", "can_answer", "list_templates", "match_file", "learn_file", "learn_schema", "learn_run", "propose_patch", "propose_change", "propose_bundle"];
 
 #[test]
 fn tools_core_sends_five_short_tools() {

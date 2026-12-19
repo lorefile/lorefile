@@ -11,6 +11,7 @@ enum Error::NewerFormat { message: String }
 enum Error::NotFound { dir: std::path::PathBuf }
 enum Error::Refused { message: String }
 enum Event [non_exhaustive] Clone, Debug, PartialEq, Serialize; serde(tag = "kind", rename_all = "snake_case")   [experimental]
+enum Event::AccessChanged { person: String, by: Actor, spaces: Vec<String>, said: String, at: String }   [experimental]
 enum Event::AnswerFlagged { space: String, id: String, by: Actor, about: Vec<String>, at: String }   [experimental]
 enum Event::BranchSaved { space: String, save: String, actor: Actor, person: String, files: Vec<String>, summary: String, at: String }   [experimental]
 enum Event::CheckBlocked { space: String, action: String, actor: Actor, caller: Option<String>, known_by: Option<String>, verdict: String, failed: Vec<String>, warned: Vec<String>, requires_approval_from: String, at: String }   [experimental]
@@ -27,11 +28,20 @@ enum Event::ReleaseMarked { space: String, name: String, id: String, commit: Str
 enum Event::ReleaseRemoved { space: String, name: String, id: String, by: Actor, at: String }   [experimental]
 enum Event::ReviewAnswered { space: String, id: String, person: String, by: Actor, answer: String, left: usize, why: String, waits_for: Vec<String>; serde(rename = "for"), page: String, at: String }   [experimental]
 enum Event::ReviewAsked { space: String, id: String, person: String, by: Actor, saves: usize, says: String, waits_for: Vec<String>; serde(rename = "for"), page: String, at: String }   [experimental]
+enum Event::SpaceArchived { space: String, by: Actor, at: String }   [experimental]
 enum Event::SpaceChanged { space: String, files: Vec<String>, by: Option<Actor>, summary: Option<String>, commit: Option<String>, outside: bool, at: String }   [experimental]
+enum Event::SpaceDeleted { space: String, by: Actor, at: String }   [experimental]
+enum Event::SpaceRestored { space: String, by: Actor, at: String }   [experimental]
+enum Event::StructurePublished { person: String, by: Actor, said: String, made: Vec<String>, moved: Vec<String>, merged: Vec<String>, renamed: Vec<String>, archived: Vec<String>, at: String }   [experimental]
 enum Event::TokenUsed { token: String, via: String, level: String, at: String }   [experimental]
 enum Level Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Level::Error
 enum Level::Warning
+enum Role [non_exhaustive] Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, serde::Deserialize; serde(rename_all = "lowercase")   [experimental]
+enum Role::Editor   [experimental]
+enum Role::Owner   [experimental]
+enum Role::Reader   [experimental]
+enum Role::Suggester   [experimental]
 enum Severity Clone, Copy, Debug, Eq, PartialEq, Serialize; serde(rename_all = "lowercase")
 enum Severity::Block
 enum Severity::Info
@@ -54,6 +64,11 @@ enum Verdict::Fail
 enum Verdict::Pass
 enum Verdict::Unknown
 enum Verdict::Warn
+fn Access::every(role: Role) -> Access   [experimental]
+fn Access::every_role(&self) -> Option<Role>   [experimental]
+fn Access::only<'a>(spaces: impl IntoIterator<Item = (&'a str, Role)>) -> Access   [experimental]
+fn Access::role_in(&self, id: &str) -> Option<Role>   [experimental]
+fn Access::spaces(&self) -> Option<Vec<(String, Role)>>   [experimental]
 fn Ask::body(self, length: Option<u64>, body: impl std::io::Read + Send + 'static) -> Ask cfg(feature = "serve")   [experimental]
 fn Ask::header(self, name: &str, value: &str) -> Ask cfg(feature = "serve")   [experimental]
 fn Ask::new(method: &str, target: &str) -> Ask cfg(feature = "serve")   [experimental]
@@ -82,6 +97,7 @@ fn Host::close(&self, space: &str) -> Result<(), Error> cfg(feature = "serve")  
 fn Host::most_open(self, n: usize) -> Host cfg(feature = "serve")   [experimental]
 fn Host::new(options: &ServeOptions) -> Host cfg(feature = "serve")   [experimental]
 fn Host::open_spaces(&self) -> usize cfg(feature = "serve")   [experimental]
+fn HostCaller::access(self, access: Access) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::new(who: Verified, level: TokenLevel) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::private(self, yes: bool) -> HostCaller cfg(feature = "serve")   [experimental]
 fn HostCaller::spaces<'a>(self, ids: impl IntoIterator<Item = &'a str>) -> HostCaller cfg(feature = "serve")   [experimental]
@@ -130,6 +146,8 @@ fn Report::ok(&self) -> bool
 fn Report::warnings(&self) -> impl Iterator<Item = &Diagnostic>
 fn Rev::as_str(&self) -> &str   [experimental]
 fn Rev::new(token: impl Into<String>) -> Rev   [experimental]
+fn Role::parse(word: &str) -> Option<Role>   [experimental]
+fn Role::word(self) -> &'static str   [experimental]
 fn Run::answers(self, by: &str, confirmed: impl IntoIterator<Item = usize>) -> Run   [experimental]
 fn Run::claim(self, op: serde_json::Value) -> Run   [experimental]
 fn Run::from_agent(self, name: &str) -> Run   [experimental]
@@ -173,6 +191,7 @@ fn Server::url(&self) -> String cfg(feature = "serve")   [experimental]
 fn Space::accept(&self, waiting: &Waiting, decider: &Decider) -> Result<Accepted, Error>   [experimental]
 fn Space::check(&self, action: &str, inputs: &Inputs) -> Result<Check, Error>
 fn Space::copy_to(&self, to: Arc<dyn Store>, decider: &Decider) -> Result<Space, Error>   [experimental]
+fn Space::create_from_templates(dir: impl AsRef<std::path::Path>, name: &str, templates: &[&str]) -> Result<Space, Error>   [experimental]
 fn Space::dir(&self) -> &std::path::Path
 fn Space::dismiss(&self, waiting: &Waiting, decider: &Decider) -> Result<(), Error>   [experimental]
 fn Space::events_private(&self, yes: bool) -> Space   [experimental]
@@ -225,9 +244,12 @@ fn SyncOptions::new() -> SyncOptions cfg(feature = "git-builtin")   [experimenta
 fn SyncOptions::status(self) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn SyncOptions::token(self, token: &str) -> SyncOptions cfg(feature = "git-builtin")   [experimental]
 fn Team::add(&self, name: &str) -> Result<String, Error> cfg(feature = "serve")   [experimental]
+fn Team::add_with(&self, name: &str, access: &Access) -> Result<String, Error> cfg(feature = "serve")   [experimental]
 fn Team::list(&self) -> Result<Vec<TeamRow>, Error> cfg(feature = "serve")   [experimental]
 fn Team::open(dir: impl AsRef<std::path::Path>) -> Result<Team, Error> cfg(feature = "serve")   [experimental]
 fn Team::remove(&self, name: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Team::set_access(&self, name: &str, access: &Access) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Template::list() -> Vec<Template>   [experimental]
 fn TokenSpec::acts_as(self, name: &str) -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::direct() -> TokenSpec cfg(feature = "serve")   [experimental]
 fn TokenSpec::private(self, yes: bool) -> TokenSpec cfg(feature = "serve")   [experimental]
@@ -247,12 +269,23 @@ fn Verified::person_of(self, sign_in: &str) -> Result<Verified, Error>   [experi
 fn Verified::person_of_sign_in(&self) -> Option<&str>   [experimental]
 fn Verified::verified_at(&self) -> &str   [experimental]
 fn Verified::verified_by(&self) -> &str   [experimental]
+fn Workspace::archive(&self, id: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Workspace::archived(&self) -> Result<Vec<String>, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::delete(&self, id: &str, confirm: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Workspace::dir(&self) -> &std::path::Path cfg(feature = "serve")   [experimental]
+fn Workspace::make(to: impl AsRef<std::path::Path>, from: impl AsRef<std::path::Path>) -> Result<Workspace, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::open(dir: impl AsRef<std::path::Path>) -> Result<Workspace, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::rename(&self, id: &str, name: &str, by: &str) -> Result<Option<String>, Error> cfg(feature = "serve")   [experimental]
+fn Workspace::restore(&self, id: &str, by: &str) -> Result<(), Error> cfg(feature = "serve")   [experimental]
+fn Workspace::space(&self) -> &str cfg(feature = "serve")   [experimental]
 impl Drop for LockGuard
 impl From<ToolSet> for String
+impl Serialize for Access
 impl StateStore for FolderStore
 impl StateStore for MemoryStore
 impl Store for FolderStore
 impl Store for MemoryStore
+impl serde::Deserialize<'de> for Access
 impl std::error::Error for Error
 impl std::fmt::Debug for Ask cfg(feature = "serve")
 impl std::fmt::Debug for Host cfg(feature = "serve")
@@ -280,6 +313,7 @@ struct Accepted.id: String   [experimental]
 struct Accepted.notes: Vec<String>   [experimental]
 struct Accepted.summary: String   [experimental]
 struct Accepted.written: bool   [experimental]
+struct Access Clone, Debug, Eq, PartialEq   [experimental]
 struct Actor [non_exhaustive] Clone, Debug, Eq, PartialEq, Serialize   [experimental]
 struct Actor.known_by: String   [experimental]
 struct Actor.label: String   [experimental]
@@ -475,9 +509,22 @@ struct Synced.to_send: usize   [experimental]
 struct Synced.written: bool   [experimental]
 struct Team cfg(feature = "serve")   [experimental]
 struct TeamRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
+struct TeamRow.access: Access   [experimental]
 struct TeamRow.created: String   [experimental]
+struct TeamRow.gone: Vec<String>   [experimental]
 struct TeamRow.last_seen: Option<String>   [experimental]
 struct TeamRow.name: String   [experimental]
+struct Template [non_exhaustive] Clone, Debug, PartialEq, Serialize   [experimental]
+struct Template.entities: Vec<String>   [experimental]
+struct Template.guardrails: Vec<String>   [experimental]
+struct Template.name: String   [experimental]
+struct Template.questions: Vec<String>   [experimental]
+struct Template.suggested_packs: Vec<String>   [experimental]
+struct Template.summary: String   [experimental]
+struct Template.title: String   [experimental]
+struct Template.version: u32   [experimental]
+struct Template.with: std::collections::BTreeMap<String, String>   [experimental]
+struct Template.words: Vec<String>   [experimental]
 struct TokenRow [non_exhaustive] Clone, Debug, Serialize cfg(feature = "serve")   [experimental]
 struct TokenRow.acts_as: Option<String>   [experimental]
 struct TokenRow.created: String   [experimental]
@@ -517,5 +564,6 @@ struct WhereIs.hint: Option<String>
 struct WhereIs.readable_here: Option<bool>
 struct WhereIs.source_kind: Option<String>
 struct WhereIs.table: Option<String>
+struct Workspace Clone, Debug cfg(feature = "serve")   [experimental]
 trait StateStore: Send + Sync   [experimental]
 trait Store: std::any::Any + Send + Sync   [experimental]

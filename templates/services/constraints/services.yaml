@@ -1,0 +1,7 @@
+constraints:
+  - id: SVC-001
+    name: A promised level's target is above 0
+    applies_to: ServiceLevel
+    rule: target == null || target > 0.0
+    severity: block
+    rationale: A promise of a first reply within 0 hours, or 0 percent uptime, is a mistake in the contract's numbers.

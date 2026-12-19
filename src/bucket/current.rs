@@ -46,6 +46,32 @@ pub(super) const USAGE: &str = "usage.json";
 /// is written, and a new server fetches one only when something asks for a card of it (`Home::bring_settled`): until
 /// then it is in the bucket and not in the folder, and that is no deletion (`lazy`).
 pub(super) const SETTLED: &str = "settled.jsonl";
+
+/// The workspace's list of spaces (slice B, `specs/2026-12-18-workspace-in-a-bucket.md`): the first space's id, and each
+/// other space's id with its folder in the bucket (`spaces/<number>`). Kept by a plain name in the first space's
+/// `current.json`, beside the lists of who may come in, so a Lorefile from before workspaces keeps it in the bucket
+/// and leaves it alone. In the folder it is `.lorefile/spaces.json`, where the lists are.
+pub(super) const SPACES: &str = "spaces.json";
+
+/// The team's log of changes to who may come in and to the workspace's spaces (`team::read_log`), beside `team.json`.
+/// Saved with the lists, as the workspace's own files are, so it is the bucket's and not one server's; a save that
+/// doesn't go in puts it back with the rest, so a line stays only for a change that was saved, once. Two servers'
+/// saves of it clash, and the second request is answered again with the first one's lines in.
+pub(super) const TEAM_LOG: &str = "team-log.jsonl";
+
+/// The workspace's own files of any other kind: `.lorefile/workspace-<what>.json` in the workspace's folder, such as a
+/// list of archived spaces or a publish across spaces that is under way. Saved once for the workspace, with the lists
+/// of who may come in; a save of one stands in another server's way, so the second request is answered again.
+pub(super) fn workspace_file(at: &str) -> bool {
+    let what = at.strip_prefix("workspace-").and_then(|r| r.strip_suffix(".json"));
+    what.is_some_and(|w| !w.is_empty() && w.len() <= 60 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+}
+
+/// Whether `at` is a file of the workspace, not of the first space itself: the lists of who may come in, when each
+/// person and token was last here, the list of spaces, and the workspace's other files.
+pub(super) fn of_workspace(at: &str) -> bool {
+    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || at == TEAM_LOG || workspace_file(at)
+}
 const PIECE: &str = "settled-";
 
 /// The piece a plain name holds, `settled-20261217-101500-3fa9c2e01b7d.jsonl` → `20261217-101500-3fa9c2e01b7d`.
@@ -105,7 +131,7 @@ impl Who {
     pub fn read(bytes: &[u8]) -> Option<Who> {
         let c: Json = serde_json::from_slice(bytes).ok()?;
         let all = c["files"].as_object()?;
-        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).chain([USAGE]).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
+        let files = ACCESS.into_iter().chain(SEEN.map(|(at, _)| at)).chain([USAGE, TEAM_LOG]).filter_map(|at| all.get(at)?.as_str().filter(|f| file_ok(f)).map(|f| (at, f.to_string()))).collect();
         Some(Who { space: c["space"].as_str().unwrap_or_default().to_string(), files, gone: serde_json::from_value(c["gone"].clone()).unwrap_or_default() })
     }
 }
@@ -339,19 +365,29 @@ fn place_ok(at: &str) -> bool {
 }
 
 /// Where the file kept at `at` is in the folder; `None` for one this Lorefile doesn't know. An error in
-/// words when a link is on the way.
-pub(super) fn place(dir: &Path, at: &str) -> Result<Option<PathBuf>, String> {
+/// words when a link is on the way. The workspace's own files (`of_workspace`) are in `lists`, the folder that
+/// holds the lists of who may come in: the space's own folder for a space alone, the workspace's for its first
+/// space, and none at all for any other space of a workspace, which keeps none of them.
+pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option<PathBuf>, String> {
     if !place_ok(at) {
         return Err(format!("`{}` is no place for a file of Lorefile's", at));
     }
+    if of_workspace(at) {
+        let Some(root) = lists else { return Ok(None) };
+        let found = match at {
+            _ if at == "sign-out" || at == SPACES || workspace_file(at) => crate::spaces::own_path(root, at),
+            _ if ACCESS.contains(&at) => crate::signin::place(root, at, true).to_write(),
+            _ if at == TEAM_LOG => crate::signin::place(root, "team.json", true).to_write().map(|p| p.with_file_name(TEAM_LOG)),
+            _ => crate::signin::place(root, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
+        };
+        return found.map(Some).map_err(|e| e.to_string());
+    }
     let found = match at {
-        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE || at == "sign-out" => crate::spaces::own_path(dir, at),
+        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE => crate::spaces::own_path(dir, at),
         _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
         SETTLED => crate::spaces::own_path(dir, &format!("{}/{}", crate::proposals::settled::DIR, crate::proposals::settled::INDEX)),
         _ if piece(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.jsonl", crate::proposals::settled::DIR, piece(at).unwrap_or_default())),
         _ if at.starts_with("private/") => crate::spaces::way_in(dir.to_path_buf(), at),
-        _ if ACCESS.contains(&at) => crate::signin::place(dir, at, true).to_write(),
-        _ if is_seen(at).is_some() => crate::signin::place(dir, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         _ => return Ok(None),
     };
     found.map(Some).map_err(|e| e.to_string())
@@ -366,19 +402,27 @@ pub(super) struct Here {
     pub cant: Vec<(PathBuf, String)>,
 }
 
-pub(super) fn here(dir: &Path) -> Result<Here, String> {
+pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
     let mut cant = Vec::new();
     let mut out = BTreeMap::new();
     let own = dir.join(".lorefile");
     let file = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    for name in ACCESS {
-        let path = if name == "sign-out" { own.join(name) } else { crate::signin::now(dir, name) };
-        if path.is_symlink() {
-            cant.push((path.clone(), format!("{} is a link, and only plain files are kept: put the file itself there", path.display())));
+    // the workspace's own files, where the lists are; a space of a workspace other than the first has none
+    if let Some(root) = lists {
+        let theirs = root.join(".lorefile");
+        for name in ACCESS {
+            let path = if name == "sign-out" { theirs.join(name) } else { crate::signin::now(root, name) };
+            if path.is_symlink() {
+                cant.push((path.clone(), format!("{} is a link, and only plain files are kept: put the file itself there", path.display())));
+            }
+            out.insert(name.to_string(), path);
         }
-        out.insert(name.to_string(), path);
+        out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(root, of).with_file_name(name))));
+        out.insert(SPACES.into(), theirs.join(SPACES));
+        out.insert(TEAM_LOG.into(), crate::signin::now(root, "team.json").with_file_name(TEAM_LOG));
+        let more = std::fs::read_dir(&theirs).into_iter().flatten().flatten();
+        out.extend(more.filter_map(|e| e.file_name().to_str().filter(|n| workspace_file(n)).map(|n| (n.to_string(), e.path()))));
     }
-    out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(dir, of).with_file_name(name))));
     out.insert(EARLIER.into(), own.join(EARLIER));
     out.insert(USAGE.into(), own.join(USAGE));
     for folder in CARDS {
@@ -451,6 +495,18 @@ pub(super) fn here(dir: &Path) -> Result<Here, String> {
     Ok(Here { files: out, cant })
 }
 
+/// The team's log changed here (a change made in a terminal) and in the bucket since `base`: the bucket's lines, then
+/// each line only this folder has, in its order; the newest 2,000 kept, as `team::log` keeps them.
+pub(super) fn log_line_up(base: &[u8], ours: &[u8], theirs: &[u8]) -> Vec<u8> {
+    let lines = |b: &[u8]| String::from_utf8_lossy(b).lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect::<Vec<_>>();
+    let (base, ours, mut all) = (lines(base), lines(ours), lines(theirs));
+    let more: Vec<String> = ours.into_iter().filter(|l| !base.contains(l) && !all.contains(l)).collect();
+    all.extend(more);
+    let keep = all.len().saturating_sub(2000);
+    let text = all[keep..].join("\n");
+    if text.is_empty() { Vec::new() } else { format!("{}\n", text).into_bytes() }
+}
+
 /// A file of `ACCESS` or `SEEN` changed here and in the bucket since `base`: both changes. An entry (by its `id` or
 /// `name`) one side took out is out, whatever the other did to it, so nobody who was removed comes back;
 /// of two new values the later one counts, as these files' only words that two servers change are times.
@@ -510,6 +566,20 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn the_team_log_from_a_terminal_and_from_the_bucket_keeps_both_sides_lines() {
+        let base = b"{\"said\":\"added Sam\"}\n";
+        let ours = b"{\"said\":\"added Sam\"}\n{\"said\":\"removed Zoe\"}\n";
+        let theirs = b"{\"said\":\"added Sam\"}\n{\"said\":\"added Priya\"}\n";
+        assert_eq!(log_line_up(base, ours, theirs), b"{\"said\":\"added Sam\"}\n{\"said\":\"added Priya\"}\n{\"said\":\"removed Zoe\"}\n".to_vec());
+        assert_eq!(log_line_up(base, base, theirs), theirs.to_vec(), "nothing new here: the bucket's");
+        let long: String = (0..2100).map(|i| format!("{{\"n\":{}}}\n", i)).collect();
+        let lined = log_line_up(b"", b"{\"n\":\"mine\"}\n", long.as_bytes());
+        let lines: Vec<&str> = std::str::from_utf8(&lined).unwrap().lines().collect();
+        assert_eq!((lines.len(), lines[0], *lines.last().unwrap()), (2000, "{\"n\":101}", "{\"n\":\"mine\"}"), "the newest 2,000");
+        assert!(of_workspace(TEAM_LOG) && place_ok(TEAM_LOG));
+    }
+
+    #[test]
     fn a_current_json_from_outside_names_no_place_but_lorefiles_own() {
         let tip = "a".repeat(40);
         let pack = format!("main/{}.pack", "b".repeat(32));
@@ -519,7 +589,7 @@ mod tests {
             let mut bad = good.clone();
             bad["files"][at] = json!(format!("state/{}", "c".repeat(32)));
             assert!(Current::read(bad.to_string().as_bytes()).is_err(), "{}", at);
-            assert!(place(Path::new("/nowhere"), at).is_err(), "{}", at);
+            assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), at).is_err(), "{}", at);
         }
         for branch in ["../hooks", "a..b", "x.lock", "@{", "a b"] {
             let mut bad = good.clone();
@@ -543,8 +613,8 @@ mod tests {
         newer["layout"] = json!(2);
         assert!(Current::read(newer.to_string().as_bytes()).unwrap_err().contains("newer Lorefile"));
         // a plain name this Lorefile doesn't know is kept in the bucket and never written here
-        assert_eq!(place(Path::new("/nowhere"), "later.json").unwrap(), None);
-        assert!(place(Path::new("/nowhere"), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), "bucket").unwrap().is_none());
+        assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "later.json").unwrap(), None);
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "auth.toml").unwrap().is_none() && place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "bucket").unwrap().is_none());
     }
 
     /// A flag (0.4.22) is kept by a plain name: the arm of `place_ok` an older Lorefile (0.4.10 to 0.4.21, the same
@@ -558,10 +628,10 @@ mod tests {
         Current::read(good.to_string().as_bytes()).unwrap();
         // the arm that lets it through is the plain one, which an older Lorefile has too
         assert!(!"flag-f-20261216-1.json".contains('/') && place_ok("flag-f-20261216-1.json"));
-        let here = place(Path::new("/nowhere"), "flag-f-20261216-1.json").unwrap().unwrap();
+        let here = place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "flag-f-20261216-1.json").unwrap().unwrap();
         assert!(here.ends_with(".lorefile/flags/f-20261216-1.json"), "{}", here.display());
         // a plain name that is no flag's is a later one's, as before
-        assert_eq!(place(Path::new("/nowhere"), "flag-notes.json").unwrap(), None);
+        assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), "flag-notes.json").unwrap(), None);
         // the folder an older Lorefile can't read stays refused here too
         let mut folder = good.clone();
         folder["files"] = json!({ "flags/f-20261216-1.json": format!("state/{}", "c".repeat(32)) });
@@ -578,7 +648,7 @@ mod tests {
         let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { "usage.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
         Current::read(good.to_string().as_bytes()).unwrap();
         assert!(!USAGE.contains('/') && place_ok(USAGE));
-        assert!(place(Path::new("/nowhere"), USAGE).unwrap().unwrap().ends_with(".lorefile/usage.json"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), USAGE).unwrap().unwrap().ends_with(".lorefile/usage.json"));
         assert!(Who::read(good.to_string().as_bytes()).unwrap().files.contains_key(USAGE), "lined up before a save");
         assert!(is_seen(USAGE).is_none(), "a save of it waits for another one's");
         let mine = Mine { files: BTreeMap::from([(USAGE.to_string(), Some(format!("state/{}", "d".repeat(32))))]), ..Default::default() };
@@ -600,11 +670,11 @@ mod tests {
             assert!(!at.contains('/') && place_ok(at), "{}", at);
             assert_eq!(file_for(at, &"c".repeat(32)), format!("state/{}", "c".repeat(32)));
         }
-        assert!(place(Path::new("/nowhere"), SETTLED).unwrap().unwrap().ends_with(".lorefile/settled/index.jsonl"));
-        assert!(place(Path::new("/nowhere"), piece).unwrap().unwrap().ends_with(".lorefile/settled/20261217-101500-3fa9c2e01b7d.jsonl"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), SETTLED).unwrap().unwrap().ends_with(".lorefile/settled/index.jsonl"));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), piece).unwrap().unwrap().ends_with(".lorefile/settled/20261217-101500-3fa9c2e01b7d.jsonl"));
         assert!(lazy(piece) && !lazy(SETTLED) && !lazy("proposals/p-1.json"));
         for other in ["settled-notes.jsonl", "settled-20261217-101500-3FA9C2E01B7D.jsonl", "settled-20261217-101500-3fa9c2e01b7.jsonl"] {
-            assert_eq!(place(Path::new("/nowhere"), other).unwrap(), None, "{}", other);
+            assert_eq!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), other).unwrap(), None, "{}", other);
             assert!(!lazy(other));
         }
         let d = std::env::temp_dir().join(format!("lorefile-kept-settled-{}", std::process::id()));
@@ -613,7 +683,7 @@ mod tests {
         for f in ["index.jsonl", "20261217-101500-3fa9c2e01b7d.jsonl", ".lorefile-0123456789abcdef.tmp", "notes.jsonl"] {
             std::fs::write(d.join(".lorefile/settled").join(f), "{}\n").unwrap();
         }
-        let kept: Vec<String> = here(&d).unwrap().files.into_keys().filter(|k| k.starts_with("settled")).collect();
+        let kept: Vec<String> = here(&d, Some(&d)).unwrap().files.into_keys().filter(|k| k.starts_with("settled")).collect();
         assert_eq!(kept, vec![piece.to_string(), SETTLED.to_string()]);
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -629,19 +699,19 @@ mod tests {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             std::fs::write(d.join(f), "{}").unwrap();
         }
-        let found = here(&d).unwrap();
+        let found = here(&d, Some(&d)).unwrap();
         assert!(found.cant.is_empty());
         let found = found.files;
         let want: BTreeMap<String, PathBuf> = kept.iter().map(|f| (f.trim_start_matches(".lorefile/").replace("flags/", "flag-"), d.join(f))).collect();
         assert_eq!(found, want);
         for (at, p) in &found {
-            assert_eq!(place(&d, at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);
+            assert_eq!(place(&d, Some(&d), at).unwrap().map(|x| crate::edit::canon(&x)), Some(crate::edit::canon(p)), "{} goes back where it was", at);
         }
         #[cfg(unix)]
         {
             std::fs::remove_dir_all(d.join("private")).unwrap();
             std::os::unix::fs::symlink(std::env::temp_dir(), d.join("private")).unwrap();
-            assert!(here(&d).is_err() && place(&d, "private/pay.yaml").is_err(), "through no link, either way");
+            assert!(here(&d, Some(&d)).is_err() && place(&d, Some(&d), "private/pay.yaml").is_err(), "through no link, either way");
         }
         let _ = std::fs::remove_dir_all(&d);
     }

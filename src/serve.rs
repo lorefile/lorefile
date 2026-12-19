@@ -14,6 +14,8 @@
 //! as `lorefile mcp` does over stdio; `GET /mcp` opens a session's notification
 //! stream (#61).
 
+use crate::access::Reach;
+use crate::api::{Access, Role};
 use crate::decide::trust_json;
 use crate::edit::{self, Change, EditConfig, Note, Outcome, PAGE};
 use crate::mcp::{Hub, Server as McpServer};
@@ -34,6 +36,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+// changing a workspace's spaces on a branch: its routes and who sees a space on a branch
+#[path = "serve_structure.rs"]
+mod structure_routes;
 
 /// An answer, whole in memory.
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
@@ -383,6 +389,8 @@ struct HostMe {
     level: tokens::Level,
     /// The spaces the app gave them (#78), by id; `None`: every space.
     spaces: Option<Vec<String>>,
+    /// Which spaces they open, and as what, as the app passed it (`HostCaller::access`); `None`: every space.
+    access: Option<Access>,
 }
 
 /// What a person the app signed in has for an id (#113), where one of the people's (#108) is `u…`: their
@@ -393,7 +401,7 @@ const HOST_ID: &str = "host:";
 impl HostMe {
     fn of(g: &HostGrant) -> HostMe {
         let draft = crate::branch::host_draft_id(&g.name, &g.verified_by);
-        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone() }
+        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone(), access: g.access.clone() }
     }
 }
 
@@ -430,16 +438,72 @@ impl Me {
         self.person().map(|p| p.id.as_str())
     }
 
-    /// Whether the app lets this person suggest only (#113, `propose`): their edits wait on their draft for
-    /// somebody else's Accept, as everybody's do under a required review.
-    fn suggests_only(&self) -> bool {
-        self.host().is_some_and(|h| h.level == tokens::Level::Propose)
-    }
+}
 
-    /// Whether the app gave this person `space` (#78): every space, unless it named some.
-    fn reaches(&self, space: &str) -> bool {
-        self.host().and_then(|h| h.spaces.as_ref()).is_none_or(|ids| ids.iter().any(|id| id == space))
-    }
+/// What a page request reaches (access per space, the one function's first half): the owner every space as
+/// Owner; one of the people what `team.json` says now (read on every request, so a change holds from the next
+/// one); somebody the app signed in what the app passed (#113), with the spaces it named (#78), capped by the
+/// level it gave them. A bearer that reads the page is the owner's: the login token the owner, the agent token
+/// (somebody working alone) the owner's AI, which never reads an archived space (Part 14), as on `/mcp`.
+fn page_reach(req: &Asked, ctx: &Ctx) -> Reach {
+    let r = match &req.me {
+        Me::Nobody if !bearer(req).is_some_and(|t| ctx.token.as_deref().is_some_and(|want| same_token(&t, want))) => Reach::of(Access::every(Role::Owner), None, None, None),
+        Me::Owner | Me::Nobody => Reach::owner(),
+        // a person no longer on the team opens nothing (their sign-in is refused at the door anyway)
+        Me::Person(p) => Reach::of(ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([])), None, None, Some(p.name.clone())),
+        Me::Host(h) => Reach::of(h.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), Some(h.level), h.spaces.clone(), Some(h.person.name.clone())),
+    };
+    // a space on somebody else's branch isn't there until it is published (changing spaces on a branch, Part 2)
+    let hidden = structure_routes::hidden_on_page(req, ctx, &r);
+    // an archived space (Part 14) is the owner's alone, read-only
+    r.with_archived(archived_ids(ctx)).with_hidden(hidden)
+}
+
+/// The workspace's archived spaces (Part 14), by id; `Err` when its list of spaces can't be read (`list_unread`).
+fn archived_ids(ctx: &Ctx) -> std::result::Result<Vec<String>, String> {
+    crate::workspace::archived(&ctx.root).map(|l| l.into_iter().map(|a| a.id).collect())
+}
+
+/// What a request for the workspace's spaces (`/api/…`, `/mcp`) is answered when its list of spaces can't be read: why,
+/// the file named, for everybody, the owner too, rather than every space hidden or none archived. Sign-in and sign-out
+/// still answer.
+fn list_unread(req: &Asked, ctx: &Ctx) -> Option<Resp> {
+    let asks = (req.path.starts_with("/api/") && req.path != "/api/login" && req.path != "/api/logout") || req.path == "/mcp";
+    let why = req.reach(ctx).archive_unread.filter(|_| asks)?;
+    Some(json_response_private(503, &json!({ "error": format!("The workspace's list of spaces can't be read, so no space is shown until it is fixed: {}", why), "list_unread": true })))
+}
+
+/// What a caller of `/mcp` reaches (access per space, Part 5): a person's token or connection follows its
+/// person, read from `team.json` on every call, and does the lesser of what it was given and what the person
+/// may do in each space; its own list (#78) only narrows. The owner's agent token reaches every space; a token
+/// made on the command line has no person and keeps its own list and level; an app's caller what the app passed.
+fn caller_reach(who: &Caller, ctx: &Ctx) -> Reach {
+    let follows = |p: &Person| ctx.team.access_of(&p.id).unwrap_or_else(|| Access::only([]));
+    let r = match who {
+        // the owner's agent token reaches every space but an archived one (Part 14): no AI reads that
+        Caller::Owner => Reach::of(Access::every(Role::Owner), None, None, None),
+        Caller::Token(g) => match &g.person {
+            Some((p, _)) => Reach::of(follows(p), Some(g.level), g.spaces.clone(), Some(p.name.clone())),
+            None => Reach::of(Access::every(Role::Owner), Some(g.level), g.spaces.clone(), None),
+        },
+        Caller::Connection(g) => {
+            let level = if !g.can_propose() {
+                tokens::Level::Read
+            } else if g.direct {
+                tokens::Level::Direct
+            } else {
+                tokens::Level::Propose
+            };
+            match &g.person {
+                Some(p) => Reach::of(follows(p), Some(level), g.spaces.clone(), Some(p.name.clone())),
+                None => Reach::of(Access::every(Role::Owner), Some(level), g.spaces.clone(), None),
+            }
+        }
+        Caller::Host(g) => Reach::of(g.access.clone().unwrap_or_else(|| Access::every(Role::Owner)), Some(g.level), g.spaces.clone(), Some(g.name.clone())),
+    };
+    // a space on a branch is seen by its own person's AIs only (changing spaces on a branch, Part 2)
+    let hidden = structure_routes::hidden_for_ai(who, ctx);
+    r.with_archived(archived_ids(ctx)).with_hidden(hidden)
 }
 
 /// What the app's own sign-in said about a page request (#113), asked once for each request.
@@ -503,6 +567,10 @@ const HOST_NO_NEW_SPACE: &str = "The app you signed in with gave you some spaces
 fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     let h = req.me.host()?;
     let (method, path) = (&req.method, req.path.as_str());
+    // changing spaces on a branch asks the role in each space it names itself
+    if path.starts_with("/api/structure") {
+        return None;
+    }
     if !matches!(method, Method::Post | Method::Put | Method::Delete) || reads_by_post(path, body) {
         return None;
     }
@@ -517,23 +585,72 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
     if *method == Method::Post && path == "/api/flags" {
         return None;
     }
-    match h.level {
+    // the role in the space this request names (access per space), which the level caps; the level alone where
+    // the request names no space they open (the route answers 404 then)
+    let level = match req.here {
+        Some(Role::Reader) => tokens::Level::Read,
+        Some(Role::Suggester) => tokens::Level::Propose,
+        Some(_) => tokens::Level::Direct,
+        None => h.level,
+    };
+    match level {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
             // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
-                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body));
+                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
+                || (path == "/api/space/rename" && from_page(req));
             if open { None } else { refuse(HOST_PAGE_SUGGEST) }
         }
         tokens::Level::Direct => None,
     }
 }
 
+/// Whether a write to this path is a write to the space the request names (access per space): the team, the
+/// tokens, the connections, signing in and out, a new space and an example have rules of their own, and a flag
+/// is anybody's who opens the space.
+fn space_write(path: &str) -> bool {
+    // changing spaces on a branch asks the role in each space it names itself (Suggester or better in both)
+    if path.starts_with("/api/structure") {
+        return false;
+    }
+    let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers", "/api/workspace"];
+    !(own.iter().any(|p| path == *p || path.starts_with(&format!("{}/", p))) || matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal" | "/api/spaces" | "/api/examples/add" | "/mcp" | "/api/flags"))
+}
+
+/// Why one of the people may not make this write (access per space, Part 2), by their role in the space it
+/// names: a Reader reads; a Suggester edits on their own branch and asks for a review of it, as somebody the
+/// app lets `propose` does (#113); an Editor and an Owner do the rest. Refused before the route, with a
+/// sentence, so nothing changes. `None` for everybody else (the owner; an app's person, `host_refusal`), for
+/// a space they can't open (the route answers 404, as for one that isn't there), and for what the role allows.
+fn person_refusal(req: &Asked, space: Option<&str>, body: &Json) -> Option<Resp> {
+    let Me::Person(_) = &req.me else { return None };
+    let (method, path) = (&req.method, req.path.as_str());
+    if !matches!(method, Method::Post | Method::Put | Method::Delete) || reads_by_post(path, body) || !space_write(path) {
+        return None;
+    }
+    let (Some(role), Some(space)) = (req.here, space) else { return None };
+    let refuse = |why: String| Some(json_response_private(403, &json!({ "error": why, "role": role.word() })));
+    match role {
+        Role::Reader => refuse(crate::access::reader_refusal(space)),
+        Role::Suggester => {
+            // a template suggested on an empty space's home waits for an Accept, as their AI's `add_template` does
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
+                || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
+                || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
+                // a rename is an edit of the manifest (Part 14): on their branch, for an Accept, as their other edits
+                || (path == "/api/space/rename" && from_page(req));
+            if open { None } else { refuse(crate::access::suggester_refusal(space)) }
+        }
+        _ => None,
+    }
+}
+
 /// Whether this request's edits wait on a draft for somebody else's Accept: a required review (#108), or a
 /// person the app lets suggest only (#113).
 fn edits_wait(req: &Asked, ctx: &Ctx) -> bool {
-    ctx.require_review || req.me.suggests_only()
+    ctx.require_review || req.suggests_only()
 }
 
 /// What such an edit is told when it has no draft to wait on: `silent`, git didn't answer.
@@ -545,20 +662,40 @@ fn no_draft(ctx: &Ctx, silent: bool) -> &'static str {
     }
 }
 
-/// The list of spaces as a person the app gave some spaces sees it (#113, #78): theirs alone, and none to make.
-fn reached_spaces(mut j: Json, me: &Me) -> Json {
-    if me.host().and_then(|h| h.spaces.as_ref()).is_none() {
-        return j;
+/// The list of spaces as its sender sees it (access per space, Part 4; #113, #78): the spaces they open, each
+/// with their role there (`you read`, `you suggest`) for anybody but the owner; a default they open; and a New
+/// space only for those who may make one (decision 14).
+fn reached_spaces(mut j: Json, reach: &Reach, me: &Me) -> Json {
+    let owner = matches!(me, Me::Owner | Me::Nobody);
+    // an archived space is in no list (Part 14): the owner finds it under `archived`, with Restore
+    if owner {
+        let gone: Vec<Json> = j["spaces"].as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| reach.is_archived(id) && reach.open_as(id).is_some())).cloned().collect();
+        j["archived"] = json!(gone);
     }
     if let Some(list) = j.get_mut("spaces").and_then(|s| s.as_array_mut()) {
-        list.retain(|s| s.get("id").and_then(|id| id.as_str()).is_some_and(|id| me.reaches(id)));
+        list.retain(|s| s.get("id").and_then(|id| id.as_str()).is_some_and(|id| reach.lists(id)));
+        if !owner {
+            for s in list.iter_mut() {
+                if let Some(r) = s.get("id").and_then(|id| id.as_str()).and_then(|id| reach.open_as(id)) {
+                    s["role"] = json!(r.word());
+                }
+            }
+        }
     }
-    let first = j["spaces"].get(0).and_then(|s| s.get("id")).cloned().unwrap_or(Json::Null);
-    if !j["default"].as_str().is_some_and(|id| me.reaches(id)) {
+    let first = j["spaces"].as_array().and_then(|l| l.iter().find(|s| !s["builtin"].as_bool().unwrap_or(false)).or_else(|| l.first())).and_then(|s| s.get("id")).cloned().unwrap_or(Json::Null);
+    if !j["default"].as_str().is_some_and(|id| reach.lists(id)) {
         j["default"] = first;
     }
-    j["can_create"] = json!(false);
-    j["examples"] = json!([]);
+    if !reach.may_make_space() {
+        j["can_create"] = json!(false);
+    }
+    if reach.limited() {
+        j["examples"] = json!([]);
+    }
+    // a person with no space left signs in to a screen that says so (Part 13, watch 4)
+    if !owner && j["spaces"].as_array().is_some_and(|l| l.is_empty()) {
+        j["no_space"] = json!(crate::access::NO_SPACE_YET);
+    }
     j
 }
 
@@ -1522,7 +1659,7 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
         let open: Vec<Json> = crate::flags::needs_rows(&st.dir, ont, &viewer).iter().filter_map(|r| all.iter().find(|f| Some(f.id.as_str()) == r["id"].as_str())).filter_map(shown).collect();
         let since = (chrono::Utc::now() - chrono::Duration::days(FLAG_RECENT_DAYS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let recent: Vec<Json> = all.iter().filter_map(shown).filter(|j| j["state"] != "open" && j["mine"] == true && j["closed_at"].as_str().is_none_or(|t| t >= since.as_str())).take(20).collect();
-        let mut j = json!({ "open": open, "recent": recent, "may_flag": !builtin, "may_close": editable && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct), "most_open": crate::flags::MOST_OPEN, "note_max": crate::flags::NOTE_MAX });
+        let mut j = json!({ "open": open, "recent": recent, "may_flag": !builtin, "may_close": editable && req.accepts_here(), "most_open": crate::flags::MOST_OPEN, "note_max": crate::flags::NOTE_MAX });
         if let Some(id) = params.get("id") {
             j["flag"] = all.iter().find(|f| &f.id == id).and_then(shown).unwrap_or(Json::Null);
         }
@@ -1598,7 +1735,7 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
 /// `.lorefile/usage.json` alone and are whoever may edit's. `book` is `None` on a server that counts nothing.
 #[allow(clippy::too_many_arguments)] // one call per kind of request, as `flags_api`
 fn usage_api(req: &Asked, book: Option<&Arc<crate::usage::Book>>, st: &crate::spaces::Loaded, method: &Method, path: &str, body: &Json, json_body: bool, editable: bool, builtin: bool) -> Resp {
-    let may = editable && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct);
+    let may = editable && req.accepts_here();
     let Some(book) = book.filter(|_| !builtin) else {
         if *method == Method::Get && path == "/api/usage" {
             return json_response_private(200, &json!({ "server": book.is_some(), "counting": false, "builtin": builtin, "keeps": crate::usage::KEEPS }));
@@ -1669,6 +1806,10 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
     let open = match path {
         "/api/reload" | "/api/query" | "/api/check" | "/api/tool" | "/api/promote" | "/api/trust" => true,
         "/api/examples/add" => true,
+        // a template picked on an empty space's home is a suggestion a person accepts (experimental)
+        "/api/space_templates/suggest" => true,
+        // who opens a space (access per space) changes no definition; a rename is an edit, on the person's branch
+        "/api/access" | "/api/space/rename" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
         "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
@@ -1750,6 +1891,25 @@ fn own_suggestion(req: &Asked, ctx: &Ctx, p: &proposals::Proposal) -> Option<Str
             let theirs = behind.is_some_and(|n| review::big::is_agent(&p.via) || ctx.person_named(&n).is_some());
             (!theirs).then(|| "This server requires a review, and what came in with the login token or the agent token counts as the owner's: one of the people on the team accepts it (Settings › Team).".to_string())
         }
+    }
+}
+
+/// `POST /api/space_templates/suggest {templates}` (experimental): the templates as one `add_template`
+/// change from the person on the page, queued for a person to accept whatever the edit mode (the
+/// MCP op's own path, with nothing written straight away). What the space has is kept.
+fn suggest_templates(req: &Asked, st: &mut State<'_>, edit: EditConfig, body: &Json) -> Resp {
+    if let Some(sentence) = st.ont.older_refusal() {
+        return json_response_private(409, &json!({ "error": sentence, "code": "W157" }));
+    }
+    let by = req.me.person().map(|p| format!("{} via page", p.name)).unwrap_or_else(|| page_by(body));
+    let args = json!({ "op": "add_template", "templates": body.get("templates").cloned().unwrap_or(json!([])), "reason": "Picked on the page: start this space from a template." });
+    let edit = EditConfig { allow: false, commit: false, reviewed: true, ..edit };
+    let reply = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&by).with_private(st).call_tool("propose_patch", &args);
+    let failed = reply["isError"].as_bool() == Some(true);
+    let text = reply["content"][0]["text"].as_str().unwrap_or("");
+    match serde_json::from_str::<Json>(text) {
+        Ok(j) if !failed => json_response_private(200, &j),
+        _ => json_response_private(400, &json!({ "error": text })),
     }
 }
 
@@ -2255,7 +2415,7 @@ fn releases_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, space_id: &s
         Err(e) => return json_response_private(409, &json!({ "error": silent(e) })),
     };
     // who may publish to main may mark: the owner, one of the people, the app's `direct`; never `read` or `propose`
-    let may_mark = cfg.allow && !space.builtin && repo.is_some() && !req.me.suggests_only() && req.me.host().is_none_or(|h| h.level == tokens::Level::Direct);
+    let may_mark = cfg.allow && !space.builtin && repo.is_some() && req.accepts_here();
     let main = match slot.read() {
         Ok((l, _)) => l,
         Err(e) => return json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e) })),
@@ -2375,7 +2535,7 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
     if !(cfg.commit && cfg.own) {
         return json_response_private(409, &json!({ "error": crate::releases::NO_HISTORY }));
     }
-    let cfg = if req.me.suggests_only() { EditConfig { reviewed: true, ..cfg } } else { cfg };
+    let cfg = if req.suggests_only() { EditConfig { reviewed: true, ..cfg } } else { cfg };
     let id = draft_key(req, by);
     let d = match crate::branch::draft(repo, &id) {
         Ok(d) => d,
@@ -2478,6 +2638,12 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         Err(e) => return json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
     };
     let who = edit::sentence(&crate::trust::who_said(&by));
+    // a branch that changes spaces is published, discarded and taken out as one, from the banner (decision 9)
+    if matches!(path, "/api/draft/publish" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/ask") {
+        if let Some(no) = structure_routes::guard(ctx, &id, &space.id) {
+            return no;
+        }
+    }
     let resp = match path {
         // Ask for review (#108): the draft waits in everybody else's Needs you, on its own branch
         "/api/draft/ask" => {
@@ -2619,12 +2785,14 @@ fn needs_for_me(req: &Asked, ctx: &Ctx, st: &Loaded, space: &Space, spaces_root:
     let set = (params.get("private").map(String::as_str) != Some("show")).then(|| crate::private::PrivateSet::of(&st.ont));
     let mut around = crate::needs::Around::default();
     if !space.builtin {
-        around.pending = proposals::waiting(&st.dir).into_iter().filter(|p| p.status == "pending" && own_suggestion(req, ctx, p).is_none()).collect();
+        // only what this person can accept here (access per space, Part 7): a Reader's or a Suggester's Needs you
+        // asks nothing of them
+        around.pending = proposals::waiting(&st.dir).into_iter().filter(|p| p.status == "pending" && req.accepts_here() && own_suggestion(req, ctx, p).is_none()).collect();
         if let Ok(Some(repo)) = crate::branch::Repo::of(&space.dir, spaces_root) {
             let mine = draft_key(req, &me);
             // the branches other people asked a review of, when this person may accept them
-            if editable && !req.me.suggests_only() {
-                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine) {
+            if editable && req.accepts_here() {
+                for a in crate::asks::all(&st.dir).into_iter().filter(|a| a.not_now.is_none() && a.draft != mine && structure_routes::guard(ctx, &a.draft, &space.id).is_none()) {
                     if let Ok(Some(d)) = crate::branch::draft(&repo, &a.draft) {
                         if crate::asks::about(&repo, &a, &d.tip) {
                             let n = crate::mine::saves(&repo, &d).map(|s| crate::mine::unpublished(&s)).unwrap_or(0).max(d.changes.min(1));
@@ -2735,7 +2903,7 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         "saves": cards,
         "lets_through": lets,
         "warnings_after": after,
-        "review_required": ctx.require_review || req.me.suggests_only(),
+        "review_required": ctx.require_review || req.suggests_only(),
         "seen": seen,
         "tip": d.tip,
         "draft": crate::branch::draft_json(&repo, &d),
@@ -3781,8 +3949,10 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
     // a host's callback (#74) never takes a request's thread down with it: its panic is caught
     let events = events.map(|h| {
         let f = h.sink;
+        let people = Arc::clone(&team);
         let sink: crate::events::Sink = Arc::new(move |e: &crate::api::Event| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(e)));
+            let e = who_can_act(e, &people);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&e)));
         });
         crate::events::Hook { sink, private: h.private }
     });
@@ -3828,6 +3998,22 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         usage: usage.then(|| Arc::new(crate::usage::Book::new())),
     };
     Ok((reg, ctx, facts))
+}
+
+/// An event as it is told (access per space, Part 7): who a suggestion or a review waits for (`waits_for`) names
+/// only people who can accept in its space, so nobody is told of, or emailed about, something they can't open or
+/// act on. A name that is nobody on the team ("Sales lead", the owner's typed name) stays, as the ontology says it.
+fn who_can_act(e: &crate::api::Event, team: &team::Live) -> crate::api::Event {
+    use crate::api::Event;
+    let mut e = e.clone();
+    let space = e.space().unwrap_or("").to_string();
+    if let Event::ProposalCreated { waits_for, .. } | Event::ReviewAsked { waits_for, .. } = &mut e {
+        waits_for.retain(|n| match team.named(n) {
+            Some(p) => team.access_of(&p.id).and_then(|a| a.role_in(&space)).is_some_and(|r| r >= Role::Editor),
+            None => true,
+        });
+    }
+    e
 }
 
 /// `open`: the page address the start-up line links to (`/s/%40airport/` after the first run
@@ -3883,6 +4069,9 @@ pub fn run(setup: Setup, host: &str, port: u16, open: Option<String>, events_sai
             let people = running.ctx.team.names();
             if !people.is_empty() {
                 eprintln!("Team    {} can sign in to the page, and accept, with a link of their own: {}. Is one of them a stranger? lorefile team remove <name>", if people.len() == 1 { "1 person".to_string() } else { format!("{} people", people.len()) }, people.join(", "));
+                if running.ctx.team.any_limited() {
+                    eprintln!("        some open some spaces only, each with a role (lorefile team list); their AI apps follow them");
+                }
             }
             if named_count > 0 {
                 eprintln!("Tokens  {} (lorefile token list); the agent token above is the owner's, with full rights", named_words(named_count));
@@ -3904,6 +4093,10 @@ pub fn run(setup: Setup, host: &str, port: u16, open: Option<String>, events_sai
             eprintln!("        claude mcp add --transport http lorefile {}", mcp_url);
             if named_count > 0 {
                 eprintln!("Tokens  {} {} not used: with --no-auth every caller is the owner", named_words(named_count), if named_count == 1 { "is" } else { "are" });
+            }
+            // access per space means nothing without a sign-in (Part 13, watch 1)
+            if running.ctx.team.any_limited() {
+                eprintln!("Access  not used: the team's file says who opens which space, and with --no-auth everybody is the owner of every space");
             }
         }
     }
@@ -4374,6 +4567,8 @@ pub struct HostGrant {
     pub tools: Option<crate::mcp::ToolSet>,
     /// The spaces it reaches (#78), by id; `None`: every space.
     pub spaces: Option<Vec<String>>,
+    /// Which spaces its person opens, and as what (`HostCaller::access`, access per space); `None`: every space.
+    pub access: Option<Access>,
 }
 
 impl HostGrant {
@@ -4390,17 +4585,6 @@ impl HostGrant {
 /// that doesn't read).
 pub type Identify = Arc<dyn Fn(&HostAsk) -> Option<Result<HostGrant, String>> + Send + Sync>;
 
-/// The spaces a caller may reach (#78): a named token's `--space` list, an OAuth connection's
-/// ticked spaces, a host caller's; `None` for every space (the agent token, and a token,
-/// connection or host caller with no list). Every other space is one that isn't there, to it.
-fn reach_of(who: &Caller) -> Option<Vec<String>> {
-    match who {
-        Caller::Owner => None,
-        Caller::Token(g) => g.spaces.clone(),
-        Caller::Connection(g) => g.spaces.clone(),
-        Caller::Host(g) => g.spaces.clone(),
-    }
-}
 
 /// What a read-only host caller is told when it calls a propose tool (#73).
 const HOST_READ_ONLY: &str = "this caller may only read: the app that signed it in made it so";
@@ -4546,10 +4730,40 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
         j["review_required"] = json!(ctx.require_review);
         // with no login everybody is the owner: there is nobody to tell apart
         j["used"] = json!(ctx.token.is_some());
+        // access per space: what a person opens themselves; for the owner, the workspace's spaces, whether
+        // anybody is limited (the invite's "Choose spaces and roles" starts open then, decision 3), and the log
+        if let Me::Person(p) = &req.me {
+            j["mine"] = json!(ctx.team.access_of(&p.id));
+        }
+        // New space's "who opens it" (Part 10), for whoever may make a space: who opens every space already, with
+        // their role, and who could be added
+        if ctx.token.is_some() && !matches!(req.me, Me::Host(_)) && req.reach(ctx).may_make_space() {
+            let all = ctx.team.everyone();
+            let every: Vec<Json> = all.iter().filter_map(|(p, a)| a.every_role().map(|r| json!({ "name": p.name, "role": r.word() }))).collect();
+            let others: Vec<&str> = all.iter().filter(|(_, a)| a.every_role().is_none()).map(|(p, _)| p.name.as_str()).collect();
+            j["new_space"] = json!({ "every": every, "others": others });
+        }
+        if owner {
+            j["spaces"] = json!(lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+            j["any_limited"] = json!(ctx.team.any_limited());
+            j["log"] = json!(team::read_log(&ctx.root, None).into_iter().take(50).collect::<Vec<_>>());
+        }
         if ok {
             j["ok"] = json!(true);
         }
         j
+    };
+    // who a change is by, in the log and its event: the owner's typed name, or "the owner"
+    let by = || usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string());
+    // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
+    let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by()), &c.spaces, &c.said));
+    // the access a body gives, as team.json keeps it: `{"every": {"role": "editor"}}` or `{"spaces": {…}}`; none:
+    // every space as an Editor, as before
+    let given = |b: &Json| -> Result<Option<Access>, Resp> {
+        match b.get("access").filter(|a| !a.is_null()) {
+            None => Ok(None),
+            Some(a) => serde_json::from_value::<Access>(a.clone()).map(Some).map_err(|e| json_response_private(400, &json!({ "error": format!("access is {{\"every\": {{\"role\": \"editor\"}}}} or {{\"spaces\": {{\"<id>\": {{\"role\": \"reader\"}}}}}}: {}", e) }))),
+        }
     };
     let failed = |f: tokens::Fail| match f {
         tokens::Fail::Refused(e) => json_response_private(400, &json!({ "error": e })),
@@ -4569,8 +4783,18 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
             if mine != "a person" && team::same_person(&mine, name) {
                 return json_response_private(400, &json!({ "error": format!("{} is the name you use yourself, as the owner. Change yours first (press your name at the top), or add a family name or an initial.", mine) }));
             }
-            match team::add(&ctx.root, name) {
+            let access = match given(body) {
+                Ok(a) => a,
+                Err(r) => return r,
+            };
+            // "Only these" needs at least one tick (Part 3)
+            if access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.is_empty()) {
+                return json_response_private(400, &json!({ "error": "Tick at least one space, or choose Every space." }));
+            }
+            match team::add_with(&ctx.root, name, access.as_ref(), &by()) {
                 Ok((p, token)) => {
+                    let opens = access.clone().unwrap_or_else(|| Access::every(Role::Editor));
+                    told(&team::Changed { person: p.clone(), spaces: opens.spaces().unwrap_or_default().into_iter().map(|(k, _)| k).collect(), said: format!("added {}: {}", p.name, team::opens_words(&opens)) });
                     let mut j = answer(true);
                     // a draft is kept by its author's name: one that is there becomes this person's
                     let (root, dirs) = {
@@ -4584,10 +4808,35 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
                 Err(f) => failed(f),
             }
         }
+        Method::Post if path.ends_with("/access") => {
+            let name = path.strip_prefix("/api/team/").and_then(|r| r.strip_suffix("/access")).map(percent_decode).unwrap_or_default();
+            let access = match given(body) {
+                Ok(a) => a,
+                Err(r) => return r,
+            };
+            if access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.is_empty()) {
+                return json_response_private(400, &json!({ "error": "Tick at least one space, or choose Every space. To take every space away, remove the person." }));
+            }
+            match team::set_access(&ctx.root, &name, access.as_ref(), &by()) {
+                Ok(c) => {
+                    told(&c);
+                    // their AI apps' streams look again now
+                    ctx.changes.other();
+                    let mut j = answer(true);
+                    j["said"] = json!(c.said);
+                    json_response_private(200, &j)
+                }
+                Err(f) => failed(f),
+            }
+        }
         Method::Post if path.ends_with("/remove") => {
             let name = path.strip_prefix("/api/team/").and_then(|r| r.strip_suffix("/remove")).map(percent_decode).unwrap_or_default();
-            match team::remove(&ctx.root, &name) {
+            let had = ctx.team.named(&name).and_then(|p| ctx.team.access_of(&p.id));
+            match team::remove_by(&ctx.root, &name, &by()) {
                 Ok(p) => {
+                    if let Some(a) = had {
+                        told(&team::Changed { person: p.clone(), spaces: a.spaces().unwrap_or_default().into_iter().map(|(k, _)| k).collect(), said: format!("removed {} (was: {})", p.name, team::opens_words(&a)) });
+                    }
                     ctx.team.forget(&p.id);
                     // refused already, as they are gone from the team: this takes them off the list
                     if let Some(o) = &ctx.oauth {
@@ -4604,14 +4853,300 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
     }
 }
 
+/// Who changes the workspace's spaces, in its log and events: the person, else the owner's typed name, else
+/// "the owner".
+fn owner_name(req: &Asked, body: &Json) -> String {
+    match &req.me {
+        Me::Person(p) => p.name.clone(),
+        _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
+    }
+}
+
+/// Settings › Workspace › Spaces (Part 14), for the workspace's owner only: `GET /api/workspace/spaces` lists each
+/// space with its name and what builds on it, and the archived ones; `POST /api/workspace/spaces/<id>/archive`
+/// and `/restore`. Archive refuses a space another space builds on, naming them. Each is a line in the team's log
+/// and an event (`space_archived`, `space_restored`).
+fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
+    if req.me != Me::Owner {
+        let does = if path.ends_with("/delete") {
+            "deletes a space for good"
+        } else if path.ends_with("/restore") {
+            "restores an archived space"
+        } else if path.ends_with("/archive") {
+            "archives a space"
+        } else {
+            "lists the workspace's spaces, with the archived ones"
+        };
+        return json_response_private(403, &json!({ "error": format!("Only the workspace's owner, who signs in with the login token, {}.", does) }));
+    }
+    let listing = || {
+        let (root, single, spaces) = {
+            let r = lock(reg);
+            (r.root.clone(), r.single, r.user_spaces().iter().map(|s| (s.id.clone(), s.dir.clone())).collect::<Vec<_>>())
+        };
+        let gone = crate::workspace::archived(&root);
+        let is_gone = |id: &str| gone.as_ref().is_ok_and(|g| g.iter().any(|a| a.id == id));
+        // what builds on each, in one pass over the spaces (never once per space: that grew with their square)
+        let on = if single { Default::default() } else { crate::workspace::built_on_all(&root) };
+        let open: Vec<Json> = spaces.iter().filter(|(id, _)| !is_gone(id)).map(|(id, dir)| json!({ "id": id, "name": crate::workspace::space_name(dir), "built_on_by": on.get(id).cloned().unwrap_or_default() })).collect();
+        let archived: Vec<Json> = gone.as_ref().map(|g| g.iter().map(|a| json!({ "id": a.id, "at": a.at, "by": a.by, "name": spaces.iter().find(|(id, _)| *id == a.id).map(|(_, d)| crate::workspace::space_name(d)) })).collect()).unwrap_or_default();
+        let mut j = json!({ "spaces": open, "archived": archived, "single": single });
+        if let Err(e) = &gone {
+            j["error"] = json!(format!("{}: everybody but you is refused every space until it is fixed or deleted", e));
+        }
+        j
+    };
+    match method {
+        Method::Get if path == "/api/workspace/spaces" => json_response_private(200, &listing()),
+        Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
+        // delete for good (Part 14): from Archived only, the space's name typed
+        Method::Post if path.ends_with("/delete") => {
+            let id = path.strip_prefix("/api/workspace/spaces/").and_then(|r| r.strip_suffix("/delete")).map(percent_decode).unwrap_or_default();
+            let by = owner_name(req, body);
+            let (root, dir) = {
+                let r = lock(reg);
+                (r.root.clone(), r.info(&id).map(|s| s.dir.clone()))
+            };
+            match crate::workspace::delete(&root, &id, str_field(body, "confirm"), &by) {
+                Ok(said) => {
+                    lock(reg).rescan();
+                    forget_drafts(ctx, &id);
+                    if let Some(dir) = dir {
+                        // event: no activity line in a space: the space is gone; the workspace's team log has the line (workspace::delete)
+                        crate::events::emit(&dir, crate::events::space_deleted(&id, &format!("{} via page", by)));
+                    }
+                    ctx.changes.other();
+                    let mut j = listing();
+                    j["ok"] = json!(true);
+                    j["said"] = json!(said);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        Method::Post if path.ends_with("/archive") || path.ends_with("/restore") => {
+            let restore = path.ends_with("/restore");
+            let id = path.strip_prefix("/api/workspace/spaces/").and_then(|r| r.rsplit_once('/')).map(|(id, _)| percent_decode(id)).unwrap_or_default();
+            let by = owner_name(req, body);
+            let root = lock(reg).root.clone();
+            let done = if restore { crate::workspace::restore(&root, &id, &by) } else { crate::workspace::archive(&root, &id, &by) };
+            match done {
+                Ok(said) => {
+                    if let Some(dir) = lock(reg).info(&id).map(|s| s.dir.clone()) {
+                        // event: no activity line in a space: archive is the workspace's, a line in its team log (workspace::archive)
+                        crate::events::emit(&dir, crate::events::space_archived(&format!("{} via page", by), restore));
+                    }
+                    // the notification streams look again now
+                    ctx.changes.other();
+                    let mut j = listing();
+                    j["ok"] = json!(true);
+                    j["said"] = json!(said);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
+}
+
+/// Who a new space opens for besides its maker, the workspace's owner and everybody set to every space (access per
+/// space, Part 10): `"open": [{"name": "Lee", "role": "owner"}]` on `POST /api/spaces`, people already on the team,
+/// each with a role there. Somebody set to every space opens it anyway, and is passed over. Checked before
+/// anything is made: a name nobody on the team has, or a role that isn't one, refuses the whole request. An app's
+/// person is never asked this (the app keeps its own members screen), nor a server with `--no-auth`.
+fn new_space_people(req: &Asked, ctx: &Ctx, body: &Json) -> Result<Vec<(Person, Role)>, Resp> {
+    let list = match body.get("open") {
+        None | Some(Json::Null) => return Ok(Vec::new()),
+        Some(Json::Array(a)) if a.is_empty() => return Ok(Vec::new()),
+        Some(Json::Array(a)) => a.clone(),
+        Some(_) => return Err(json_response_private(400, &json!({ "error": "open is a list: [{\"name\": \"Lee\", \"role\": \"owner\"}]" }))),
+    };
+    if matches!(req.me, Me::Host(_)) {
+        return Err(json_response_private(403, &json!({ "error": "You signed in through the app that runs Lorefile: it keeps who opens which space, on its own members screen." })));
+    }
+    if ctx.token.is_none() {
+        return Err(json_response_private(409, &json!({ "error": "This server runs with --no-auth, so everybody who reaches it is the owner of every space: there is nobody to add." })));
+    }
+    let mut out: Vec<(Person, Role)> = Vec::new();
+    for e in list {
+        let name = e.get("name").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+        let Some(role) = e.get("role").and_then(|r| r.as_str()).and_then(Role::parse) else {
+            return Err(json_response_private(400, &json!({ "error": format!("say {}'s role in the new space: reader, suggester, editor or owner", if name.is_empty() { "each person" } else { name.as_str() }) })));
+        };
+        let Some(p) = ctx.team.named(&name) else {
+            return Err(json_response_private(400, &json!({ "error": format!("nobody named {} is on the team. Add them in Settings › Team first.", name) })));
+        };
+        if ctx.team.access_of(&p.id).is_some_and(|a| a.every_role().is_some()) || out.iter().any(|(q, _)| q.id == p.id) {
+            continue;
+        }
+        out.push((p, role));
+    }
+    Ok(out)
+}
+
+/// An id a new space would take that is still on somebody's list (access per space, Part 10): `Some` asks first,
+/// 409 with `"ask": "listed"`, until the body says `"listed": "clear"` or `"keep"`. The owner is told who; anybody
+/// else who makes a space, how many.
+fn still_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Option<Resp> {
+    let (people, tokens, connections) = (team::listing(&ctx.root, id), tokens::listing(&ctx.root, id), ctx.oauth.as_ref().map(|o| o.listing(id)).unwrap_or(0));
+    if people.is_empty() && tokens.is_empty() && connections == 0 {
+        return None;
+    }
+    match str_field(body, "listed") {
+        "clear" | "keep" => return None,
+        "" => {}
+        other => return Some(json_response_private(400, &json!({ "error": format!("listed is clear or keep, not `{}`", other) }))),
+    }
+    let parts: Vec<String> = [(people.len(), "person", "people"), (tokens.len(), "token", "tokens"), (connections, "connection", "connections")].iter().filter(|(n, _, _)| *n > 0).map(|(n, one, many)| format!("{} {}", n, if *n == 1 { one } else { many })).collect();
+    let said = match parts.as_slice() {
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {}", first.join(", "), last),
+        [] => String::new(),
+    };
+    let many = people.len() + tokens.len() + connections > 1;
+    let mut j = json!({ "error": format!("{} still list{} {}. Clear them, or keep them?", said, if many { "" } else { "s" }, id), "ask": "listed", "id": id, "listed": { "people": people.len(), "tokens": tokens.len(), "connections": connections } });
+    if req.me == Me::Owner {
+        j["listed"]["names"] = json!(people);
+        j["listed"]["token_names"] = json!(tokens);
+    }
+    Some(json_response_private(409, &j))
+}
+
+/// Once a new space is made (access per space, Part 10): its id cleared from the lists that still named it when its
+/// maker said so, then each person added on the screen given their role in it. A line in the log and an
+/// `access_changed` event each. Who opens it now, for the answer.
+fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Person, Role)]) -> Json {
+    let by = match &req.me {
+        Me::Person(p) => p.name.clone(),
+        _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
+    };
+    // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
+    let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
+    let mut cleared = json!(null);
+    if str_field(body, "listed") == "clear" {
+        let gone = team::drop_space(&ctx.root, id, &by).unwrap_or_default();
+        for name in &gone {
+            if let Some(p) = ctx.team.named(name) {
+                told(&team::Changed { person: p, spaces: vec![id.to_string()], said: format!("took {} away from {}: a new space took its id", id, name) });
+            }
+        }
+        let tokens = tokens::drop_space(&ctx.root, id).unwrap_or(0);
+        let connections = ctx.oauth.as_ref().and_then(|o| o.drop_space(id).ok()).unwrap_or(0);
+        cleared = json!({ "people": gone.len(), "tokens": tokens, "connections": connections });
+    }
+    let mut opened: Vec<Json> = Vec::new();
+    let mut not: Vec<String> = Vec::new();
+    for (p, role) in people {
+        match team::set_role(&ctx.root, &p.name, id, Some(*role), &by, false) {
+            Ok(c) => {
+                told(&c);
+                opened.push(json!({ "name": p.name, "role": role.word() }));
+            }
+            Err(e) => not.push(format!("{}: {}", p.name, e)),
+        }
+    }
+    ctx.changes.other();
+    json!({ "people": opened, "not": not, "cleared": cleared })
+}
+
+/// "Who opens this space" (access per space, Part 3, decision 9), `GET` and `POST /s/<id>/api/access`: for the
+/// workspace's owner, and for an Owner of this space among the people (never somebody an app signed in, whose
+/// app keeps its own members screen). Each person's role here, who could be added, two hints (an area's steward
+/// who can't accept here; a policy that asks for more approvers than can accept), and this space's log lines.
+/// `POST {"name": "Priya", "role": "reader"}` gives a role here; `"role": null` takes the space away.
+fn space_people(req: &Asked, ctx: &Ctx, slot: &Slot, space_id: &str, method: &Method, body: &Json) -> Resp {
+    let owner = matches!(req.me, Me::Owner);
+    let space_owner = matches!(req.me, Me::Person(_)) && req.here == Some(Role::Owner);
+    if !owner && !space_owner {
+        return json_response_private(403, &json!({ "error": format!("Only the workspace's owner, or an Owner of {}, says who opens it.", space_id) }));
+    }
+    if ctx.token.is_none() {
+        return json_response_private(409, &json!({ "error": "This server runs with --no-auth, so everybody who reaches it is the owner, and every space is theirs." }));
+    }
+    let by = match &req.me {
+        Me::Person(p) => p.name.clone(),
+        _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
+    };
+    if *method == Method::Post {
+        if !write_allowed(req) {
+            return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+        }
+        let role = match body.get("role") {
+            None | Some(Json::Null) => None,
+            Some(v) => match v.as_str().and_then(Role::parse) {
+                Some(r) => Some(r),
+                None => return json_response_private(400, &json!({ "error": "role is reader, suggester, editor or owner; null takes the space away" })),
+            },
+        };
+        let name = str_field(body, "name");
+        // an Editor can't raise themselves, and an Owner of one space never changes their own role there
+        if req.me.person().is_some_and(|p| team::same_person(&p.name, name)) {
+            return json_response_private(403, &json!({ "error": "You can't change your own role here: the workspace's owner, or another Owner of this space, can." }));
+        }
+        match team::set_role(&ctx.root, name, space_id, role, &by, space_owner) {
+            Ok(c) => {
+                // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::set_role)
+                crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
+                ctx.changes.other();
+            }
+            Err(tokens::Fail::Refused(e)) => return json_response_private(400, &json!({ "error": e })),
+            Err(tokens::Fail::Io(e)) => return json_response_private(500, &json!({ "error": e })),
+        }
+    } else if *method != Method::Get {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    let everyone = ctx.team.everyone();
+    let mut people = vec![json!({ "name": "the workspace's owner", "role": "owner", "fixed": true, "why": "the workspace's owner, always" })];
+    let mut others: Vec<String> = Vec::new();
+    for (p, a) in &everyone {
+        match a.role_in(space_id) {
+            Some(r) => people.push(json!({ "name": p.name, "role": r.word(), "every": a.every_role().is_some() })),
+            None => others.push(p.name.clone()),
+        }
+    }
+    // the two hints (Part 3): stewards who can't accept here, and approvers a policy asks for
+    let role_of = |name: &str| ctx.team.named(name).map(|p| everyone.iter().find(|(q, _)| q.id == p.id).and_then(|(_, a)| a.role_in(space_id)));
+    let mut hints: Vec<String> = Vec::new();
+    if let Ok((l, _)) = slot.read() {
+        for d in &l.ont.manifest.domains {
+            for (word, who) in [("owner", &d.owner), ("reviewer", &d.reviewer)] {
+                let Some(name) = who.as_deref() else { continue };
+                if let Some(r) = role_of(name).filter(|r| r.is_none_or(|r| r < Role::Editor)) {
+                    let can = match r {
+                        Some(Role::Suggester) => "can suggest here, not accept",
+                        Some(_) => "can read here, not accept",
+                        None => "doesn't open this space",
+                    };
+                    hints.push(format!("\"{}\" is the {} of the area {} here, and {}.", name, word, d.name, can));
+                }
+            }
+        }
+        if crate::policy::is_on(&l.ont) {
+            if let Some(n) = l.ont.manifest.policy.iter().filter_map(|r| r.approvers).max().filter(|n| *n > 1) {
+                let mut can: Vec<String> = vec!["the workspace's owner".into()];
+                can.extend(everyone.iter().filter(|(_, a)| a.role_in(space_id).is_some_and(|r| r >= Role::Editor)).map(|(p, _)| p.name.clone()));
+                let more = if (can.len() as u32) < n { " A suggestion that needs them never lands until more people can accept here." } else { "" };
+                hints.push(format!("This space's policy asks for {} approvers. {} can accept here: {}.{}", n, can.len(), can.join(", "), more));
+            }
+        }
+    }
+    let mut j = json!({ "space": space_id, "people": people, "others": others, "hints": hints, "log": team::read_log(&ctx.root, Some(space_id)).into_iter().take(50).collect::<Vec<_>>() });
+    if *method == Method::Post {
+        j["ok"] = json!(true);
+    }
+    json_response_private(200, &j)
+}
+
 /// Every caller name an action or a function of the user's own spaces lists in `may_be_called_by`
 /// (#42), for the "Acts as" suggestions: without `nobody`, one of each (`approvals::same_name`),
 /// sorted, at most 50. Shipped examples are left out, and a space that doesn't load is skipped.
 /// The registry's lock is held only to look the spaces up.
-fn caller_names(reg: &Mutex<Registry>) -> Vec<String> {
+fn caller_names(reg: &Mutex<Registry>, reach: &Reach) -> Vec<String> {
     let slots: Vec<Arc<Slot>> = {
         let mut r = lock(reg);
-        let ids: Vec<String> = r.user_spaces().iter().map(|s| s.id.clone()).collect();
+        // from the spaces its sender opens only (access per space, Part 13)
+        let ids: Vec<String> = r.user_spaces().iter().map(|s| s.id.clone()).filter(|id| reach.lists(id)).collect();
         ids.iter().filter_map(|id| r.slot(id).ok()).collect()
     };
     let mut all: Vec<String> = Vec::new();
@@ -4659,7 +5194,7 @@ fn oauth_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, pat
             json_response(200, &j)
         }
         // behind the page's sign-in, like every /api/* route: an OAuth access token never opens it
-        Method::Get if path == "/api/oauth/callers" => json_response_private(200, &json!({ "callers": caller_names(reg) })),
+        Method::Get if path == "/api/oauth/callers" => json_response_private(200, &json!({ "callers": caller_names(reg, &req.reach(ctx)) })),
         // "Acts as" (#42): only a person on the page names a connection's caller
         Method::Post if path.ends_with("/acts_as") && path.starts_with("/api/oauth/connections/") => {
             if !write_allowed(req) {
@@ -4795,6 +5330,10 @@ struct Asked {
     held: Held,
     /// What the app's own sign-in said about it (#113, `ask_host`): asked once, kept for every later look.
     host: HostSaid,
+    /// What its sender reaches, and its role in the space it names (access per space), worked out right
+    /// before it is answered (`settle_here`); `None` for the role when that space isn't there to them.
+    reach: Option<Reach>,
+    here: Option<Role>,
 }
 
 impl Asked {
@@ -4816,16 +5355,32 @@ impl Asked {
     fn from_parts(method: Method, url: &str, headers: Vec<Header>, peer: Option<std::net::IpAddr>) -> Asked {
         let (full_path, params) = query_params(url);
         let (space, path) = split_space(&full_path);
-        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
+        Asked { method, full_path, path, space, params, headers, peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default(), reach: None, here: None }
     }
 
     /// The request as it came, before anything settled who sends it or read its body: what `of` gave.
     fn unsettled(&self) -> Asked {
-        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default() }
+        Asked { method: self.method.clone(), full_path: self.full_path.clone(), path: self.path.clone(), space: self.space.clone(), params: self.params.clone(), headers: self.headers.clone(), peer: self.peer, body: String::new(), me: Me::Nobody, taken: None, sure: None, host: HostSaid::Unasked, held: Held::default(), reach: None, here: None }
     }
 
     fn is_page(&self) -> bool {
         self.method == Method::Get && (self.path == "/" || self.path == "/index.html" || self.path.is_empty())
+    }
+
+    /// Whether its sender may suggest and no more in the space it names (access per space: a Suggester; an
+    /// app's person at `propose`, #113): their edits wait on their branch for somebody else's Accept.
+    fn suggests_only(&self) -> bool {
+        self.here == Some(Role::Suggester)
+    }
+
+    /// Whether its sender may accept, publish and the rest in the space it names: an Editor or an Owner there.
+    fn accepts_here(&self) -> bool {
+        self.here.is_some_and(|r| r >= Role::Editor)
+    }
+
+    /// What its sender reaches (`settle_here`), else what the page's sign-in says now.
+    fn reach(&self, ctx: &Ctx) -> Reach {
+        self.reach.clone().unwrap_or_else(|| page_reach(self, ctx))
     }
 
     /// The token this request signs in with: its link's, or the one typed into the form (which is here once
@@ -4965,6 +5520,9 @@ enum Does {
     /// An app's sign-in, or Sign out: it goes on when the bucket doesn't answer, as reading does.
     SignIn,
     Write,
+    /// A change of a workspace's spaces on a branch: several saves, each of one space, that the route makes itself
+    /// (`structure_routes`), so the request isn't one save.
+    Steps,
 }
 
 /// How many decided suggestions `/api/proposals` lists, newest first, after every one that waits: the Agents screen
@@ -4979,6 +5537,9 @@ fn does(req: &Asked) -> Does {
     if oauth::is_route(&req.full_path) || req.path == "/api/logout" {
         return Does::SignIn;
     }
+    if req.path.starts_with("/api/structure/") {
+        return Does::Steps;
+    }
     let body: Json = serde_json::from_str(&req.body).unwrap_or(Json::Null);
     let reads = match req.path.as_str() {
         "/mcp" => !crate::mcp::proposes(&body),
@@ -4992,6 +5553,7 @@ fn does(req: &Asked) -> Does {
 /// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
 /// changed: an answer that leaves here was saved.
 fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
+    settle_here(req, reg, ctx);
     let Some(home) = &ctx.home else {
         let resp = answer(req, first, reg, ctx);
         // what AIs read (0.4.23) is written with every save the server makes, and once it has waited 10 minutes
@@ -5003,6 +5565,10 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         return resp;
     };
     let does = does(req);
+    let space = bucket_space(req);
+    // the one space a write changes, and its folder: only it (and the first space) is touched (the release's review, S5)
+    let target = (does == Does::Write).then(|| write_target(req, space.as_deref(), reg, ctx)).flatten();
+    let target_dir = target.as_deref().and_then(|id| lock(reg).info(id).map(|s| s.dir.clone()));
     if req.path == "/api/login" {
         if !can_sign_in(req, ctx) {
             home.look_soon(&|moved| folder_moved(moved, reg, ctx));
@@ -5030,15 +5596,24 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         back();
         let resp = run(moved);
         if let Some(book) = &ctx.usage {
-            *taken.borrow_mut() = book.flush_for_save();
+            *taken.borrow_mut() = match (&target, &target_dir) {
+                (None, _) => book.flush_for_save(),
+                (Some(_), Some(dir)) => book.flush_for_save_in(Some(dir)),
+                (Some(_), None) => Vec::new(),
+            };
         }
         resp
     };
     // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
-        Does::Read => home.read(&told, run),
+        Does::Read => home.read_in(space.as_deref(), &told, run),
         Does::SignIn => home.access(&told, run),
-        Does::Write => match home.write(&told, &mut saved) {
+        // every space's news in first; each of its saves brings in what came since
+        Does::Steps => {
+            home.read_in(None, &told, |_| ());
+            run(crate::bucket::Moved::default())
+        }
+        Does::Write => match home.write_in(target.as_deref(), &told, &mut saved) {
             Ok(resp) => resp,
             Err(why) => {
                 back();
@@ -5052,9 +5627,51 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     }
 }
 
+/// What a request's sender reaches, and its role in the space the request names (access per space): worked
+/// out once, right before it is answered, from the team list as it is now.
+fn settle_here(req: &mut Asked, reg: &Mutex<Registry>, ctx: &Ctx) {
+    let reach = page_reach(req, ctx);
+    req.here = reached_space(req, reg, &reach).and_then(|id| reach.open_as(&id));
+    req.reach = Some(reach);
+}
+
+/// The space a page request names (`/s/<id>/`, `?space=`), else the default when its sender opens it, else
+/// the first space they do: a bare `/api/…` never names a space they can't open. `None` when there is none.
+fn reached_space(req: &Asked, reg: &Mutex<Registry>, reach: &Reach) -> Option<String> {
+    if let Some(named) = req.space.clone().or_else(|| req.params.get("space").cloned()) {
+        return Some(named);
+    }
+    let r = lock(reg);
+    // never an archived space (Part 14): the owner opens one from Archived, by its address
+    match r.default_id() {
+        Some(d) if reach.lists(&d) => Some(d),
+        // the first of their own spaces, then of every space (a shipped example, for somebody with every space)
+        _ => r.user_spaces().iter().map(|s| s.id.clone()).find(|id| reach.lists(id)).or_else(|| r.spaces.keys().find(|id| reach.lists(id)).cloned()),
+    }
+}
+
+/// The space a request to a workspace kept in a bucket reads (slice B): the one its address or its body names. `None`:
+/// it names none, and every space's news is brought in.
+fn bucket_space(req: &Asked) -> Option<String> {
+    let named = req.space.clone().or_else(|| req.params.get("space").cloned());
+    named.or_else(|| (req.path == "/mcp").then(|| serde_json::from_str::<Json>(&req.body).ok()).flatten().and_then(|b| b["params"]["arguments"]["space"].as_str().map(str::to_string)))
+}
+
+/// The space a write to a workspace kept in a bucket changes (slice B; the release's review, S5): the one it names, by
+/// id or name, else, for a page's request, the one the page opens for its sender. `None` (every space is touched, as
+/// before): an AI app's call that names none, which its token's own list may pick.
+fn write_target(req: &Asked, named: Option<&str>, reg: &Mutex<Registry>, ctx: &Ctx) -> Option<String> {
+    match named {
+        Some(s) => Some(lock(reg).resolve(Some(s)).unwrap_or_else(|_| s.to_string())),
+        None if req.path == "/mcp" => None,
+        None => reached_space(req, reg, &req.reach(ctx)),
+    }
+}
+
 /// The request from the door on, with whoever sends it looked up again.
 fn answer_again(req: &mut Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     settle_name(req, ctx);
+    settle_here(req, reg, ctx);
     match door(req, ctx) {
         Ok(d) => answer(req, d, reg, ctx),
         Err(resp) => resp,
@@ -5093,6 +5710,10 @@ fn folder_moved(moved: crate::bucket::Moved, reg: &Mutex<Registry>, ctx: &Ctx) {
         ctx.changes.other();
     }
     if moved.space {
+        // a workspace kept in a bucket may have a space more, or one less, than a moment ago (slice B)
+        if ctx.home.is_some() {
+            lock(reg).rescan();
+        }
         let ids: Vec<String> = lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect();
         for id in ids {
             forget_drafts(ctx, &id);
@@ -5415,8 +6036,10 @@ fn oauth_answer(req: &Asked, origin: &str, o: &oauth::Server, reg: &Mutex<Regist
     let signed_in = ctx.token.is_some() && page_signed_in(req, ctx) && bearer(req).is_none();
     let approver = (signed_in && from_here).then_some("signed-in browser");
     let peer = peer_of(req.peer, get("X-Forwarded-For"));
-    let spaces: Vec<String> = if signed_in { lock(reg).user_spaces().iter().map(|s| s.id.clone()).collect() } else { Vec::new() };
-    let r = oauth::Req { method: req.method.as_str(), path: &req.full_path, query: &req.params, header: &get, body: &req.body, origin, approver, peer: &peer, spaces: &spaces, signed_in, person: req.me.person() };
+    // a person's own spaces only (access per space, Part 5): no grant is ever made for one they can't open
+    let reach = req.reach(ctx);
+    let spaces: Vec<String> = if signed_in { lock(reg).user_spaces().iter().map(|s| s.id.clone()).filter(|id| reach.lists(id)).collect() } else { Vec::new() };
+    let r = oauth::Req { method: req.method.as_str(), path: &req.full_path, query: &req.params, header: &get, body: &req.body, origin, approver, peer: &peer, spaces: &spaces, signed_in, person: req.me.person(), limited: signed_in && reach.limited() };
     reply_response(o.handle(&r))
 }
 
@@ -5426,9 +6049,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     if let (true, Some(o), Some(origin)) = (oauth, &ctx.oauth, &public) {
         return oauth_answer(req, origin, o, reg, ctx);
     }
+    // a list of spaces that can't be read hides nothing silently: whatever asks for the workspace's spaces is told why
+    if let Some(no) = list_unread(req, ctx) {
+        return no;
+    }
     let (edit, single) = (ctx.edit, ctx.single);
     let root_s: &str = &ctx.root_s;
     let (method, path, params, prefix_space, body_text) = (req.method.clone(), req.path.clone(), &req.params, &req.space, &req.body);
+    // whoever asks reads a space beside another, through its `uses:` or a reference, only as they open it, and saves
+    // none they can't open (access per space): a page request as its sender, `/mcp` as its caller
+    let reading = if path == "/mcp" { caller_reach(who.as_ref().unwrap_or(&Caller::Owner), ctx) } else { req.reach(ctx) };
+    let _reading = crate::rules::Reading::set(Some(std::rc::Rc::new(move |id: &str| reading.open_as(id).is_some())));
     let is_page = req.is_page();
     let is_login = method == Method::Post && path == "/api/login";
     let is_logout = method == Method::Post && path == "/api/logout";
@@ -5453,9 +6084,21 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             return json_response_private(400, &json!({ "error": e, "name_needed": true }));
         }
     }
-    // somebody the app signed in does what the level it gave them allows (#113)
+    // somebody the app signed in does what the level it gave them allows (#113), and one of the people what their
+    // role in this space allows (access per space)
     if let Some(no) = host_refusal(req, &body) {
         return no;
+    }
+    if let Some(no) = person_refusal(req, reached_space(req, reg, &req.reach(ctx)).as_deref(), &body) {
+        return no;
+    }
+    // an archived space is read-only, for the owner too (Part 14): restore it to change it. Said only to somebody
+    // who opens it, the owner: to everybody else it is a space that isn't there, and the route answers so (S1)
+    if matches!(method, Method::Post | Method::Put | Method::Delete) && !reads_by_post(&path, &body) && space_write(&path) {
+        let reach = req.reach(ctx);
+        if let Some(id) = reached_space(req, reg, &reach).filter(|id| reach.is_archived(id) && reach.open_as(id).is_some()) {
+            return json_response_private(403, &json!({ "error": format!("{} is archived, so it is read-only. Restore it in Settings › Workspace › Spaces to change it.", id), "archived": true }));
+        }
     }
 
     // sign in: the login screen's form (a redirect back), or a script's JSON (a JSON answer)
@@ -5522,6 +6165,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return tokens_api(req, ctx, &method, &path, &body);
     }
 
+    // Settings › Workspace › Spaces (Part 14): each space, what builds on it, Archive and Restore, for the owner
+    if path == "/api/workspace/spaces" || path.starts_with("/api/workspace/spaces/") {
+        return workspace_spaces(req, reg, ctx, &method, &path, &body);
+    }
+
     // Settings › Team (#108)
     if path == "/api/team" || path.starts_with("/api/team/") {
         return team_api(req, reg, ctx, &method, &path, &body);
@@ -5573,6 +6221,12 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // changing a workspace's spaces on a branch: on the person's branch in each space, so a required review
+    // holds at its Publish, which the route refuses
+    if path == "/api/structure" || path.starts_with("/api/structure/") {
+        return structure_routes::api(req, reg, ctx, &method, &path, &body, json_body, prefix_space.as_deref());
+    }
+
     // a required review (#108): what would write past it stops here, whatever the route does
     if ctx.require_review && writes_past_review(req, &body) {
         return if write_allowed(req) { review_first(if path == "/api/spaces" { REVIEW_NEW_SPACE } else if moves_to_private(&path, &body) { REVIEW_PRIVATE } else { REVIEW_FIRST }) } else { json_response_private(403, &json!({ "error": WRITE_REFUSED })) };
@@ -5582,10 +6236,47 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // request then works on its own copy of the space (an `Arc`), so a slow one, git included,
     // never holds up another request or another space. Bodies are already read.
 
+    // a new space, or an example added, only by somebody who may make one (access per space, decision 14), and a
+    // copy only of a space they open (Part 13)
+    if method == Method::Post && (path == "/api/spaces" || path == "/api/examples/add") && write_allowed(req) {
+        let reach = req.reach(ctx);
+        if !reach.may_make_space() {
+            let why = if matches!(req.me, Me::Host(_)) { HOST_NO_NEW_SPACE } else { crate::access::NO_NEW_SPACE };
+            return json_response_private(403, &json!({ "error": why }));
+        }
+        let from = str_field(&body, "from").trim().to_string();
+        // a copy of a space (not blank, the starter or templates): of one they open only
+        let copy = !(from.is_empty() || from == "blank" || from == "starter" || from.starts_with("template:"));
+        let found = if copy { Some(lock(reg).resolve(Some(&from)).unwrap_or_else(|_| from.clone())) } else { None };
+        if path == "/api/spaces" && found.is_some_and(|id| reach.open_as(&id).is_none()) {
+            return json_response_private(400, &json!({ "error": format!("nothing to copy: no space named '{}'", from) }));
+        }
+    }
+    // who opens a new space besides its maker, the owner and everybody set to every space (Part 10), checked
+    // before anything is made; and an id still on somebody's list is not reused quietly
+    let mut opens_new: Vec<(Person, Role)> = Vec::new();
+    if method == Method::Post && path == "/api/spaces" && write_allowed(req) && edit.allow {
+        opens_new = match new_space_people(req, ctx, &body) {
+            Ok(o) => o,
+            Err(no) => return no,
+        };
+        let id = crate::spaces::slug(str_field(&body, "name"));
+        // an id an archived space still holds asks first (Part 14): its folder is there, so restore it or pick another
+        if req.reach(ctx).is_archived(&id) {
+            let words = if req.me == Me::Owner { format!("{} is archived: restore it (Settings › Workspace › Spaces), or give the new space another name.", id) } else { format!("a space called '{}' already exists: give the new space another name.", id) };
+            return json_response_private(409, &json!({ "error": words, "ask": "archived", "id": id }));
+        }
+        if !id.is_empty() && !lock(reg).spaces.contains_key(&id) {
+            if let Some(ask) = still_listed(req, ctx, &id, &body) {
+                return ask;
+            }
+        }
+    }
+
     // the list of spaces, and creating one
     if path == "/api/spaces" {
         let resp = match method {
-            Method::Get => json_response(200, &reached_spaces(spaces_json(reg, ctx), &req.me)),
+            Method::Get => json_response(200, &reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me)),
             Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),
@@ -5601,7 +6292,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         let space = lock(reg).add_space(space);
                         proposals::log(&space.dir, &by, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
                         crate::events::emit(&space.dir, crate::events::saved(&by, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
-                        json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": spaces_json(reg, ctx) }))
+                        // who opens it (access per space, Part 10): an id still listed is cleared when its maker said
+                        // so, then the people added on the screen get their role in it
+                        let opened = open_new_space(req, ctx, &space.id, &body, &opens_new);
+                        json_response_private(200, &json!({ "ok": true, "written": true, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me), "opened": opened }))
                     }
                     Err(e) => json_response_private(400, &json!({ "error": e })),
                 }
@@ -5616,16 +6310,27 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return examples_api(req, reg, ctx, &method, &path, &body, json_body);
     }
 
+    // the business templates a new space can start from (experimental): the same in every build
+    if path == "/api/space_templates" {
+        return match method {
+            Method::Get => json_response(200, &crate::templates::list_json()),
+            _ => json_response(405, &json!({ "error": "method not allowed" })),
+        };
+    }
+
     // which space does this request mean? Found under the lock, worked on without it.
+    // a space its sender can't open is one that isn't there, to them (access per space, Part 4; #113, #78): the
+    // same answer as an unknown space, before the space is looked up or loaded. A bare `/api/…` names the first
+    // space they open
+    let reach = req.reach(ctx);
+    let want = reached_space(req, reg, &reach);
     let (space_id, space, spaces_root, slot) = {
         let mut r = lock(reg);
-        let want = prefix_space.clone().or_else(|| params.get("space").cloned()).or_else(|| r.default_id());
         let Some(space_id) = want else {
             return json_response(404, &json!({ "error": "no space yet: create one in the page (or start the server on an ontology folder)", "no_spaces": true }));
         };
-        // a space the app didn't give somebody it signed in is one that isn't there, to them (#113, #78)
-        let Some(space) = r.info(&space_id).cloned().filter(|_| req.me.reaches(&space_id)) else {
-            let ids: Vec<&String> = r.spaces.keys().filter(|id| req.me.reaches(id)).collect();
+        let Some(space) = reach.open_as(&space_id).and_then(|_| r.info(&space_id).cloned()) else {
+            let ids: Vec<&String> = r.spaces.keys().filter(|id| reach.open_as(id).is_some()).collect();
             return json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": ids }));
         };
         let slot = match r.slot(&space_id) {
@@ -5836,10 +6541,25 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
             let to = str_field(&body, "to").trim().to_string();
+            let reach = req.reach(ctx);
             let (target, root) = {
                 let r = lock(reg);
-                (r.resolve(Some(&to)).ok().and_then(|id| r.info(&id).cloned()), r.root.clone())
+                // a space its sender can't open is one that isn't there (access per space)
+                (r.resolve(Some(&to)).ok().filter(|id| reach.open_as(id).is_some()).and_then(|id| r.info(&id).cloned()), r.root.clone())
             };
+            // Suggester or better in both spaces (decision 8); a base this space's own files name says so by name
+            let names_base = read(&slot).is_ok_and(|st| st.ont.manifest.uses.iter().any(|u| u.space.as_deref().map(str::trim) == Some(to.as_str())));
+            let cant = |id: &str| json_response_private(403, &json!({ "error": crate::access::promote_refusal(Some(reach.person.as_deref().unwrap_or("You")), id) }));
+            if !matches!(req.me, Me::Owner | Me::Nobody) {
+                if req.here.is_none_or(|r| r < Role::Suggester) {
+                    return cant(&space_id);
+                }
+                match &target {
+                    Some(t) if reach.open_as(&t.id).is_none_or(|r| r < Role::Suggester) => return cant(&t.id),
+                    None if names_base => return cant(&to),
+                    _ => {}
+                }
+            }
             match (target, read(&slot)) {
                 (Some(t), Ok(st)) => {
                     let from_id = st.dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| space_id.clone());
@@ -5864,10 +6584,47 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // rename (Part 14): the space's name only; its id and address stay. It is an edit of the manifest like any
+    // other, through `/api/edit`, so whoever edits or suggests in the space renames it, where their edits go: on
+    // their branch, then Publish, a Suggester's Ask for review, and a review where one is required; everybody else
+    // reads the old name until then. A Reader was refused above, with the sentence that says what they may do. A
+    // token has no branch: the command line and the library queue a rename as a suggestion instead
+    if path == "/api/space/rename" {
+        if method != Method::Post {
+            return json_response(405, &json!({ "error": "method not allowed" }));
+        }
+        if matches!(req.me, Me::Nobody) {
+            return json_response_private(403, &json!({ "error": format!("A rename is a person's edit, on their branch: anybody who edits or suggests in {} renames it on the page (Settings › This space's name). From a token, queue it as a suggestion with `lorefile space rename`.", space_id) }));
+        }
+        let (file, text) = match crate::workspace::renamed_manifest(&spaces_root, &space_id, str_field(&body, "name")) {
+            Ok(Some(f)) => f,
+            Ok(None) => return json_response_private(200, &json!({ "ok": true, "written": false, "summary": format!("{} is called that already", space_id) })),
+            Err(e) => return json_response_private(400, &json!({ "error": e })),
+        };
+        let mut edit = req.unsettled();
+        edit.path = "/api/edit".into();
+        edit.full_path = format!("/s/{}/api/edit", space_id);
+        edit.space = Some(space_id.clone());
+        let mut b = json!({ "file": file, "content": text, "summary": format!("Renamed the space to {}", str_field(&body, "name").split_whitespace().collect::<Vec<_>>().join(" ")) });
+        if let Some(by) = body.get("by") {
+            b["by"] = by.clone();
+        }
+        edit.body = b.to_string();
+        (edit.me, edit.host, edit.taken, edit.sure, edit.reach, edit.here) = (req.me.clone(), req.host.clone(), req.taken.clone(), req.sure, req.reach.clone(), req.here);
+        return answer(&edit, Door { who: None, public, oauth: false }, reg, ctx);
+    }
+
+    // the space's own people (access per space, Part 3 and decision 9): who opens this space and as what, for the
+    // workspace's owner and an Owner of this space; they change it among the people already on the team
+    if path == "/api/access" {
+        return space_people(req, ctx, &slot, &space_id, &method, &body);
+    }
+
     // the People screen: names from this space, plus (on the page only) names from the other spaces
     // this server serves, never shipped examples
     if method == Method::Get && (path == "/api/people" || path == "/api/people/plan") {
-        let mut other: Vec<String> = if path == "/api/people" { crate::spaces::other_names(reg, &space_id) } else { Vec::new() };
+        // from the spaces its sender opens only (access per space, Part 13)
+        let mut other: Vec<String> = if path == "/api/people" { crate::spaces::other_names_where(reg, &space_id, &|id| reach.lists(id)) } else { Vec::new() };
         let history_on = !space.builtin && space_edit().commit;
         let editable = base_edit.allow && !space.builtin;
         let resp = match read(&slot) {
@@ -5898,6 +6655,30 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         let resp = match read(&slot) {
             Ok(st) => flags_api(req, &st, &method, &path, params, &body, json_body, editable, space.builtin),
             Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
+    // "Start from a template" on an empty space's home (experimental): suggested as one change a
+    // person accepts, never written straight away, under a required review too
+    if path == "/api/space_templates/suggest" {
+        let resp = if method != Method::Post {
+            json_response(405, &json!({ "error": "method not allowed" }))
+        } else if !write_allowed(req) {
+            json_response_private(403, &json!({ "error": WRITE_REFUSED }))
+        } else if !json_body {
+            json_response_private(415, &json!({ "error": "send the body as application/json" }))
+        } else if space.builtin {
+            json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }))
+        } else {
+            match slot.write() {
+                Ok(mut w) => match signed_out_since(req, ctx) {
+                    Some(gone) => gone,
+                    None => suggest_templates(req, &mut w, space_edit(), &body),
+                },
+                Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+            }
         };
         touched();
         return resp;
@@ -5945,8 +6726,16 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         } else if method == Method::Post && !json_body {
             json_response_private(415, &json!({ "error": "send the body as application/json" }))
         } else {
+            // a branch that changes spaces is accepted as one, from its structure card (decision 9; engineering
+            // review, B1): never in one space, where it could leave a definition in neither
+            if path == "/api/proposals/accept" {
+                if let Some(no) = crate::asks::draft_of(str_field(&body, "id")).and_then(|d| structure_routes::guard(ctx, d, &space_id)) {
+                    touched();
+                    return no;
+                }
+            }
             // somebody the app lets suggest only (#113): their edits go no further than their draft
-            let cfg = if req.me.suggests_only() { EditConfig { reviewed: true, ..space_edit() } } else { space_edit() };
+            let cfg = if req.suggests_only() { EditConfig { reviewed: true, ..space_edit() } } else { space_edit() };
             // a person's edit from the page, where the space's history is its own: on their draft
             let drafted = if from_page(req) && is_edit(&method, &path) && !moves_to_private(&path, &body) && cfg.allow && cfg.commit && cfg.own && !space.builtin { usable_name(&body, req) } else { None };
             if edits_wait(req, ctx) && drafted.is_none() && is_edit(&method, &path) && cfg.allow && !space.builtin {
@@ -6103,12 +6892,28 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             if let Some(h) = &ctx.home {
                 j["storage"] = h.json();
             }
+            // what its sender may do here (access per space): a Reader sees the space read-only, with a line that
+            // says so; a Suggester asks for review and never publishes. The owner's page shows no role
+            // an archived space, open to the owner alone: read-only (Part 14)
+            if req.reach(ctx).is_archived(&space_id) {
+                j["archived"] = json!(true);
+                j["editable"] = json!(false);
+            }
+            if let (Some(r), false) = (req.here, matches!(req.me, Me::Owner | Me::Nobody)) {
+                j["role"] = json!(r.word());
+                if r == Role::Reader {
+                    j["editable"] = json!(false);
+                }
+                if r == Role::Suggester {
+                    j["review_required"] = json!(true);
+                }
+            }
             // the drafts other people asked a review of are in Needs you too (#108)
-            let asks = if space.builtin || !base_edit.allow { vec![] } else { crate::asks::all(&st.dir) };
+            let asks = if space.builtin || !base_edit.allow || !req.accepts_here() { vec![] } else { crate::asks::all(&st.dir) };
             if !asks.is_empty() {
                 let tips = space_drafts(ctx, &space_id, &space.dir, &spaces_root).1;
                 let me = header_name(req).unwrap_or_default();
-                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft).count();
+                let n = asks.iter().filter(|a| a.not_now.is_none() && tips.contains_key(&a.draft) && draft_key(req, &me) != a.draft && structure_routes::guard(ctx, &a.draft, &space_id).is_none()).count();
                 j["proposals_pending"] = json!(j["proposals_pending"].as_u64().unwrap_or(0) + n as u64);
             }
             // what one's own AI app suggested waits for somebody else (a required review)
@@ -6794,14 +7599,32 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
             }
         }
     };
-    // a space the caller's list doesn't name is one that isn't there, to it (#78): the guest's
-    // sentence, so nothing about the other spaces is told
-    let reach = reach_of(who);
-    if let (Some(id), Some(list)) = (&only, &reach) {
-        if !list.contains(id) {
+    // a space the caller can't open is one that isn't there, to it (#78; access per space: a person's token
+    // or connection follows the person, read from the team list on every call): the guest's sentence, so
+    // nothing about the other spaces is told
+    let reached = caller_reach(who, ctx);
+    if let Some(id) = &only {
+        if reached.open_as(id).is_none() {
+            // in the same time as a space that isn't there, which is looked for again first: so the folder is
+            // read again here too, and nothing tells the two apart
+            lock(reg).rescan();
             return json_response(404, &json!({ "error": format!("no space named '{}'", space.unwrap_or(id.as_str())) }));
         }
     }
+    let (reach, roles) = {
+        let r = lock(reg);
+        let ids: Vec<String> = r.spaces.keys().cloned().collect();
+        // a space on somebody's branch is left out for a caller who otherwise reaches every space (engineering review,
+        // S2): `limited` itself stays as it is, since examples and the Allow page read it
+        let reach = (reached.limited() || !reached.hidden.is_empty()).then(|| reached.opens(&ids));
+        // each space's role, for anybody but the owner's agent token (Part 5)
+        let roles = (!matches!(who, Caller::Owner)).then(|| crate::mcp::Roles {
+            of: ids.iter().filter_map(|id| reached.open_as(id).map(|role| (id.clone(), role))).collect(),
+            person: reached.person.clone(),
+            say: reached.access != Access::every(Role::Owner),
+        });
+        (reach, roles)
+    };
     // the session this request belongs to (#61): `initialize` starts one, so an id it carries is
     // not looked at; any other request's id must be a session of this caller's, else it is unknown
     // here (404: the client starts again). No id, no session: nothing to compare with, so no note.
@@ -6897,6 +7720,8 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // lane D: host
         mine: person_branch(who, ctx),
         cards: true,
+        // access per space: its role in each space it reaches
+        roles,
     };
     // what AIs read (0.4.23): a connected AI's calls are counted, and nobody else's
     let mut reply = crate::usage::counting(ctx.usage.as_ref(), || hub.handle_body(&msg));
@@ -7126,11 +7951,15 @@ fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who
         let _ = req.respond(resp);
         return;
     }
-    // a space the caller's list doesn't name: the guest's 404, before anything else is looked at (#78)
-    let reach = reach_of(who);
-    if let (Some(id), Some(list)) = (space, &reach) {
+    // a list of spaces that can't be read: said, never taken as every space closed (one list, one meaning)
+    if let Some(why) = caller_reach(who, ctx).archive_unread {
+        let _ = req.respond(json_response_private(503, &json!({ "error": format!("The workspace's list of spaces can't be read, so no space is shown until it is fixed: {}", why), "list_unread": true })));
+        return;
+    }
+    // a space the caller can't open: the guest's 404, before anything else is looked at (#78, access per space)
+    if let Some(id) = space {
         let found = lock(reg).resolve(Some(id)).ok();
-        if !found.is_some_and(|f| list.contains(&f)) {
+        if found.is_none_or(|f| caller_reach(who, ctx).open_as(&f).is_none()) {
             let _ = req.respond(json_response(404, &json!({ "error": format!("no space named '{}'", id) })));
             return;
         }
@@ -7162,11 +7991,11 @@ fn mcp_stream(req: Request, asked: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who
     // what the session last read is what it knows; a space it has not read starts as it is kept now
     // a caller with a list hears of its own spaces only (#78), at the first look and every later one
     // (0.4.5 review, security 3)
+    // what it reaches is read again at each look (access per space): a space taken from its person goes quiet at once
     let kept = || {
         let mut p = kept_prints(reg, space, private);
-        if let Some(list) = &reach {
-            p.retain(|id, _| list.contains(id));
-        }
+        let reach = caller_reach(who, ctx);
+        p.retain(|id, _| reach.open_as(id).is_some());
         p
     };
     let mut last = kept();

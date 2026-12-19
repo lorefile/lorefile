@@ -1,0 +1,45 @@
+terms:
+  - term: revenue
+    means: Order.total
+    description: The money customers pay you for their orders. What comes off it (refunds, discounts, tax, shipping) is a question for you.
+    decided:
+      - id: revenue-rule
+        by: Space owner
+        statement: "What counts as revenue: do refunds, discounts, tax and shipping come off?"
+        status: open
+  - term: AOV
+    means: Order
+    description: Average order value. The total of the orders that count as revenue, divided by how many there are.
+  - term: new customer
+    means: Customer.first_paid_on
+    description: A customer whose first paid order falls in the period you are looking at.
+    decided:
+      - id: new-when
+        by: Space owner
+        statement: Is a customer new at their first order ever, or again after some months without one?
+        status: open
+  - term: returning customer
+    means: Customer
+    description: A customer who orders again in the period, after an earlier order.
+    decided:
+      - id: guest-same
+        by: Space owner
+        statement: Is a guest checkout with the same email the same customer as one with an account?
+        status: open
+  - term: net revenue
+    means: Order
+    description: What orders brought in after what comes off revenue, refunds first (see revenue).
+  - term: contribution margin
+    means: Order
+    description: What an order leaves after what it cost to sell. Its products' costs (Variant's `cost`) come off first; which other costs come off is a question for you.
+    decided:
+      - id: margin-costs
+        by: Space owner
+        statement: "Which costs come off for contribution margin: shipping, payment fees, ad spend?"
+        status: open
+  - term: ROAS
+    means: Campaign
+    description: Return on ad spend. The revenue of the orders credited to a campaign, divided by the campaign's spend.
+  - term: MER
+    means: Campaign
+    description: Marketing efficiency ratio. All revenue in a period, divided by all campaigns' spend in it, whatever gets the credit.

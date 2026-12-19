@@ -516,6 +516,15 @@ pub(crate) fn has_manifest(dir: &Path) -> bool {
     dir.join("ontology.yaml").is_file() || dir.join("ontology.yml").is_file()
 }
 
+/// A space's manifest's `name:`, read from its folder: `None` when it has none or can't be read. The name a space of
+/// yours is shown by everywhere (Part 14 of the access spec): the picker and `spaces` over MCP, Settings › Workspace ›
+/// Spaces and its Archived, and `lorefile space list` take this, else the id.
+pub(crate) fn manifest_name(dir: &Path) -> Option<String> {
+    let file = if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
+    let y: serde_yaml::Value = serde_yaml::from_str(&read_plain(&file).ok()?).ok()?;
+    y.get("name").and_then(|n| n.as_str()).map(|n| n.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// `<root>/.lorefile`, created with a `.gitignore` that hides itself from git. An error in words when
 /// it is a link (0.4.8): a folder that came from somewhere else may hold one, and the sign-in, the
 /// proposals and the rest of what Lorefile keeps for itself would be written wherever it points.
@@ -1014,8 +1023,8 @@ impl Registry {
         out
     }
 
-    /// Create a space folder under the root. `from` is `blank`, `starter`, or
-    /// the id of a space to copy (a shipped example, or one of yours). The new
+    /// Create a space folder under the root. `from` is `blank`, `starter`, `template:saas,services`
+    /// (business templates, experimental: `crate::templates`), or the id of a space to copy (a shipped example, or one of yours). The new
     /// folder starts its own git history when it can (`Space::history` says). A server runs the
     /// three steps itself, holding its registry's lock for the first and the last only.
     #[cfg(test)]
@@ -1030,6 +1039,10 @@ impl Registry {
     /// and starts its history with the registry let go, and `add_space` lists it.
     pub fn plan_space(&mut self, name: &str, from: &str) -> Result<NewSpace, String> {
         if self.single {
+            // a working copy of a bucket (slice B): the bucket keeps a workspace; an empty folder serves all of it
+            if let Some(bucket) = crate::bucket::kept_in(&self.root) {
+                return Err(format!("this server's folder ({}) is one space of {}. To make a second space, start the server on an empty folder, which it fills with every space of the bucket: lorefile serve --dir <empty folder> --bucket {}. Nothing in the bucket changes.", self.root.display(), bucket, bucket));
+            }
             return Err(format!(
                 "this server was started on one ontology folder ({}). To hold several spaces, start it on a folder that contains them: lorefile serve --dir ./spaces",
                 self.root.display()
@@ -1049,6 +1062,8 @@ impl Registry {
         let source = match from {
             "" | "blank" => Source::Blank,
             "starter" => Source::Starter,
+            // business templates (experimental): an unknown name is refused with the list
+            t if t.starts_with("template:") => Source::Templates(crate::templates::parse_text(t)?),
             other => match self.spaces.get(other) {
                 Some(src) => {
                     if let (true, Some(dest)) = (src.shipped(), src.dir.parent()) {
@@ -1080,6 +1095,8 @@ enum Source {
     Blank,
     Starter,
     Copy(PathBuf),
+    /// Business templates (experimental), by name, in the page's order: their core and shared parts once.
+    Templates(Vec<String>),
 }
 
 /// A space being created: its folder is taken; `make` fills it.
@@ -1104,6 +1121,7 @@ impl NewSpace {
         let result = match &source {
             Source::Blank => write_blank(&dir, &id, &title),
             Source::Starter => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, &title)),
+            Source::Templates(names) => crate::templates::write_new(&dir, &id, &title, names).map(|_| ()),
             // a copy is a new place: nobody has stood behind its definitions there, so trust.yaml stays behind
             Source::Copy(src) => copy_tree(src, &dir).and_then(|_| rename_manifest(&dir, &id, &title)).map(|_| {
                 let _ = std::fs::remove_file(dir.join(crate::trust::FILE));
@@ -1154,6 +1172,14 @@ fn picker_lines(todo: Vec<(Space, Option<Arc<Slot>>)>) -> (Vec<Json>, Vec<(Strin
                 j[k] = v.clone();
             }
         }
+        // a space of yours goes by one name everywhere (`manifest_name`): the one its manifest loaded with, else
+        // what its manifest says when the rest didn't load, else its id
+        if !s.builtin {
+            let loaded = if j.get("error").is_some() { None } else { j["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) };
+            let shown = loaded.or_else(|| manifest_name(&s.dir)).unwrap_or_else(|| s.id.clone());
+            j["name"] = json!(shown);
+            j["title"] = json!(shown);
+        }
         out.push(j);
     }
     (out, errors)
@@ -1174,10 +1200,11 @@ pub fn summaries(reg: &Mutex<Registry>) -> Vec<Json> {
 /// 200, worked out once per state of a space. A space loaded to work them out is kept, so the
 /// next request for it uses it; one that does not load gives none. The registry's lock is held
 /// only to look the spaces up.
-pub fn other_names(reg: &Mutex<Registry>, except: &str) -> Vec<String> {
+/// From the spaces `keep` lets through only: the ones the person asking opens (access per space).
+pub fn other_names_where(reg: &Mutex<Registry>, except: &str, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
     let todo: Vec<(Space, Option<Arc<Slot>>)> = {
         let mut r = locked(reg);
-        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except).map(|s| s.id.clone()).collect();
+        let ids: Vec<String> = r.spaces.values().filter(|s| !s.builtin && s.id != except && keep(&s.id)).map(|s| s.id.clone()).collect();
         ids.into_iter().map(|id| (r.spaces[&id].clone(), if r.spaces[&id].stats.is_some() { None } else { r.slot(&id).ok() })).collect()
     };
     let mut out: Vec<String> = Vec::new();
@@ -1232,12 +1259,27 @@ fn name_value(id: &str) -> String {
     if plain { id.to_string() } else { quoted(id) }
 }
 
+/// A new space's manifest with its `name:` the name a person typed ("Globex EU"), not its id: what a space made on a
+/// branch is called (changing spaces, walk 1 of the release review). False when it says that already.
+pub(crate) fn titled(dir: &Path, title: &str) -> Result<bool> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let path = dir.join("ontology.yaml");
+    let text = std::fs::read_to_string(&path)?;
+    let want = format!("name: {}", name_value(&title));
+    let Some(line) = text.lines().find(|l| l.starts_with("name:")) else { return Ok(false) };
+    if title.is_empty() || line == want {
+        return Ok(false);
+    }
+    std::fs::write(&path, text.replacen(line, &want, 1))?;
+    Ok(true)
+}
+
 fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(
         "name: {id}\nversion: 0.1.0\ndescription: {about}\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
-        id = name_value(id),
-        about = quoted(&format!("{}. Say in one or two sentences what this business does and what the agents reading this should know first.", title)),
+        id = name_value(typed(id, title)),
+        about = quoted(&format!("{}. {}", typed(id, title), crate::templates::NOT_WRITTEN)),
         format = crate::schema::FORMAT,
     );
     std::fs::write(dir.join("ontology.yaml"), text)?;
@@ -1257,8 +1299,15 @@ pub fn write_starter(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Point the copied manifest's `name:` at the new space, leaving the rest of the file as it was.
+/// A new space's name as it was typed ("Client: Brand C"), or its folder's id when nothing was typed: what its
+/// manifest's `name:` says, as a rename writes it.
+fn typed<'a>(id: &'a str, title: &'a str) -> &'a str {
+    if title.trim().is_empty() { id } else { title.trim() }
+}
+
+/// Point the copied manifest's `name:` at the new space, by the name it was given, leaving the rest of the file as it was.
 pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
+    let id = typed(id, title);
     let p = if dir.join("ontology.yaml").exists() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
     let text = std::fs::read_to_string(&p)?;
     let mut out = String::new();
@@ -1275,7 +1324,6 @@ pub(crate) fn rename_manifest(dir: &Path, id: &str, title: &str) -> Result<()> {
     if !renamed {
         out = format!("name: {}\n{}", name_value(id), out);
     }
-    let _ = title;
     std::fs::write(p, crate::edit::keep_line_ends(Some(&text), &out))?;
     Ok(())
 }
@@ -1343,9 +1391,12 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("ontology.yaml"), "# written on Windows\r\nname: shop\r\nformat: 4\r\n").unwrap();
         rename_manifest(&d, "acme", "Acme").unwrap();
-        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "# written on Windows\r\nname: acme\r\nformat: 4\r\n");
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "# written on Windows\r\nname: Acme\r\nformat: 4\r\n");
         std::fs::write(d.join("ontology.yaml"), "name: shop\nformat: 4\n").unwrap();
-        rename_manifest(&d, "acme", "Acme").unwrap();
+        // the name as it was typed (walk of 0.4.27): a colon is quoted, and nothing typed keeps the id
+        rename_manifest(&d, "client-brand-c", "Client: Brand C").unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "name: \"Client: Brand C\"\nformat: 4\n");
+        rename_manifest(&d, "acme", " ").unwrap();
         assert_eq!(std::fs::read_to_string(d.join("ontology.yaml")).unwrap(), "name: acme\nformat: 4\n");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1590,7 +1641,7 @@ mod tests {
 
         let c = reg.create("Brand Two", "@ecommerce").unwrap();
         let manifest = std::fs::read_to_string(root.join("brand-two/ontology.yaml")).unwrap();
-        assert!(manifest.starts_with("name: brand-two\n"), "copied manifest is renamed: {}", manifest);
+        assert!(manifest.starts_with("name: Brand Two\n"), "copied manifest takes the name as it was typed: {}", manifest);
         assert!(root.join("brand-two/types").is_dir());
         // state folders are not copied; the new space's own holds only the line that hides it from git
         let state: Vec<String> = std::fs::read_dir(root.join("brand-two/.lorefile")).map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();

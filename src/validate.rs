@@ -1429,6 +1429,12 @@ fn ref_checks(ont: &Ontology, r: &mut Report) {
                 }
                 continue;
             }
+            // a reference that isn't saved on `main` as it is (only on a branch, or made by a base's `params:`) is never
+            // read for a warning: the warning is the same for whoever reads it, the space there or not
+            if rules::parse_ref(&arg).is_some() && !rules::ref_on_main(&ont.root, &func, &arg) {
+                r.warn_on("W150", &c.file, ("guardrail", &c.id), format!("rule {} calls {}(\"{}\"), which isn't saved on main yet: it is read once it is", c.id, func, arg));
+                continue;
+            }
             if let Err(why) = rules::resolve_ref(ont, &arg, func == "accepted") {
                 r.warn_on("W150", &c.file, ("guardrail", &c.id), format!("rule {} calls {}(\"{}\"), and {}", c.id, func, arg, why));
             }

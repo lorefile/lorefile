@@ -127,7 +127,7 @@ fn save(j: &Json) -> Json {
     let mut c = Map::new();
     c.insert("card".into(), json!("save"));
     c.insert("v".into(), json!(1));
-    keep(&mut c, j, &["ok", "written", "summary", "errors", "warnings", "fixes", "warnings_after", "new_rows_more", "queued", "replaced", "corrects", "held", "saved_to", "branch", "unpublished", "review_required", "review_at", "open_at"]);
+    keep(&mut c, j, &["ok", "written", "summary", "errors", "warnings", "fixes", "warnings_after", "new_rows_more", "open_questions_more", "queued", "replaced", "corrects", "held", "saved_to", "branch", "unpublished", "review_required", "review_at", "open_at"]);
     if let Some(d) = first(&j["diagnostics"], 3, Some(&["code", "level", "message"])) {
         c.insert("diagnostics".into(), d);
     }
@@ -333,11 +333,15 @@ fn row_hash(r: &Row) -> u64 {
     })
 }
 
+/// What a save adds to its answer: the new rows written out (five at most) and how many more, the open questions it
+/// asks (three at most) and how many more.
+pub type SaveExtras = (Vec<Json>, usize, Vec<Json>, usize);
+
 /// What a save adds that its card draws, worked out by the save from the space before and after it (the card
 /// itself reads only the answer): the inline rows it writes, masked as a review masks them (a personal or
 /// restricted field left out, a password in an address masked), five at most, and how many more; and the open
 /// questions it asks, three at most.
-pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::Ontology) -> (Vec<Json>, usize, Vec<Json>) {
+pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::Ontology) -> SaveExtras {
     let plain = |v: &serde_yaml::Value| -> String {
         match v {
             serde_yaml::Value::String(s) => s.clone(),
@@ -378,13 +382,11 @@ pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::
     }
     let more = new_rows.saturating_sub(5);
     let was: std::collections::HashSet<(String, String)> = crate::decisions::to_settle(before).into_iter().map(|d| (d.name, d.statement)).collect();
-    let asks: Vec<Json> = crate::decisions::to_settle(after)
-        .into_iter()
-        .filter(|d| !was.contains(&(d.name.clone(), d.statement.clone())))
-        .take(3)
-        .map(|d| json!({ "question": d.statement, "on": d.name.replacen(':', " ", 1), "by": d.by }))
-        .collect();
-    (rows, more, asks)
+    let new: Vec<_> = crate::decisions::to_settle(after).into_iter().filter(|d| !was.contains(&(d.name.clone(), d.statement.clone()))).collect();
+    // three are written out, and the rest counted (0.4.27 review: a template asks nine)
+    let asks_more = new.len().saturating_sub(3);
+    let asks: Vec<Json> = new.into_iter().take(3).map(|d| json!({ "question": d.statement, "on": d.name.replacen(':', " ", 1), "by": d.by })).collect();
+    (rows, more, asks, asks_more)
 }
 
 /// Whether every value of `card` (but `card`, `v` and `counts`) is in `text` at the same key: objects by
@@ -500,7 +502,7 @@ mod tests {
         }
         new.push_str("  - { code: G3, name: East }\n");
         let (before, after) = (space("scan-before", &old), space("scan-after", &new));
-        let (rows, more, asks) = save_extras(&before, &after);
+        let (rows, more, asks, _) = save_extras(&before, &after);
         let scanned = rows_by_scan(&before, &after);
         assert_eq!(scanned.iter().map(|(_, k)| k.as_str()).collect::<Vec<_>>(), ["G2", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11"]);
         assert_eq!(rows.iter().map(|r| (r["entity"].as_str().unwrap().to_string(), r["key"].as_str().unwrap().to_string())).collect::<Vec<_>>(), scanned[..5]);
@@ -509,7 +511,7 @@ mod tests {
         // the row as drawn: no key, no personal field, the rest as text
         assert_eq!(rows[1]["row"], json!({ "name": "Gate 4", "floor": "4.0" }));
         // nothing before: every row is new
-        let (rows, more, _) = save_extras(&space("scan-none", "entity: Dock\ndescription: A dock.\nproperties:\n  code: { type: string, key: true }\n"), &after);
+        let (rows, more, _, _) = save_extras(&space("scan-none", "entity: Dock\ndescription: A dock.\nproperties:\n  code: { type: string, key: true }\n"), &after);
         assert_eq!((rows.len(), more), (5, 12 - 5));
         // nothing changed: nothing new
         assert_eq!(save_extras(&after, &after).0.len(), 0);
@@ -525,7 +527,7 @@ mod tests {
         let new = format!("{old}  - {{ code: N1, name: New one }}\n");
         let (before, after) = (space("many-before", &old), space("many-after", &new));
         let began = std::time::Instant::now();
-        let (rows, more, _) = save_extras(&before, &after);
+        let (rows, more, _, _) = save_extras(&before, &after);
         assert_eq!((rows.len(), more, rows[0]["key"].as_str()), (1, 0, Some("N1")));
         assert!(began.elapsed() < std::time::Duration::from_secs(2), "{:?}", began.elapsed());
     }

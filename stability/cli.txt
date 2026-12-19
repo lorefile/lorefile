@@ -52,6 +52,7 @@ lorefile import --reason                     a value
 lorefile import --report                     flag
 lorefile import --template                   a value
 lorefile init                                command
+lorefile init --template                     a value
 lorefile init <path>                         a value
 lorefile instances                           command
 lorefile instances --limit                   a value
@@ -141,6 +142,48 @@ lorefile serve --require-review              flag
 lorefile serve --suggestions-wait            flag
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
+lorefile space                               command
+lorefile space archive                       command
+lorefile space archive --by                  a value
+lorefile space archive <id>                  a value, required
+lorefile space delete                        command
+lorefile space delete --by                   a value
+lorefile space delete --confirm              a value, required
+lorefile space delete <id>                   a value, required
+lorefile space list                          command
+lorefile space merge                         command
+lorefile space merge --as                    a value, required
+lorefile space merge --into                  a value, required
+lorefile space merge <from>                  a value, required
+lorefile space move                          command
+lorefile space move --as                     a value, required
+lorefile space move --to                     a value, required
+lorefile space move <from>                   a value, required
+lorefile space move <names>                  a value, repeatable, required
+lorefile space new                           command
+lorefile space new --as                      a value, required
+lorefile space new --from                    a value
+lorefile space new --open                    a value, repeatable
+lorefile space new <name>                    a value, required
+lorefile space publish                       command
+lorefile space publish --as                  a value, required
+lorefile space publish --by                  a value
+lorefile space rename                        command
+lorefile space rename --by                   a value
+lorefile space rename <id>                   a value, required
+lorefile space rename <name>                 a value, required
+lorefile space restore                       command
+lorefile space restore --by                  a value
+lorefile space restore <id>                  a value, required
+lorefile space split                         command
+lorefile space split --as                    a value, required
+lorefile space split --new                   a value, required
+lorefile space split <from>                  a value, required
+lorefile space split <names>                 a value, repeatable, required
+lorefile space status                        command
+lorefile space status --as                   a value, required
+lorefile space update                        command
+lorefile space update --as                   a value, required
 lorefile summary                             command
 lorefile summary --max-words                 a value
 lorefile summary --task                      a value
@@ -151,11 +194,19 @@ lorefile sync --status                       flag
 lorefile sync --token-stdin                  flag
 lorefile tables                              command
 lorefile team                                command
+lorefile team access                         command
+lorefile team access --every-space           a value
+lorefile team access --remove-space          a value, repeatable
+lorefile team access --space                 a value, repeatable
+lorefile team access <name>                  a value, required
 lorefile team add                            command
+lorefile team add --every-space              a value
+lorefile team add --space                    a value, repeatable
 lorefile team add <name>                     a value, required
 lorefile team list                           command
 lorefile team remove                         command
 lorefile team remove <name>                  a value, required
+lorefile templates                           command
 lorefile token                               command
 lorefile token add                           command
 lorefile token add --as                      a value
@@ -191,3 +242,7 @@ lorefile validate --rows                     flag
 lorefile validate --seen                     flag
 lorefile where                               command
 lorefile where <name>                        a value, required
+lorefile workspace                           command
+lorefile workspace make                      command
+lorefile workspace make --from               a value, required
+lorefile workspace make <to>                 a value, required

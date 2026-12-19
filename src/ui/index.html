@@ -381,6 +381,7 @@ button.lnk.quiet{color:var(--ink-2);font-size:var(--fs-small);text-decoration:un
 /* cards: only for something you pick up or act on as one thing */
 .card{background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);padding:var(--sp-4) var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-2)}
 .card.need{border-color:var(--warn);background:var(--warn-soft)}.card.sel{border-color:var(--accent);background:var(--accent-soft)}
+.tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--sp-2)}.tpl-grid .card{margin:0}
 button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:disabled){background:var(--tint)}button.card.sel:hover{background:var(--accent-soft)}
 /* tags (Part 9): one .tag with a tone; square-ish; small capitals for severities. Only count badges are round. */
 .tag{display:inline-flex;align-items:center;font-size:var(--fs-small);font-weight:var(--fw-strong);line-height:1.5;padding:0 var(--sp-2);border-radius:var(--r-control);background:var(--tint);color:var(--ink-2);white-space:nowrap}
@@ -413,6 +414,8 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .verdict{padding:var(--sp-3) var(--sp-4);border-radius:var(--r-card);font-weight:var(--fw-strong)}.verdict.pass{background:var(--tint);color:var(--ok)}.verdict.warn{background:var(--warn-soft);color:var(--warn)}.verdict.fail{background:var(--stop-soft);color:var(--stop)}.verdict.unknown{background:var(--tint);color:var(--ink-2)}
 .res{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}
 .banner{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4)}.banner.bad{background:var(--stop-soft);color:var(--stop)}
+/* changing spaces on a branch: the banner over every screen, the card's lists, the move/split/merge sheet */
+.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1 1 16em}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--card);border:var(--hair) solid var(--rule);box-shadow:var(--shadow-modal);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:flex;gap:var(--sp-2);align-items:baseline;margin:var(--sp-1) 0}.st-sheet label input[type=text]{flex:1}
 /* format 5 (format 5 spec D6, E8; format freeze 3a, 3b): a retired definition, extra values no check reads, previews, the move */
 .banner.retired{background:var(--tint);color:var(--ink);display:flex;flex-direction:column;gap:var(--sp-1)}
 .is-retired,.is-retired .title-s,.is-retired .f-name,.is-retired .say-ro,.is-retired .say-text{color:var(--ink-2)}
@@ -781,6 +784,8 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 .plate-cap{display:flex;justify-content:space-between;align-items:baseline;gap:var(--sp-2) var(--sp-4);flex-wrap:wrap}
 .plate-cap .fig{font:var(--fw-normal) var(--fs-read)/1.4 var(--serif)}
 .chk{display:inline-flex;gap:var(--sp-2);align-items:center;font-size:var(--fs-small)}
+/* access per space: Settings › Team's invite and a space's own people */
+.team-form .choices label{display:flex;gap:var(--sp-2);align-items:center}.team-form{display:flex;flex-direction:column;gap:var(--sp-2);border-top:1px solid var(--rule);padding-top:var(--sp-3);margin-top:var(--sp-2)}.team-form .choices{display:flex;flex-direction:column;gap:var(--sp-1);margin:var(--sp-2) 0 0 var(--sp-4)}.team-log{margin-top:var(--sp-2)}.team-log summary{cursor:pointer;font-size:var(--fs-small)}
 /* layers (design system Part 9, readiness WP 6): one control for the Overview, the Graph and the List; the popover is placed on the page because the toolbar clips */
 .layers{position:relative;flex:0 0 auto}
 .layers > summary{display:inline-flex;align-items:center;gap:var(--sp-2);min-height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);background:var(--card);color:var(--ink);font-size:var(--fs-ui);font-weight:var(--fw-strong);cursor:pointer;list-style:none;user-select:none}
@@ -1130,7 +1135,9 @@ function renderDraft(){
   const k = d.saves !== undefined ? d.saves : (d.changes || 0), n = plural(k, 'save'), c = String(k);
   const named = (d.saves_said || []).join(', ');
   const count = (words) => `<span title="${esc(named || words)}">${esc(words)}</span>`;
-  const pub = (label) => `<button type="button" class="lnk" onclick="go('publish')" title="${esc('Open the Publish screen: each save as a card, Accept all, Take out, Ask for review')}">${label}</button>`;
+  // a branch that changes spaces (changing spaces on a branch) publishes as one: the chip opens the banner's Publish
+  const asOne = !!(STRUCT && STRUCT.mine && (STRUCT.mine.touched || []).includes(SPACE));
+  const pub = (label) => asOne ? `<button type="button" class="lnk" onclick="stPublishFromChip()" title="${esc('Your branch changes spaces: it is published as one, every space it touches, in steps')}">${label}</button>` : `<button type="button" class="lnk" onclick="go('publish')" title="${esc('Open the Publish screen: each save as a card, Accept all, Take out, Ask for review')}">${label}</button>`;
   if ((d.conflicts || []).length) {
     el.innerHTML = `<span class="long">Your branch · ${esc(d.main || 'main')} moved ·</span><span class="short">Branch ·</span><button type="button" class="lnk" onclick="draftDo('update')" title="${esc('Changed on ' + (d.main || 'main') + ' too: ' + d.conflicts.join(', '))}">Update my branch</button><span class="long">·</span><button type="button" class="lnk long" onclick="draftDo('discard')" title="Throw your branch away">Discard</button>`;
   } else {
@@ -1215,6 +1222,8 @@ function pubShow(id){ PUB.open[id] = !PUB.open[id]; drawPublish($('view')); }
 function whichPerson(signin){ ui.pp.renaming = signin; ui.pp.to = ''; ui.pp.plan = null; go('people', signin); }
 function pubLeave(id, on){ if (on) PUB.left[id] = ''; else delete PUB.left[id]; drawPublish($('view')); }
 async function pubDo(what, save){
+  // a branch that changes spaces is asked about and published as one, from its card (decision 9)
+  if ((what === 'ask' || what === 'publish') && STRUCT && STRUCT.mine && (STRUCT.mine.touched || []).includes(SPACE)) { STRUCT_OPEN = true; if (what === 'ask') stDo('ask', {}); else stPublish(); return; }
   const r0 = PUB && PUB.r; if (!r0) return;
   const live = (r0.saves || []).filter(x => !x.out && !x.published);
   if (what === 'discard' && !confirm(`Throw away ${plural(live.length, 'save')}${live.some(x => x.agent) ? ` (${live.filter(x => x.agent).length} from your AIs)` : ''}? Your AIs stop seeing them. This can't be undone.`)) return;
@@ -1527,7 +1536,10 @@ async function boot(){
   // "This is wrong" from a chat card or an AI's flag_at (0.4.22): /s/<space>/?flag=source:globex_weekly,entity:Partner opens the flag's sheet
   try { const fl = new URLSearchParams(location.search); if (fl.has('flag')) history.replaceState(null, '', location.pathname + '#flag' + (fl.get('flag') ? '/' + encodeURIComponent(fl.get('flag')) : '')); } catch (e) {}
   try { AUTH = await api(B + '/api/auth'); } catch (e) { AUTH = null; }
+  REVIEW_BASE = !!(AUTH && AUTH.review_required);
   try { SPACES = asApp(await api(B + '/api/spaces')); } catch (e) { SPACES = null; }
+  // access per space: somebody whose last space was taken away is told so, and nothing else
+  if (SPACES && SPACES.no_space) { renderNoAccess(SPACES.no_space); return; }
   // who is using the page: asked once, before it opens, wherever a change can be made (spec decision 5)
   if (SPACES && SPACES.editable && !nameReady()) await askName('first');
   renderMe();
@@ -1544,7 +1556,7 @@ async function boot(){
 function renderSpacePicker(){
   const sel = $('h-space'); if (!sel || !SPACES) return;
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
-  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(s.name)} · ${esc(state(s))}</option>`;
+  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
   const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
   sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
@@ -1567,6 +1579,7 @@ async function loadSummary(){
   if (O.error && O.reading_release && READING) { toast({ error: O.error }); readRelease(null); return; }
   if (O.error) { renderNoSpace(O.error); return; }
   if (READING) O.editable = false;
+  applyRole();
   // the files name these by their own key (metric:, function:, action:); the page wants .name everywhere
   (O.metrics || []).forEach(m => { m.name = m.name || m.metric; });
   (O.functions || []).forEach(f => { f.name = f.name || f.function; });
@@ -1580,9 +1593,9 @@ async function loadSummary(){
   await loadUsage();
   renderMe(); loadNeeds();
   const f = facts(); const s = O.stats;
-  $('h-sp-name').textContent = (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
+  $('h-sp-name').textContent = (O.space && !O.space.builtin && O.manifest.name) || (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
-  setMode(READING ? 'reading a release · read-only' : modeLong, O.editable ? 'edit' : 'read-only');
+  setMode(READING ? 'reading a release · read-only' : (roleMode() || [modeLong])[0], (roleMode() || [null, O.editable ? 'edit' : 'read-only'])[1]);
   renderNav(); renderFooter();
 }
 async function reload(){ await post(B + '/api/reload', {}); await loadSummary(); render(); }
@@ -1647,7 +1660,13 @@ const older = () => !!(O && O.older_format);
 const olderBanner = () => !older() || route.screen === 'needs' ? '' : `<div class="banner">This space is format ${esc(O.older_format)}. Lorefile ${esc(O.version || '')} reads it and will not save to it until it is moved. <button type="button" class="lnk" onclick="go('needs')">Move it to format ${esc(O.format || 5)}</button></div>`;
 // the space's home is a bucket (issue 110): a line on every screen while nothing can be saved to it
 const storageBanner = () => O.storage && O.storage.problem ? `<div class="banner">${esc(O.storage.problem)} You can go on reading what this server has.</div>` : '';
-const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : shipped()
+const roBanner = () => storageBanner() + olderBanner() + (!ro() || READING ? '' : O.archived
+  ? `<div class="banner">This space is archived: only you see it, and it is read-only. Restore it in Settings › Workspace › Spaces.</div>`
+  : ROLE === 'reader' && !shipped()
+  ? `<div class="banner">You can read this space. The workspace’s owner or an Owner of ${esc(SPACE || '')} can let you suggest or edit.</div>`
+  : BY_APP() && AUTH && AUTH.level === 'read' && !shipped()
+  ? `<div class="banner">You can read this space: the app you signed in with lets you read here, not change anything.</div>`
+  : shipped()
   ? `<div class="banner">This ${O.space.group === 'pack' ? 'pack' : 'example'} ${shippedWords()} and stays read-only.${info('this example', 'Browse it to see how things are done.')} ${canCopySpace() ? `<a onclick="ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')">Copy it into a space of your own</a> to change it.` : ''}</div>`
   : `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to change things here.${info('read-only', `Everything is still editable as YAML files in <code>${esc(O.dir)}</code>.`)}</div>`);
 const canCopySpace = () => !!(SPACES && SPACES.can_create);
@@ -1790,12 +1809,13 @@ const asidePanel = (inner) => panel('aside', 'Notes', inner);
 let SUMMARY_MD = '#', MODE = ['', ''];
 // the mode pill says the long words where there is room and shortens on a tablet; on a phone it moves into "⋯"
 function setMode(long, short){ MODE = [long, short]; const el = $('h-mode'); if (el) { el.innerHTML = `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`; el.title = long; } }
-// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16).
+// "⋯" always holds Reload, Summary.md and Connect an agent (plus the mode on a phone); nothing else moves in or out (UI-16),
+// except, in a workspace of several spaces where you may change this one, New space on my branch, Split… and Merge into…
 // An app may replace Connect an agent with its own link, or hide it (issue 137)
 function headerMenu(open){
   const m = $('h-menu'), b = $('h-more'); if (!m || !b) return;
   const on = open === undefined ? m.hidden : open, ca = pageItem('connect_agent');
-  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a>${ca === undefined ? `<button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>` : ca ? `<a class="mi" role="menuitem" href="${linkHref(ca)}" onclick="headerMenu(false)">${icon('plug')}${esc(ca.label)}</a>` : ''}`;
+  if (on) m.innerHTML = `<div class="mi-note phone-only">${esc(MODE[0])}</div>${ME() ? `<button type="button" class="mi phone-only" role="menuitem" onclick="headerMenu(false);askName('change')">${icon('people')}${esc(ME())}${PERSON() ? '' : ' · Change'}</button>` : ''}<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);reload()">${icon('reload')}Reload</button><a class="mi" role="menuitem" href="${esc(SUMMARY_MD)}" target="_blank" rel="noopener" onclick="headerMenu(false)">${icon('document')}Summary.md</a>${stMenuItems()}${ca === undefined ? `<button type="button" class="mi" role="menuitem" ${O ? '' : 'disabled'} onclick="headerMenu(false);connectPop(true)">${icon('plug')}Connect an agent</button>` : ca ? `<a class="mi" role="menuitem" href="${linkHref(ca)}" onclick="headerMenu(false)">${icon('plug')}${esc(ca.label)}</a>` : ''}`;
   m.hidden = !on; b.setAttribute('aria-expanded', String(on));
   if (on) { const first = m.querySelector('.mi:not([disabled])'); if (first) first.focus(); }
 }
@@ -2161,6 +2181,7 @@ async function render(){
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
   const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
+  structureBanner(v);
   RENDERED = here; applyPanels();
   if (same) { const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top; if (wtop) window.scrollTo(0, wtop); }
   if (itop) { const i2 = v.querySelector('.list .panel-scroll'); if (i2) i2.scrollTop = itop; }
@@ -3589,10 +3610,11 @@ function renderPlaneScreen(){
     const t0 = wrap.querySelector('.ph-tools'); if (t0) t0.innerHTML = tools; else if (tools) { const ph = wrap.querySelector('.ph'); if (ph) ph.insertAdjacentHTML('beforeend', `<div class="ph-tools">${tools}</div>`); }
     bodyEl.innerHTML = body;
     const sk = wrap.querySelector('.pl-skip'); if (sk) sk.outerHTML = skip || '<span class="pl-skip"></span>';
-  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
+  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="tpl-home"></div><div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
   if (tab === 'graph') drawGraph(false);
   else if (tab === 'list') { planeBar(); planeList(); planeAside(); }
   else drawPlane(true);
+  drawTemplatesHome();
 }
 window.addEventListener('resize', () => { if (route.screen === 'home' && PL && !pl.moved) drawPlane(false); else if ((route.screen === 'graph' || graphTab()) && PL && ($('gr-rows') || $('wg-stage'))) drawGraph(true); });
 
@@ -5085,9 +5107,14 @@ function newSpaceHtml(first){
   if (SPACES.single) return intro + `<div class="banner">This server was started on one ontology folder (<code>${esc(SPACES.root)}</code>), so it holds just that space. To keep several brands side by side, start it on a folder that contains them:</div><code class="block">lorefile serve --dir ./spaces --allow-edit</code><div class="desc">Each brand is a sub-folder there. The shipped examples stay in the picker to look at.</div>`;
   if (REVIEW_ONLY()) return intro + `<div class="banner">This server requires a review, and AI apps read a new space at once, so none is made on the page. Make it on the server’s computer, in <code>${esc(SPACES.root)}</code>:</div><code class="block">lorefile init my-space</code><div class="hint">Then reload this page. This server shows it, so it needs no server of its own.</div>`;
   if (!SPACES.editable) return intro + `<div class="banner">Read-only. Start the server with <code>--allow-edit</code> to create spaces from this page, or make a sub-folder with an <code>ontology.yaml</code> under <code>${esc(SPACES.root)}</code> and press Reload.</div>`;
-  const opts = [['blank', 'Blank', 'Just a name and one empty domain. You add entities, links and guardrails yourself.'], ['starter', 'Starter', 'A tiny Customer example with one guardrail and one action, to edit into shape.']]
-    .concat(SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]));
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${opts.map(([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};${first ? 'renderNoSpace()' : 'render()'}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`).join('')}${toDownloadHtml(first)}</div><span></span><div class="row"><button class="primary" onclick="createSpace()">Create space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+  // business templates (experimental): the cards, Blank, what they start with; a copy of an example below
+  ns.picks = ns.picks || [];
+  const again = first ? 'renderNoSpace()' : 'render()';
+  const copies = SPACES.spaces.map(s => [s.id, `Copy of ${s.name}${s.builtin ? ` (${s.downloaded ? 'downloaded' : 'shipped'} ${s.group})` : ''}`, `${(s.description || '').trim().replace(/\s+/g, ' ').slice(0, 150)} · ${s.types} entities, ${s.rules} guardrails`]);
+  const radio = ([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};ui.ns.picks=[];${again}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`;
+  const copying = ns.from !== 'blank' && ns.from !== 'template';
+  const copy = `<details class="mt-1" ${copying ? 'open' : ''}><summary>Or copy an example</summary><div class="col mt-1">${copies.map(radio).join('')}${toDownloadHtml(first)}</div></details>`;
+  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
 }
 // the large examples this Lorefile can fetch (examples.lock, built into the binary): a row each until it is downloaded, then a normal choice above
 function toDownloadHtml(first){
@@ -5116,11 +5143,158 @@ async function downloadExample(id, first){
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
   if (!name) { toast({ error: 'Give the space a name first.' }); return; }
-  const r = await post(B + '/api/spaces', { name, from: ns.from });
+  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined });
+  // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
+  if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
   try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
 }
+
+// --- rename and archive a space (access per space, Part 14) ---
+// a space's name: its manifest's, for a space of yours (a shipped example keeps its own)
+const spaceTitle = (s) => s.builtin ? s.name : (s.title || s.name);
+// "This space's name", for the workspace's owner and the space's Owners: its id and address stay
+function spaceNameCard(){
+  // a rename is an edit like any other: whoever edits or suggests here, never a Reader
+  if (!O || !O.space || O.space.builtin || O.archived || !O.editable || ROLE === 'reader' || (BY_APP() && AUTH.level === 'read')) return '';
+  const where = ROLE === 'suggester' ? ' It is saved on your branch, like your other edits: press Ask for review, and an Editor or an Owner of this space takes it in.' : '';
+  return `<div class="card" id="space-name"><b>This space’s name</b><div class="row"><input id="sp-name" class="w-name" value="${esc(O.manifest.name || '')}" aria-label="The space’s name" onkeydown="if(event.key==='Enter')renameSpace()"><button class="small" onclick="renameSpace()">Rename</button></div><div class="hint">Its address stays <code>/s/${esc(O.space.id)}/</code>, so links, tokens and connected AIs keep working.${where}</div></div>`;
+}
+// a rename is an edit of the manifest like any other: on your branch, then Publish (and a review where one is required)
+async function renameSpace(){
+  const name = (($('sp-name') || {}).value || '').trim(); if (!name) { note('Type the space’s name.', true); return; }
+  const r = await post(B + '/api/space/rename', { name });
+  if (r.error || r.refused) { toast(r); return; }
+  if (r.written === false && r.summary) { note(r.summary); return; }
+  await afterWrite({ ...r, summary: r.summary || `Renamed the space to ${name}` });
+}
+// Settings › Workspace › Spaces, for the workspace's owner: Archive (never a space another builds on) and Restore
+let WS_SPACES = null;
+async function loadWorkspaceSpaces(){ WS_SPACES = null; if (!AUTH || !AUTH.owner || !AUTH.required || BY_APP() || (SPACES && SPACES.single)) return; try { const r = await api('/api/workspace/spaces'); if (r && r.spaces) WS_SPACES = r; } catch (e) {} }
+function workspaceSpacesCard(){
+  if (!WS_SPACES) return '';
+  const row = (s) => `<div class="row"><b>${esc(s.name)}</b><span class="hint mono">${esc(s.id)}</span><span class="push"></span>${(s.built_on_by || []).length ? `<span class="hint">built on by ${esc(s.built_on_by.join(', '))}: can’t be archived</span>` : `<button class="small" onclick="archiveSpace(${jq(s.id)}, false)">Archive</button>`}</div>`;
+  const gone = (s) => `<div class="row"><b>${esc(s.name || s.id)}</b><span class="hint mono">${esc(s.id)}</span><span class="hint">archived ${esc(shortDate(s.at))} by ${esc(s.by)}</span><span class="push"></span><a href="${spaceUrl(s.id, '#home')}">Open</a><button class="small" onclick="archiveSpace(${jq(s.id)}, true)">Restore</button><button class="small danger" onclick="deleteSpace(${jq(s.id)}, ${jq(s.name || s.id)})">Delete for good</button></div>`;
+  const archived = (WS_SPACES.archived || []).length ? `<div class="label mt-1">Archived</div>${WS_SPACES.archived.map(gone).join('')}` : '';
+  return `<div class="card" id="workspace-spaces"><b>Workspace › Spaces</b>${WS_SPACES.error ? `<div class="d error">${esc(WS_SPACES.error)}</div>` : ''}${WS_SPACES.spaces.map(row).join('')}${archived}<div class="hint">An archived space is hidden from everybody but you, and read-only. Nothing in it is deleted: Restore brings it back as it was.</div></div>`;
+}
+// delete for good (Part 14): from Archived only, the owner typing the space's name
+async function deleteSpace(id, name){
+  const typed = prompt(`Delete ${name} for good? Its files and its history leave this workspace, and its address stops working. Type its name to delete it:`);
+  if (typed === null) return;
+  const r = await post('/api/workspace/spaces/' + encodeURIComponent(id) + '/delete', { confirm: typed.trim() });
+  if (r.error) { note(r.error, true); return; }
+  WS_SPACES = r; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Deleted'); render();
+}
+async function archiveSpace(id, restore){
+  if (!restore && !confirm(`Archive ${id}? It is hidden from everybody but you, and their AI apps, from their next request. Nothing is deleted.`)) return;
+  const r = await post('/api/workspace/spaces/' + encodeURIComponent(id) + (restore ? '/restore' : '/archive'), {});
+  if (r.error) { note(r.error, true); return; }
+  WS_SPACES = r; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Done');
+  try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
+  render();
+}
+
+// --- New space's "who opens it" (access per space, Part 10): whoever makes it, the owner and everybody set to every
+// space open it anyway; somebody limited to some spaces opens it only when added here. Not for an app's people.
+let TEAM_ASKED = false;
+function whoOpensHtml(first){
+  if (!AUTH || !AUTH.required || BY_APP()) return '';
+  if (!TEAM && !TEAM_ASKED) { TEAM_ASKED = true; loadTeam().then(() => { if (first) renderNoSpace(); else if (route.screen === 'new-space') render(); }); return ''; }
+  const ns = ui.ns, t = TEAM && TEAM.new_space;
+  if (!t) return '';
+  ns.open = ns.open || [];
+  const me = PERSON() ? `<div class="row"><b>${esc(PERSON())}</b><span>${esc(roleTitle(((TEAM.mine || {}).every || {}).role || 'editor'))}</span><span class="hint">you make it</span></div>` : `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span>Owner</span><span class="hint">you make it: the workspace’s owner</span></div>`;
+  const every = (t.every || []).filter(p => p.name !== PERSON()).map(p => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span><span class="hint">opens every space</span></div>`).join('');
+  const added = ns.open.map((p, i) => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span><span class="push"></span><button type="button" class="small" onclick="ui.ns.open.splice(${i},1);${first ? 'renderNoSpace()' : 'render()'}">Take off</button></div>`).join('');
+  const left = (t.others || []).filter(n => !ns.open.some(p => p.name === n));
+  const add = left.length ? `<div class="row"><span>Add someone from the team</span><select id="ns-who" aria-label="Who">${left.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select><span>as</span>${roleSelect('ns-role', 'reader')}<button type="button" class="small" onclick="ui.ns.open.push({ name: $('ns-who').value, role: $('ns-role').value });${first ? 'renderNoSpace()' : 'render()'}">Add</button></div>` : '';
+  const asked = ns.asked ? `<div class="need-line" role="status"><b>${esc(ns.asked.error)}</b>${(ns.asked.listed || {}).names && ns.asked.listed.names.length ? `<div class="hint">${esc(ns.asked.listed.names.join(', '))}</div>` : ''}<div class="row"><button type="button" class="small" onclick="ui.ns.listed='clear';ui.ns.asked=null;createSpace()">Clear them</button><button type="button" class="small" onclick="ui.ns.listed='keep';ui.ns.asked=null;createSpace()">Keep them</button></div><div class="hint">Clear: the new space starts with only the people below. Keep: whoever still lists ${esc(ns.asked.id)} opens the new space as they did the old one.</div></div>` : '';
+  return `<label class="self-start pt-2">Who opens it</label><div class="col">${me}${every}${added}${add}<div class="hint">Anybody limited to some spaces opens it only if you add them here.</div>${asked}</div>`;
+}
+
+// --- business templates (experimental): the New space cards, an empty space's home, suggested packs ---
+let SPACE_TEMPLATES = null, PACK_PREFIXES = {}; // the business templates (`/api/space_templates`); TEMPLATES is the editor's skeletons
+function loadSpaceTemplates(then){
+  if (SPACE_TEMPLATES) return;
+  SPACE_TEMPLATES = [];
+  api(B + '/api/space_templates').then(r => { SPACE_TEMPLATES = (r && r.templates) || []; PACK_PREFIXES = (r && r.pack_prefixes) || {}; if (then) then(); }).catch(() => {});
+}
+// what the picked templates start a space with: each lists its core and shared parts, so the union counts each once
+function templatesUnion(picks){
+  const ts = (SPACE_TEMPLATES || []).filter(t => picks.includes(t.name));
+  const n = (k) => new Set(ts.flatMap(t => t[k] || [])).size;
+  return { entities: n('entities'), guardrails: n('guardrails'), words: n('words'), questions: n('questions'), packs: [...new Set(ts.flatMap(t => t.suggested_packs || []))] };
+}
+// what picking these templates together means (each template's `with`): Agency and D2C brand is a business that sells too
+function templatesNotes(picks){
+  const out = [];
+  (SPACE_TEMPLATES || []).filter(t => picks.includes(t.name)).forEach(t => Object.entries(t.with || {}).forEach(([other, said]) => { if (picks.includes(other) && !out.includes(said)) out.push(said); }));
+  return out.map(s => `<div class="hint" role="note">${esc(s)}</div>`).join('');
+}
+function pickTemplate(name, first){
+  const ns = ui.ns; const on = new Set(ns.picks || []);
+  if (on.has(name)) on.delete(name); else on.add(name);
+  ns.picks = (SPACE_TEMPLATES || []).map(t => t.name).filter(n => on.has(n));
+  ns.from = ns.picks.length ? 'template' : 'blank';
+  if (first) renderNoSpace(); else render();
+}
+function templateCardsHtml(first){
+  if (!SPACE_TEMPLATES) loadSpaceTemplates(() => { if (first) renderNoSpace(); else if (route.screen === 'new-space') render(); });
+  if (!SPACE_TEMPLATES || !SPACE_TEMPLATES.length) return '';
+  const picks = ui.ns.picks || [];
+  const cards = SPACE_TEMPLATES.map(t => { const on = picks.includes(t.name); return `<label class="card ${on ? 'sel' : ''} pointer"><div class="row"><input type="checkbox" ${on ? 'checked' : ''} onchange="pickTemplate(${jq(t.name)}, ${!!first})"><b>${esc(t.title)}</b></div><div class="hint indent">${esc(t.summary)}</div></label>`; }).join('');
+  const u = templatesUnion(picks);
+  const sum = picks.length ? `<div>You start with: ${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows</div><div class="hint">Suggested packs: ${esc(u.packs.join(' · '))} (add them after, one click each)</div>${templatesNotes(picks)}` : `<div class="hint">Pick one or two: a business can be both, such as software and services. Everything is yours to rename or delete.</div>`;
+  return `<div class="label">A template (pick one or two)</div><div class="tpl-grid">${cards}</div>${sum}`;
+}
+// on Home: an empty space's "Start from a template", then for a space made from templates its suggested packs and,
+// for an agency, a client space of its own. Picking a template suggests it as one change a person accepts.
+function drawTemplatesHome(){
+  const el = $('tpl-home'); if (!el || !PL || !O || !O.manifest) return;
+  if (!SPACE_TEMPLATES) { loadSpaceTemplates(drawTemplatesHome); return; }
+  const started = ((O.manifest.extra || {}).started_from || []).map(String);
+  const editable = PL.space.editable && !(O.space && O.space.builtin);
+  let h = '';
+  if (PL.space.empty && editable && SPACE_TEMPLATES.length) {
+    ui.tplHome = ui.tplHome || [];
+    const chips = SPACE_TEMPLATES.map(t => `<button type="button" class="chip pick ${ui.tplHome.includes(t.name) ? 'on' : ''}" aria-pressed="${ui.tplHome.includes(t.name)}" onclick="ui.tplHome=ui.tplHome.includes(${jq(t.name)})?ui.tplHome.filter(n=>n!==${jq(t.name)}):ui.tplHome.concat([${jq(t.name)}]);drawTemplatesHome()">${esc(t.title)}</button>`).join('');
+    const u = templatesUnion(ui.tplHome);
+    h += `<div class="card"><b>This space is empty.</b><div>Start from a template: ${chips}</div>${ui.tplHome.length ? `<div class="hint">${esc(plural(u.entities, 'entity', 'entities'))} · ${esc(plural(u.guardrails, 'guardrail'))} · ${esc(plural(u.questions, 'question'))} · no rows. Suggested as one change: a person accepts it before AIs read it.</div>${templatesNotes(ui.tplHome)}<div class="row"><button class="primary small" onclick="suggestTemplates()">Suggest it</button></div>` : ''}<div class="hint">Or ask your AI: “suggest a structure for my business”.</div></div>`;
+  }
+  if (started.length) {
+    const used = ((O.manifest.uses || []).map(u => u.pack).filter(Boolean));
+    const names = started.map(s => s.split('@')[0]);
+    const ts = SPACE_TEMPLATES.filter(t => names.includes(t.name));
+    const packs = [...new Set(ts.flatMap(t => t.suggested_packs || []))].filter(p => !used.includes(p));
+    const agency = names.includes('agency') && !!SPACES && !SPACES.single && SPACES.editable;
+    if (packs.length || agency) h += `<div class="card"><b>Started from the ${esc(ts.map(t => t.title).join(' and ') || started.join(', '))} template${ts.length === 1 ? '' : 's'}</b> <span class="hint">${esc(started.join(', '))}</span>${packs.length && editable ? `<div>Suggested packs, if you use the tool: ${packs.map(p => `<button class="small" onclick="usePack(${jq(p)})">Use ${esc(p)}</button>`).join(' ')}</div><div class="hint">A pack says what one tool's rows mean, and is linked, not copied: its updates reach you.${packs.some(packPrefix) ? ` Where its names would meet yours it is added with a prefix (<span class="mono">${esc(packPrefix(packs.find(packPrefix)))}</span>…).` : ''}</div>` : ''}${agency ? `<div class="row"><button class="small" onclick="addClientSpace()">Add a client space</button><span class="hint">A space of its own for one client brand, from the D2C template, so one client's data never sits beside another's.</span></div>` : ''}</div>`;
+  }
+  el.innerHTML = h;
+}
+async function suggestTemplates(){
+  const r = await post(B + '/api/space_templates/suggest', { templates: ui.tplHome || [] });
+  if (!r.queued) { toast(r.error ? r : { error: r.note || 'Not suggested.' }); return; }
+  ui.tplHome = [];
+  toast({ written: true, summary: `Suggested as one change: ${r.summary || ''}. Accept it to start.` });
+  go('review', r.queued);
+}
+// the prefix a suggested pack is used with, so its names never meet the template's (Stripe, Meta …); none for a pack whose names are its own
+const packPrefix = (p) => PACK_PREFIXES[p] || '';
+async function usePack(pack){
+  const y = await yamlOf('ontology.yaml'); if (y.error) { toast(y); return; }
+  const line = packPrefix(pack) ? `  - { pack: ${pack}, prefix: ${packPrefix(pack)} }` : `  - { pack: ${pack} }`;
+  const lines = y.text.replace(/\n+$/, '').split('\n');
+  const at = lines.findIndex(l => /^uses:\s*(\[\s*\])?\s*$/.test(l));
+  if (at >= 0) { lines[at] = 'uses:'; let end = at + 1; while (end < lines.length && /^(\s|-)/.test(lines[end])) end++; lines.splice(end, 0, line); }
+  else lines.push('uses:', line);
+  const r = await post(B + '/api/edit', { file: 'ontology.yaml', content: lines.join('\n') + '\n', seen: y.seen });
+  if (!r.written) { showDiags(r); return; }
+  await afterWrite({ ...r, summary: `Uses the ${pack} pack${packPrefix(pack) ? `, its names starting ${packPrefix(pack)}` : ''}` });
+}
+// a client brand's own space: the New space form with D2C picked, for the brand's name
+function addClientSpace(){ ui.ns = { name: '', from: 'template', picks: ['d2c'] }; go('new-space'); }
 
 // --- sources ---
 // ---------- one frame for every Build page (0.4.21): the list, the picked item with its ⋯ menu and its tabs, and Notes ----------
@@ -6451,6 +6625,38 @@ function connectionsCard(){ return oauthCard() + (PERSON() ? '' : tokensCard());
 let TEAM = null, LINK_SHOWN = null, AI_SHOWN = null;
 async function loadTeam(){ try { TEAM = await api('/api/team'); } catch (e) { TEAM = null; } }
 const hereWords = (at) => at ? usedWords(at).replace(/^used/, 'last here') : 'not here yet';
+// --- access per space (specs/2026-12-18-access-per-space-in-workspace.md): a role in each space a person opens ---
+let REVIEW_BASE = false, ROLE = '', WHO_OPENS = null, INVITE = null;
+const ROLE_WORDS = { reader: 'you read', suggester: 'you suggest', editor: 'you edit', owner: 'you own' };
+const ROLES = ['reader', 'suggester', 'editor', 'owner'];
+const roleTitle = (r) => r ? r[0].toUpperCase() + r.slice(1) : '';
+const ROLE_LEGEND = 'Reader reads · Suggester also edits on their own branch and asks for review · Editor also publishes and accepts · Owner also says who opens the space';
+// what a person may do in this space, as the server says it: a Reader sees the space read-only, a Suggester asks for review and never publishes
+function applyRole(){
+  ROLE = (O && O.role) || '';
+  if (AUTH) AUTH.review_required = REVIEW_BASE || ROLE === 'suggester';
+}
+// the line under the header that says it (Part 3): [long, short], or null for the owner and an Editor
+function roleMode(){
+  if (READING || !ROLE) return null;
+  if (ROLE === 'reader') return ['You can read this space', 'you read'];
+  if (ROLE === 'suggester') return ['You suggest here', 'you suggest'];
+  return null;
+}
+function renderNoAccess(message){
+  $('h-sp-name').textContent = 'No space'; $('h-sp-ver').textContent = ''; setMode('no space yet', 'no space');
+  $('nav').innerHTML = '';
+  $('footer').innerHTML = '';
+  $('view').innerHTML = main(`<div class="banner">${esc(message)}</div>`);
+}
+// what an access opens, in words: "every space · Editor", "acme-base · Reader, client-globex · Suggester"
+function opensWords(a){
+  if (!a) return 'every space · Editor';
+  if (a.every) return 'every space · ' + roleTitle(a.every.role);
+  const list = Object.entries(a.spaces || {});
+  return list.length ? list.map(([id, e]) => `${id} · ${roleTitle(e.role)}`).join(', ') : 'no space';
+}
+const roleSelect = (id, on, attr) => `<select ${id ? `id="${id}"` : ''} ${attr || ''} aria-label="Role">${ROLES.map(r => `<option value="${r}" ${r === on ? 'selected' : ''}>${roleTitle(r)}</option>`).join('')}</select>`;
 function teamCard(){
   // the app that runs Lorefile manages who signs in (the `team` item, 0.4.21): its link in place of Lorefile's own list
   const t = pageItem('team');
@@ -6458,23 +6664,95 @@ function teamCard(){
   if (t === null) return '';
   if (t) return `<div class="card"><b>Who can sign in</b><div class="hint">The app you signed in with keeps the list of people who can sign in here.</div><div><a href="${linkHref(t)}">${esc(t.label)}</a></div></div>`;
   if (!TEAM || TEAM.error && !TEAM.people) return '';
-  const list = TEAM.people || [], own = TEAM.owner;
-  const head = `<b>Team</b>`;
+  const list = TEAM.people || [], own = TEAM.owner, many = (TEAM.spaces || []).length > 1;
+  const head = `<b>Team</b>${own && many ? ` <span class="hint normal">${esc(plural(TEAM.spaces.length, 'space'))}</span>` : ''}`;
   if (!TEAM.used) return `<div class="card">${head}<div class="hint">${(x => x.lead + (x.rest ? info('This server runs with', x.rest) : ''))(splitLead(`This server runs with --no-auth, so everybody who reaches it is the owner. Start it with a login to add people.`))}</div></div>`;
-  const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b><span class="hint">owner</span></div>` : '';
-  const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b><span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
+  const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b>${many ? '<span>every space · Owner</span>' : ''}<span class="hint">owner, with the login token</span></div>` : '';
+  // which spaces each opens is the owner's to see; a person sees their own
+  const opens = (p) => own ? (many || p.access && !p.access.every ? `<span>${esc(opensWords(p.access))}</span>` : '') : (p.name === TEAM.me && TEAM.mine ? `<span>${esc(opensWords(TEAM.mine))}</span>` : '');
+  const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b>${opens(p)}<span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `${many ? `<button class="small" onclick="teamChange(${jq(p.name)})">Change</button>` : ''}<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
   const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div>${onThisComputer() ? `<div class="hint warnc">This link works on this computer only, as you opened the page at <code>${esc(location.host)}</code>. For another computer, put the address people reach this server by in its place.</div>` : ''}${LINK_SHOWN.drafts.length ? `<div class="hint warnc">There is a draft under this name already, in ${LINK_SHOWN.drafts.map(esc).join(', ')}: it is ${esc(LINK_SHOWN.name)}’s now. If it was somebody else’s, remove ${esc(LINK_SHOWN.name)} and add them under another name.</div>` : ''}</div>` : '';
-  const add = own ? `<div class="row"><input id="team-name" class="w-name" placeholder="e.g. Sam" aria-label="The person’s name" autocomplete="off" onkeydown="if(event.key==='Enter')addPerson()"><button class="small" onclick="addPerson()">Add a person</button></div><div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays. A lost link can't be shown again: remove the person and add them again, and they connect their AI apps anew.</div>` : `<div class="hint">The owner of this server adds and removes people.</div>`;
+  const add = own ? teamForm() + `<div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays. A lost link can't be shown again: remove the person and add them again, and they connect their AI apps anew.</div>` : `<div class="hint">The owner of this server adds and removes people, and says who opens which space.</div>`;
   const review = TEAM.review_required ? `<div class="hint">This server requires a review: another person accepts every change before AI apps read it.</div>` : '';
-  return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${rows}${link}${add}${review}</div>`;
+  const log = own && (TEAM.log || []).length ? `<details class="team-log"><summary>What changed, and who changed it</summary>${logLines(TEAM.log)}</details>` : '';
+  return `<div class="card" id="team">${head}${TEAM.error ? `<div class="d error">${esc(TEAM.error)}</div>` : ''}${rows}${link}${add}${review}${log}</div>`;
+}
+const logLines = (lines) => `<div class="br-list">${lines.map(l => `<div class="row"><span class="hint nowrap">${esc(shortDate(l.at))} ${esc((l.at || '').slice(11, 16))}</span><b>${esc(l.by)}</b><span>${esc(l.said)}</span></div>`).join('')}</div>`;
+// Add a person, or Change one (the same form without the name). Most invites are one line; the spaces stay in a section
+// that is closed until it is needed: while nobody is limited it starts closed, on every space as an Editor, and from the
+// first time anybody is limited it starts open on "Only these", nothing ticked (decision 3)
+function teamForm(){
+  const spaces = TEAM.spaces || [], many = spaces.length > 1;
+  if (!INVITE) INVITE = { editing: null, open: !!TEAM.any_limited, only: !!TEAM.any_limited, role: 'editor', ticks: {} };
+  const editing = INVITE.editing, a = INVITE;
+  const top = `<div class="row">${editing ? `<b>Change ${esc(editing)}</b>` : `<input id="team-name" class="w-name" placeholder="e.g. Sam" aria-label="The person’s name" autocomplete="off" onkeydown="if(event.key==='Enter')addPerson()">`}<label class="hint">Role ${roleSelect('ta-role', a.role, 'onchange="taSet()"')}</label>${many ? `<span class="hint" id="ta-closed" ${a.open && a.only ? 'hidden' : ''}>opens every space, and new ones</span>` : ''}</div>`;
+  const boxes = spaces.map(id => `<div class="row"><label class="chk"><input type="checkbox" data-sp="${esc(id)}" ${a.ticks[id] ? 'checked' : ''} onchange="taSet()"> ${esc(id)}</label>${roleSelect('', a.ticks[id] || 'editor', `data-sprole="${esc(id)}" onchange="taSet()"`)}</div>`).join('');
+  const sec = many ? `<details id="ta-sec" ${a.open ? 'open' : ''} ontoggle="taSet()"><summary>Choose spaces and roles</summary><div class="choices"><label><input type="radio" name="ta-mode" value="every" ${a.only ? '' : 'checked'} onchange="taSet()"> Every space, and new ones, as the role above</label><label><input type="radio" name="ta-mode" value="only" ${a.only ? 'checked' : ''} onchange="taSet()"> Only these</label><div class="choices" id="ta-boxes">${boxes}</div></div></details>` : '';
+  const go = editing ? `<button class="small" onclick="teamSave()">Save</button><button class="small" onclick="INVITE=null;render()">Cancel</button>` : `<button class="small" onclick="addPerson()">Add and show the sign-in link</button>`;
+  return `<div class="team-form" id="team-form">${top}${sec}<div class="hint" id="ta-say">${esc(taWords())}</div><div class="hint">${esc(ROLE_LEGEND)}</div><div class="row">${go}</div></div>`;
+}
+// the access the form says, as the server keeps it
+function taAccess(){
+  const a = INVITE || {};
+  if (!(a.open && a.only)) return { every: { role: a.role || 'editor' } };
+  const spaces = {};
+  Object.entries(a.ticks || {}).forEach(([id, r]) => { if (r) spaces[id] = { role: r }; });
+  return { spaces };
+}
+// the sentence that always says what the person will open
+function taWords(){
+  const all = (TEAM && TEAM.spaces) || [], a = taAccess(), who = (INVITE && INVITE.editing) || (($('team-name') || {}).value || '').trim() || 'They';
+  if (a.every) return all.length > 1 ? `${who} will open every space, and new ones, as ${roleTitle(a.every.role)}. Their AI apps will see the same, and no more.` : `${who} will be ${roleTitle(a.every.role)}.`;
+  const n = Object.keys(a.spaces).length;
+  return n ? `${who} will open ${n} of ${all.length} spaces. Their AI apps will see the same ${n}, and no others.` : 'Tick at least one space, or choose Every space.';
+}
+// read the form back into its state, and say again what it gives
+function taSet(){
+  if (!INVITE) return;
+  const sec = $('ta-sec'), mode = document.querySelector('input[name="ta-mode"]:checked');
+  INVITE.open = !!(sec && sec.open); INVITE.only = !!(mode && mode.value === 'only');
+  INVITE.role = ($('ta-role') || {}).value || INVITE.role;
+  document.querySelectorAll('[data-sp]').forEach(c => { const sel = document.querySelector(`[data-sprole="${c.dataset.sp}"]`); INVITE.ticks[c.dataset.sp] = c.checked ? (sel ? sel.value : 'editor') : null; });
+  const say = $('ta-say'); if (say) say.textContent = taWords();
+  const closed = $('ta-closed'); if (closed) closed.hidden = INVITE.open && INVITE.only;
+}
+function teamChange(name){
+  const p = ((TEAM && TEAM.people) || []).find(x => x.name === name); if (!p) return;
+  const a = p.access || { every: { role: 'editor' } };
+  INVITE = { editing: name, open: !a.every, only: !a.every, role: a.every ? a.every.role : 'editor', ticks: Object.fromEntries(Object.entries(a.spaces || {}).map(([k, e]) => [k, e.role])) };
+  render();
+}
+async function teamSave(){
+  taSet();
+  const name = INVITE && INVITE.editing; if (!name) return;
+  const r = await post('/api/team/' + encodeURIComponent(name) + '/access', { access: taAccess() });
+  if (r.error) { note(r.error, true); return; }
+  TEAM = r; INVITE = null; note(r.said ? r.said[0].toUpperCase() + r.said.slice(1) : 'Saved'); render();
+}
+// the space's own people (decision 9): for the workspace's owner, and for an Owner of this space
+async function loadSpacePeople(){ WHO_OPENS = null; if (!SPACE || !AUTH || !AUTH.required || BY_APP() || !(AUTH.owner || ROLE === 'owner')) return; try { const r = await api(B + '/api/access'); if (r && r.people) WHO_OPENS = r; } catch (e) {} }
+function spacePeopleCard(){
+  if (!WHO_OPENS) return '';
+  const row = (p) => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span>${p.fixed ? `<span class="hint">${esc(p.why || '')}</span>` : p.every ? '<span class="hint">opens every space: the workspace’s owner changes that</span>' : `<span class="push"></span>${roleSelect('', p.role, `onchange="spSet(${jq(p.name)}, this.value)"`)}<button class="small danger" onclick="spSet(${jq(p.name)}, null)">Take away</button>`}</div>`;
+  const add = (WHO_OPENS.others || []).length ? `<div class="row"><span>Add someone from the team</span><select id="sp-who" aria-label="Who">${WHO_OPENS.others.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select><span>as</span>${roleSelect('sp-role', 'reader')}<button class="small" onclick="spSet($('sp-who').value, $('sp-role').value)">Add</button></div>` : '';
+  const hints = (WHO_OPENS.hints || []).map(h => `<div class="hint">ⓘ ${esc(h)}</div>`).join('');
+  const log = (WHO_OPENS.log || []).length ? `<details class="team-log"><summary>What changed here</summary>${logLines(WHO_OPENS.log)}</details>` : '';
+  return `<div class="card" id="space-people"><b>Who opens this space</b> <span class="hint normal">${esc(WHO_OPENS.space)}</span>${WHO_OPENS.people.map(row).join('')}${add}${hints}<div class="hint">${esc(ROLE_LEGEND)}</div>${log}</div>`;
+}
+async function spSet(name, role){
+  if (role === null && !confirm(`Take ${WHO_OPENS.space} away from ${name}? It isn't there for them, or their AI apps, from their next request.`)) return;
+  const r = await post(B + '/api/access', { name, role });
+  if (r.error) { note(r.error, true); return; }
+  WHO_OPENS = r; note(role ? `${name} is ${roleTitle(role)} in ${WHO_OPENS.space}` : `Took ${WHO_OPENS.space} away from ${name}`); render();
 }
 // the page is open at this computer's own address, which means another computer to anybody else
 const onThisComputer = () => /^(localhost|.*\.localhost|127\.[\d.]+|\[::1\])$/.test(location.hostname);
 async function addPerson(){
   const name = (($('team-name') || {}).value || '').trim(); if (!name) { note('Type the person’s name.', true); return; }
-  const r = await post('/api/team', { name });
+  taSet();
+  const r = await post('/api/team', { name, access: taAccess() });
   if (r.error) { note(r.error, true); return; }
-  TEAM = r; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
+  TEAM = r; INVITE = null; LINK_SHOWN = { name: r.added.name, link: location.origin + r.added.path, drafts: r.drafts || [] }; AUTH.team = true;
   note(`Added ${r.added.name}: copy their link now, it is shown once`); render(); renderDraft();
 }
 async function removePerson(name){
@@ -6491,7 +6769,7 @@ function myAiCard(){
   const cmd = AI_SHOWN && `claude mcp add --transport http lorefile ${location.origin}/mcp --header "Authorization: Bearer ${AI_SHOWN.token}"`;
   const shown = AI_SHOWN ? `<div class="need-line" role="status"><b>${esc(ME())}’s ${esc(AI_SHOWN.app)}</b><div class="cmd"><code class="block">${esc(AI_SHOWN.token)}</code><button class="small" onclick="copyText(AI_SHOWN.token)">Copy</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Shown once Paste it', x.rest) : ''))(splitLead(`Shown once. Paste it into the app’s MCP settings, as the bearer token for <code>${esc(location.origin)}/mcp</code>. For Claude Code:`))}</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyText(AI_SHOWN.cmd)">Copy</button></div></div>` : '';
   if (AI_SHOWN) AI_SHOWN.cmd = cmd;
-  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">${(x => x.lead + (x.rest ? info('It may suggest in', x.rest) : ''))(splitLead(`It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.`))}</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">${(x => x.lead + (x.rest ? info('ChatGPT and Claude’s own', x.rest) : ''))(splitLead(`ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.`))}</div>`}</div>`;
+  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">${(x => x.lead + (x.rest ? info('It may suggest in', x.rest) : ''))(splitLead(`It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.${TEAM && TEAM.mine && !TEAM.mine.every ? ' It opens the spaces you open, as you do in each, and no others.' : ''}`))}</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">${(x => x.lead + (x.rest ? info('ChatGPT and Claude’s own', x.rest) : ''))(splitLead(`ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.`))}</div>`}</div>`;
 }
 async function connectAi(){
   const app = (($('ai-app') || {}).value || '').trim(); if (!app) { note('Name the app, like Claude.', true); return; }
@@ -6578,7 +6856,7 @@ async function renderSettings(v){
   await loadPeople();
   const g = await api(B + '/api/git');
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
-  await loadOAuth(); await loadTeam();
+  await loadOAuth(); await loadTeam(); await loadSpacePeople(); await loadWorkspaceSpaces();
   const previews = await previewsCard();
   await loadUsage();
   const vc = await storageCard() + historyCard(g);
@@ -6588,7 +6866,7 @@ async function renderSettings(v){
   const me = PERSON() ? `<div class="card"><b>You are ${esc(PERSON())}</b><div class="hint">${(x => x.lead + (x.rest ? info('and every change you', x.rest) : ''))(splitLead(`${BY_APP() ? 'The app you signed in with says so' : 'Your sign-in link says so'}, and every change you make here does too. Your edits, and your AIs' saves, wait on your own branch until another person accepts them${(TEAM && TEAM.review_required) || (AUTH && AUTH.review_required) ? '' : ' or you publish them'}.`))}</div></div>` + (BY_APP() ? '' : myAiCard()) : `<div class="card"><b>Your name, on every change you make here</b><div class="row"><input id="me-name" class="w-name" value="${esc(ME())}" placeholder="e.g. Priya" list="people-names" oninput="$('me-hint').innerHTML=spellingHint(this.value.trim())">${peopleDatalist()}<span id="me-hint"></span><button class="small" onclick="saveMe()">Save</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Kept in this browser', x.rest) : ''))(splitLead(`Kept in this browser only. It goes with every change you make here, so history and trust.yaml say "Priya via page", and your edits wait on your own draft (<span class="mono">drafts/priya</span>) until you publish them. Changing it doesn't rewrite anything already recorded. ${esc(NAME_RULE)}`))}</div><div class="hint"><b>Names are typed, not checked:</b> anyone with the login token can type any name but one of the team’s. Add people under Team and each signs in as themselves.</div></div>`;
   const words = `<div class="card"><b>Words Lorefile uses</b><table>${Object.values(HINTS).map(([w, h]) => `<tr><td class="strong nowrap">${esc(w)}</td><td>${esc(h)}</td></tr>`).join('')}</table><div class="hint">The sidebar, the review screen, the YAML keys and what agents say use these same words.</div></div>`;
   const who = `<div class="card"><b>Who writes the YAML</b><div>Agents and the builders on these pages, not people.${info('who writes the YAML', 'An agent saves what it settles with <span class="mono">propose_patch</span>; the page turns a form into a file; the compiler checks both before anything is written. The YAML editor stays for the rare hand fix, and YAML files lets you read what the agent reads.')}</div></div>`;
-  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + teamCard() + words + server + fromLegend() + previews + usageCard() + connectionsCard() + who);
+  v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Settings', desc: `This space, its history and how agents connect. Where this space lives, how its history is kept and shared, and how agents connect.` })}` + vc + me + spaceNameCard() + teamCard() + spacePeopleCard() + workspaceSpacesCard() + words + server + fromLegend() + previews + usageCard() + connectionsCard() + who);
 }
 const plural = (n, word, many) => `${n} ${n === 1 ? word : (many || word + 's')}`;
 // a count where none reads as words: "no links", "1 link", "3 links"
@@ -9137,6 +9415,129 @@ function cancelEdit(){ ui.editor = null; render(); }
 async function deleteFile(){ const file = ui.editor.file; if (!confirm(`Delete ${file}?\n\nThe ontology is compiled without it first: anything that still refers to what it declares blocks the delete.`)) return; const r = await api(B + '/api/file?file=' + encodeURIComponent(file), { method: 'DELETE', headers: { 'X-Lorefile': 'page' } }); if (!r.written) { showDiags(r); return; } ui.editor = null; await afterWrite({ ...r, summary: 'Deleted ' + file }); go(route.screen); }
 
 boot();
+
+// ---------- changing a workspace's spaces on your branch (specs/2026-12-18-changing-spaces-on-your-branch.md) ----------
+// A banner over every screen: your branch's changes of structure (Publish or Ask for review, Update my branch, the
+// card with Undo, each clash and merge choice), the cards asked of you, an AI's suggestions, and a publish in
+// progress ("Publishing… 2 of 4 steps · Finish"). On a definition's page, Move to…; in the header's ⋯ menu, New
+// space on my branch, Split… and Merge into…. Everything is a call to /api/structure…, which decides who may.
+let STRUCT = null, STRUCT_AT = -1, STRUCT_OPEN = false;
+const ST_KIND = { entities: 'entity', words: 'term', rules: 'guardrail', actions: 'action' };
+// what a definition's page moves: the Logic page holds metrics and functions (`fn:` before a function's name)
+function stKindOf(screen, arg){
+  if (!arg || arg === 'new') return null;
+  if (screen === 'logic') return String(arg).startsWith(FN) ? ['function', String(arg).slice(FN.length)] : ['metric', arg];
+  return ST_KIND[screen] ? [ST_KIND[screen], arg] : null;
+}
+// New space on my branch, Split… and Merge into…, in the header's ⋯ menu where this space may change
+function stMayChange(){ const S = STRUCT; if (!S || !S.on || ro() || !SPACES || SPACES.single || READING) return null; const here = (S.spaces || []).find(x => x.id === SPACE); return here && here.may_move ? S : null; }
+function stMenuItems(){
+  const S = stMayChange(); if (!S) return '';
+  const item = (fn, label) => `<button type="button" class="mi" role="menuitem" onclick="headerMenu(false);${fn}()">${icon('layers')}${esc(label)}</button>`;
+  return (S.may_make_space ? item('stNewSpace', 'New space on my branch') + item('stSplit', 'Split ' + SPACE + '…') : '') + item('stMerge', 'Merge ' + SPACE + ' into…');
+}
+async function loadStructure(){ try { STRUCT = await api(B + '/api/structure'); } catch (e) { STRUCT = null; } STRUCT_AT = LOADED_AT; renderDraft(); }
+function stPublishFromChip(){ if (!STRUCT || !STRUCT.mine) { go('publish'); return; } STRUCT_OPEN = true; if (STRUCT.mine.button === 'Ask for review') stDo('ask', {}); else stPublish(); }
+async function structureBanner(v){
+  if (!O || O.error || !SPACES || SPACES.single || READING) return;
+  if (STRUCT_AT !== LOADED_AT) await loadStructure();
+  const S = STRUCT; if (!S || (!S.on && !S.mine && !S.publishing)) return;
+  // the reading column, or the plate page of Home and the Graph (`.pl-wrap`)
+  const m = v.querySelector('.main') || v.querySelector('.pl-wrap'); if (!m) return;
+  const old = v.querySelector('.st-wrap'); if (old) old.remove();
+  let h = '';
+  const p = S.publishing;
+  if (p) h += `<div class="st-banner" role="status"><span class="st-sp"><b>${esc(p.words)}</b>${p.stopped ? ` · ${esc(p.stopped)}` : ''}</span><button type="button" class="small" onclick="stDo('finish',{})">Finish</button>${S.may_cancel ? `<button type="button" class="lnk" onclick="if(confirm('Stop this publish? The steps done stay done, and nothing is in neither place; Publish, or an Accept, begins it again.'))stDo('cancel',{})">Cancel the publish</button>` : ''}</div>`;
+  const mine = S.mine;
+  if (mine) {
+    const btn = mine.button === 'Ask for review' ? `<button type="button" class="small" onclick="stDo('ask',{})">Ask for review</button>` : `<button type="button" class="small" onclick="stPublish()">Publish</button>`;
+    const waits = mine.asked ? ' · waiting for a review' : (mine.not_now ? ` · ${esc(mine.not_now.by)} said not now${mine.not_now.says ? ': “' + esc(mine.not_now.says) + '”' : ''}` : '');
+    h += `<div class="st-banner"><span class="st-sp"><b>Your branch changes spaces</b> · ${esc(mine.short)}${waits}</span>${p ? '' : btn}<button type="button" class="lnk" onclick="stDo('update',{})">Update my branch</button><button type="button" class="lnk" onclick="STRUCT_OPEN=!STRUCT_OPEN;render()">${STRUCT_OPEN ? 'Hide' : 'Details'}</button></div>`;
+    if (STRUCT_OPEN) h += stCard(mine, true);
+  }
+  for (const c of (S.asked_of_me || [])) h += `<div class="st-banner"><span class="st-sp"><b>${esc(c.headline)}</b>${c.asked && c.asked.says ? ' · “' + esc(c.asked.says) + '”' : ''}</span><button type="button" class="small" onclick="stDo('accept',{draft:${jq(c.draft)},seen:${jq(c.seen || '')}})">Accept and publish</button><button type="button" class="lnk" onclick="stNotNow(${jq(c.draft)})">Not now</button></div>` + (STRUCT_OPEN ? stCard(c, false) : '');
+  for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
+  // what this screen offers: Move to… on a definition, the space's own changes on Home
+  // (New space, Split and Merge are in the header's ⋯ menu: a bar on every Home was noise, walk 5)
+  const it = stKindOf(route.screen, route.arg);
+  if (it && stMayChange()) {
+    const [kind, name] = it;
+    const to = (S.spaces || []).filter(x => x.id !== SPACE && x.may_move);
+    if (to.length) h += `<div class="st-banner"><span class="st-sp">Move this ${esc(kind === 'term' ? 'word' : kind)} to another space, on your branch</span><select id="st-to" aria-label="Move it to">${to.map(x => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('')}</select><button type="button" class="small" onclick="stMove(${jq(kind)},${jq(name)})">Move to…</button></div>`;
+  }
+  if (h) m.insertAdjacentHTML('afterbegin', `<div class="st-wrap">${h}</div>`);
+}
+function stCard(c, own){
+  const li = (xs) => xs.length ? `<ul>${xs.join('')}</ul>` : '';
+  const moves = (c.moves || []).map(mv => `<li>${esc(mv.words)}${mv.merge ? ' (merge)' : ''}${own && !mv.merge ? ` <button type="button" class="lnk" onclick="stDo('undo',{move:${jq(mv.id)}})">Undo</button>` : ''}</li>`);
+  const spaces = (c.spaces || []).map(s => `<li>New space ${esc(s.id)}${s.open.length ? ' · opens for ' + esc(s.open.map(o => o.name + ' (' + o.role + ')').join(', ')) : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{new_space:${jq(s.id)}})">Take it away</button>` : ''}</li>`);
+  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => { const pick = (c, label) => s.choice === c ? `<b>${esc(label)}</b>` : `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'${c}')">${esc(label)}</button>`; const now = s.choice ? (s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : 'waits for a choice'; return `<div>${esc(s.name)} is in both: ${esc(now)}${own ? ` · ${pick('keep', 'Keep ' + mg.into + '’s')} · ${pick('take', 'Take ' + mg.from + '’s')} · ${pick('both', 'Keep both…')}` : ''}</div>`; }).join('')} ${(mg.people_count || (mg.people || []).length) ? `<div>${esc((mg.people || []).length ? mg.people.join(', ') : plural(mg.people_count, 'person', 'people') + ' (who: its Owners see)')} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
+  const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main)}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'main'})">Take main’s</button>` : ''}</li>`);
+  return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${li(merges)}${li(clashes)}${c.other_saves_words ? `<div class="hint">Other saves: ${esc(c.other_saves_words)}</div>` : ''}${(c.held || []).map(x => `<div class="banner warn">${esc(x.space)}’s policy holds “${esc(x.summary)}” (${esc(x.who || '')}): it would stop the publish half way.${own ? ` <button type="button" class="lnk" onclick="stDo('take_out',{space:${jq(x.space)},save:${jq(x.save)}})">Take it out</button>` : ''}</div>`).join('')}${c.after_words ? `<div class="hint">After this: ${esc(c.after_words)}</div>` : ''}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
+}
+async function stDo(what, body){
+  if (!decideName()) return;
+  const r = await post(B + '/api/structure/' + what, body || {});
+  // a new space's id still on somebody's list: cleared, once the person says so (access per space, Part 10)
+  if (r.ask === 'listed') { if (confirm(r.error + '\n\nOK clears them from those lists; Cancel stops here.')) stDo(what, Object.assign({}, body, { listed: 'clear' })); return; }
+  if (r.error) { toast({ error: r.error }); if (r.publishing) STRUCT_AT = -1; render(); return; }
+  STRUCT_AT = -1; await afterWrite(r);
+  try { const sp = await api(B + '/api/spaces'); if (sp && sp.spaces) { SPACES = asApp(sp); renderSpacePicker(); } } catch (e) {}
+}
+function stPublish(){ if (confirm('Publish your branch’s changes of structure, and every change on your branch in the spaces they touch? It goes in steps; everybody reads the new shape after.')) stDo('publish', {}); }
+function stNotNow(draft){ const says = prompt('Not now: say why (it stays on their branch, with your reason)'); if (says !== null) stDo('not_now', { draft, says }); }
+function stDiscard(){ if (confirm('Undo every move, merge and new space on your branch? Your other edits stay.')) stDo('discard', {}); }
+function stMove(kind, name){ const to = ($('st-to') || {}).value; if (to) stPreview(to, [{ kind, name }]); }
+// the preview sheet: what moves, what stays as a retired stub, which rules are pointed at the new home; when it can't go
+// alone, what it needs moved with it (ticked), then Move on my branch
+async function stPreview(to, names){
+  const r = await post(B + '/api/structure/preview', { space: SPACE, to, names });
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  const list = (xs) => xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const what = names.map(n => n.name).join(', ');
+  let body = `<b>Move ${esc(what)} to ${esc(to)}</b><div class="hint">On your branch: your AIs read it there at once; everyone else reads main until you publish.</div>`;
+  if (r.ok) {
+    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    if ((r.stays || []).length) body += `<div>Stays here (something here still names it)</div>${list(r.stays)}`;
+    if ((r.copied || []).length) body += `<div>Copied there, and kept here too</div>${list(r.copied.map(c => 'the source ' + c))}`;
+    if ((r.areas || []).length) body += `<div>Areas</div>${list(r.areas)}`;
+    if ((r.checked || []).length) body += `<div class="hint">Checked against the data here; at its new home it is accepted until it is checked there: ${esc(r.checked.join(', '))}</div>`;
+    if ((r.pointed || []).length) body += `<div>Pointed at its new home</div>${list(r.pointed)}`;
+    body += `<div><button type="button" class="small" id="st-go">Move on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  } else {
+    const needs = r.needs || [];
+    body += `<div class="banner bad">${esc(r.problem || r.error || 'it can’t move')}</div>`;
+    if (needs.length) body += `<div>Goes with it</div>${needs.map((n, i) => `<label><input type="checkbox" checked id="st-need${i}" data-k="${esc(n.kind)}" data-n="${esc(n.name)}"> ${esc(n.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Move them together</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+    else body += `<div><button type="button" class="lnk" id="st-no">Close</button></div>`;
+  }
+  el.innerHTML = body; document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  const go = el.querySelector('#st-go');
+  if (go) go.onclick = () => { const more = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); el.remove(); if (more.length) stPreview(to, names.concat(more)); else stDo('move', { space: SPACE, to, names }); };
+}
+function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name} (what was moved from ${from} follows it)`, ''); if (!n) return; body.rename = n; } stDo('choose', body); }
+// a new space on your branch: its name, and Blank or business templates (one or two), as New space offers them
+async function stNewSpace(){
+  let t = []; try { const j = await api(B + '/api/space_templates'); t = (j && (j.templates || j)) || []; } catch (e) {}
+  if (!Array.isArray(t)) t = [];
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  el.innerHTML = `<b>New space on your branch</b><div class="hint">You, the workspace’s owner and whoever could accept your branch see it; it goes live at Publish.</div><label>Name <input id="st-nm" type="text"></label><div>Start from</div><label><input type="radio" name="st-from" value="blank" checked> Blank</label>${t.map(x => `<label><input type="checkbox" class="st-t" value="${esc(x.name)}"> ${esc(x.title || x.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Make it on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  const blank = el.querySelector('input[name=st-from]');
+  el.querySelectorAll('.st-t').forEach(c => c.onchange = () => { blank.checked = !el.querySelector('.st-t:checked'); });
+  blank.onchange = () => { if (blank.checked) el.querySelectorAll('.st-t').forEach(c => { c.checked = false; }); };
+  el.querySelector('#st-go').onclick = () => { const name = el.querySelector('#st-nm').value.trim(); const picked = [...el.querySelectorAll('.st-t:checked')].map(c => c.value); el.remove(); if (name) stDo('space', { name, from: picked.length ? 'template:' + picked.join(',') : 'blank' }); };
+}
+function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id !== SPACE && x.may_move).map(x => x.id); const into = prompt(`Merge ${SPACE} into which space? (${to.join(', ')})\nEverything of its own moves; ${SPACE} is archived at Publish, never deleted.`); if (into) stDo('merge', { space: SPACE, into: into.trim() }); }
+function stSplit(){
+  const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]), (O.constraints || []).filter(c => !c.comes_from).map(c => ['guardrail', c.id]), (O.actions || []).filter(a => !a.comes_from).map(a => ['action', a.action]), (O.functions || []).filter(f => !f.comes_from).map(f => ['function', f.name]));
+  const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
+  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  document.body.appendChild(el);
+  el.querySelector('#st-no').onclick = () => el.remove();
+  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names }); };
+}
 </script>
 </body>
 </html>

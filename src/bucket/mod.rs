@@ -27,13 +27,67 @@ mod home;
 pub use google::Opening;
 #[cfg(feature = "bucket")]
 pub use home::Home;
+#[cfg(feature = "bucket")]
+#[cfg_attr(not(test), allow(unused_imports))]
+pub(crate) use home::{listed, relist, unlist};
 #[cfg(all(test, feature = "bucket"))]
 #[path = "../../tests/support/bucket.rs"]
 mod stand_in;
 #[cfg(all(test, feature = "bucket"))]
 mod tests;
+/// TRIAL for the slice B spec (specs/2026-12-18-workspace-in-a-bucket.md): a workspace of several spaces in one
+/// bucket, tried with today's `Home` on the stand-in. Not the feature; its tests are ignored unless asked for.
+#[cfg(all(test, feature = "bucket"))]
+mod trial_workspace;
+#[cfg(all(test, feature = "bucket"))]
+mod tests_workspace;
 
 use std::path::Path;
+
+/// How a space stands on a workspace's list of spaces (`crate::space_list`), for the access rules to read.
+pub(crate) use crate::space_list::State;
+
+/// A space as a workspace kept in a bucket lists it (`listed`).
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listed {
+    pub id: String,
+    /// The name it is shown by, when it isn't its id.
+    pub name: Option<String>,
+    pub state: State,
+    /// Whose branch it is on, in `State::Branch`.
+    pub by: Option<String>,
+    /// The workspace's first space, which keeps the people, tokens and connections.
+    pub first: bool,
+}
+
+/// What a request may change of how a space is listed (`relist`): never its folder.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct Listing {
+    pub name: Option<String>,
+    pub state: State,
+    pub by: Option<String>,
+}
+
+/// A build without the `bucket` feature: no folder is a workspace kept in a bucket.
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn listed(_root: &Path) -> Result<Option<Vec<Listed>>, String> {
+    Ok(None)
+}
+
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn relist(root: &Path, _id: &str, _change: impl FnOnce(&mut Listing)) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
+
+#[cfg(not(feature = "bucket"))]
+#[allow(dead_code)]
+pub(crate) fn unlist(root: &Path, _id: &str) -> Result<(), String> {
+    Err(format!("{} is no workspace kept in a bucket", root.display()))
+}
 
 /// Where a working copy keeps what it knows of its bucket, in `.lorefile/`.
 const KNOWN: &str = "bucket/known.json";
@@ -115,6 +169,13 @@ trait Bucket: Send + Sync {
     fn signed_in(&self) -> &'static str;
     /// Where the files really go when that isn't the company's own address.
     fn elsewhere(&self) -> Option<String>;
+}
+
+/// The first space of the workspace kept in a bucket whose working copy `dir` is, as the folder's own note says;
+/// `None` for any other folder (a plain one, or a space alone in a bucket).
+pub(crate) fn workspace_first(dir: &Path) -> Option<String> {
+    let note: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(".lorefile").join(KNOWN)).ok()?).ok()?;
+    (note["workspace"] == true).then(|| note["first"].as_str().map(str::to_string)).flatten()
 }
 
 /// The bucket this folder is a working copy of, if it is one.
@@ -231,7 +292,7 @@ impl Home {
         Err("this Lorefile was built without the `bucket` feature, so it can't keep a space in a bucket".into())
     }
 
-    pub fn read<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+    pub fn read_in<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
         match *self {}
     }
 
@@ -240,6 +301,10 @@ impl Home {
     }
 
     pub fn write<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnMut(Moved) -> T) -> Result<T, String> {
+        match *self {}
+    }
+
+    pub fn write_in<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnMut(Moved) -> T) -> Result<T, String> {
         match *self {}
     }
 

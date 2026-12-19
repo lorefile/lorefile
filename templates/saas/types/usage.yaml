@@ -1,0 +1,12 @@
+entity: Usage
+description: >
+  What a login did in your product on one day: how many times it used one
+  feature. The feature names are your product's own.
+properties:
+  usage_id: { type: string, key: true, description: "The id that names one row of usage. Map it to the id your analytics tool uses with the binding's `columns:`, or make the day, the login and the feature the key together." }
+  user_id: { type: string, description: "The login that used it." }
+  used_on: { type: date, description: "The day." }
+  feature: { type: string, description: "What was used, in your product's words." }
+  quantity: { type: number, description: "How many times, or how much." }
+relationships:
+  usage_by: { to: User, cardinality: many-to-one, via: user_id, description: "The login this usage belongs to." }

@@ -1,0 +1,17 @@
+name: agency
+title: Agency
+summary: You do the work for brands, and the brands have customers of their own.
+version: 1
+order: 4
+needs: [invoice, work]
+suggested_packs: [crm, google-sheets]
+# What the page and list_templates say when another template is picked with this one.
+with:
+  d2c: "Agency and D2C brand together means you also sell products of your own. A client brand's shop goes in a space of its own: make it with Add a client space."
+areas:
+  - name: Clients
+    description: The brands you work for and what they retain you to do. Each brand's own shoppers and orders live in a space of its own.
+    entities: [ClientBrand, Retainer]
+  - name: Work
+    description: What you deliver, report and bill to each client brand, and the time it takes.
+    entities: [Engagement, Deliverable, TimeEntry, Report, Invoice]

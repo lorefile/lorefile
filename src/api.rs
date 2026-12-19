@@ -1435,6 +1435,107 @@ impl Space {
     }
 }
 
+/// \[experimental\] A business template a new space can start from: the shape of a kind of
+/// business (a D2C brand, SaaS, services, an agency), definitions only. Each brings the core
+/// (Customer, Person, Offer), its own entities with their keys, links, words, a few guardrails and
+/// the questions only the owner can answer, as open decisions. No rows, no sources, no made-up
+/// company: a space made from one is its own to rename or delete. Packs are suggested, never added.
+/// A template's contents may change between releases; a space made from one never does.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Template {
+    /// The name [`Space::create_from_templates`] and `lorefile init --template` take: `saas`.
+    pub name: String,
+    /// What the page calls it: "SaaS".
+    pub title: String,
+    /// One line on the business it fits.
+    pub summary: String,
+    /// Its version, written into a new space's `extra: {started_from: [saas@1]}`.
+    pub version: u32,
+    /// The entities a space starts with from this template alone, the core and shared parts included.
+    pub entities: Vec<String>,
+    /// Its guardrails' ids, the core's included.
+    pub guardrails: Vec<String>,
+    /// Its words, the core's included.
+    pub words: Vec<String>,
+    /// Its open questions, in words, the core's included.
+    pub questions: Vec<String>,
+    /// Packs worth adding afterwards, if the business uses that tool. Never added by the template.
+    pub suggested_packs: Vec<String>,
+    /// What picking another template with this one means, by that template's name: Agency's `d2c` says that a
+    /// client brand's own shop goes in a space of its own.
+    pub with: std::collections::BTreeMap<String, String>,
+}
+
+impl Template {
+    /// \[experimental\] Every template this copy of Lorefile carries, in the order the page shows
+    /// them (`d2c`, `saas`, `services`, `agency`), so an app can offer the same cards on its own
+    /// "Create workspace" screen. Templates are compiled into every build, `choose-packs` or not.
+    ///
+    /// ```
+    /// let names: Vec<String> = lorefile::Template::list().into_iter().map(|t| t.name).collect();
+    /// assert_eq!(names, ["d2c", "saas", "services", "agency"]);
+    /// ```
+    pub fn list() -> Vec<Template> {
+        let list = crate::templates::list_json();
+        let strings = |v: &Json| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+        list["templates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| Template {
+                name: t["name"].as_str().unwrap_or("").to_string(),
+                title: t["title"].as_str().unwrap_or("").to_string(),
+                summary: t["summary"].as_str().unwrap_or("").to_string(),
+                version: t["version"].as_u64().unwrap_or(0) as u32,
+                entities: strings(&t["entities"]),
+                guardrails: strings(&t["guardrails"]),
+                words: strings(&t["words"]),
+                questions: strings(&t["questions"]),
+                suggested_packs: strings(&t["suggested_packs"]),
+                with: t["with"].as_object().into_iter().flatten().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect(),
+            })
+            .collect()
+    }
+}
+
+impl Space {
+    /// \[experimental\] Write a new space from business templates into `dir` and load it: one
+    /// template or more ([`Template::list`] names them), with the core and each shared part
+    /// written once, the areas and words merged, and `extra: {started_from: [saas@1, …]}` in the
+    /// manifest. `name` is the space's name. `dir` is made when missing and must hold no
+    /// `ontology.yaml`. It writes nothing else and starts no history; a server started on the
+    /// folder starts one as for any space. For a space kept in a [`Store`], write it to a folder
+    /// first and [`Space::copy_to`] the store.
+    ///
+    /// ```
+    /// let dir = std::env::temp_dir().join(format!("lorefile-doc-templates-{}", std::process::id()));
+    /// let space = lorefile::Space::create_from_templates(&dir, "sam-co", &["saas", "services"])?;
+    /// assert!(space.validate().ok());
+    /// # std::fs::remove_dir_all(&dir).ok();
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name that is no template (the sentence lists them), a `name` that
+    /// can't be a space's, or a folder that holds a space already; [`Error::Io`] when a file can't
+    /// be written.
+    pub fn create_from_templates(dir: impl AsRef<std::path::Path>, name: &str, templates: &[&str]) -> Result<Space, Error> {
+        let dir = dir.as_ref();
+        let names = crate::templates::parse(&templates.iter().map(|t| t.to_string()).collect::<Vec<_>>()).map_err(|message| Error::Refused { message })?;
+        let id = crate::spaces::slug(name);
+        if !id.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) || name.trim().chars().count() > 60 || name.chars().any(|c| c.is_control()) {
+            return Err(Error::Refused { message: "a space's name is one line of at most 60 characters that starts with a letter".into() });
+        }
+        if dir.join("ontology.yaml").exists() || dir.join("ontology.yml").exists() {
+            return Err(Error::Refused { message: format!("{} holds a space already; nothing was written", dir.display()) });
+        }
+        crate::templates::write_new(dir, &id, name.trim(), &names).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
+        Space::load(dir)
+    }
+}
+
 /// The edit settings an accept saves with: edits on, committed when the space's folder is its own
 /// git repository (its top is this folder), never into a repository around it. Built here only.
 fn accept_edit(dir: &std::path::Path) -> crate::edit::EditConfig {
@@ -1983,6 +2084,80 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] Who opens which space changed (specs/2026-12-18-access-per-space-in-workspace.md, Part
+    /// 8): a person added or removed, or given another role or list of spaces, by the workspace's owner or by an
+    /// Owner of a space, on the page. It is the server's, not one space's: [`Event::space`] is `None`. The same
+    /// change is a line in `.lorefile/team-log.jsonl`.
+    #[non_exhaustive]
+    AccessChanged {
+        /// The person whose access changed, by name.
+        person: String,
+        /// Who changed it.
+        by: Actor,
+        /// The spaces the change touches, by id; empty when it was every space.
+        spaces: Vec<String>,
+        /// The change in words, as the log keeps it: `gave Priya client-northwind as Reader`.
+        said: String,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The workspace's owner archived a space (specs/2026-12-18-access-per-space-in-workspace.md,
+    /// Part 14): hidden from everybody but them, read-only, nothing deleted. A line in `team-log.jsonl` too.
+    #[non_exhaustive]
+    SpaceArchived {
+        /// The space's id.
+        space: String,
+        /// Who archived it: the owner on the page.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The workspace's owner restored an archived space: everybody who opens it sees it again.
+    #[non_exhaustive]
+    SpaceRestored {
+        /// The space's id.
+        space: String,
+        /// Who restored it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The workspace's owner deleted an archived space for good: its folder and its history left the
+    /// workspace, and its id may be used again.
+    #[non_exhaustive]
+    SpaceDeleted {
+        /// The space's id.
+        space: String,
+        /// Who deleted it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A person's branch that changes the workspace's spaces was published
+    /// (specs/2026-12-18-changing-spaces-on-your-branch.md, Part 6): spaces made, definitions moved, spaces merged,
+    /// renamed and archived, said once, beside each space's [`Event::SpaceChanged`]. It is the workspace's, not one
+    /// space's: [`Event::space`] is `None`.
+    #[non_exhaustive]
+    StructurePublished {
+        /// Whose branch it was, by name.
+        person: String,
+        /// Who published it: the person, or whoever accepted it.
+        by: Actor,
+        /// The review card's first line: `Priya: new space globex-eu, 12 definitions moved from client-globex`.
+        said: String,
+        /// The spaces made on the branch, now live, by id.
+        made: Vec<String>,
+        /// Each definition moved: `entity Order: client-globex → globex-eu`.
+        moved: Vec<String>,
+        /// Each merge: `client-globex-eu → client-globex`.
+        merged: Vec<String>,
+        /// Each rename: `client-globex: Globex US`.
+        renamed: Vec<String>,
+        /// The spaces a merge archived, by id.
+        archived: Vec<String>,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2016,11 +2191,16 @@ impl Event {
             Event::ReleaseRemoved { .. } => "release_removed",
             Event::ReviewAsked { .. } => "review_asked",
             Event::ReviewAnswered { .. } => "review_answered",
+            Event::AccessChanged { .. } => "access_changed",
+            Event::SpaceArchived { .. } => "space_archived",
+            Event::SpaceRestored { .. } => "space_restored",
+            Event::SpaceDeleted { .. } => "space_deleted",
+            Event::StructurePublished { .. } => "structure_published",
         }
     }
 
-    /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`] and
-    /// [`Event::EventsDropped`], which are the server's.
+    /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`],
+    /// [`Event::AccessChanged`], [`Event::StructurePublished`] and [`Event::EventsDropped`], which are the server's.
     pub fn space(&self) -> Option<&str> {
         match self {
             Event::ProposalCreated { space, .. }
@@ -2038,8 +2218,11 @@ impl Event {
             | Event::ReleaseMarked { space, .. }
             | Event::ReleaseRemoved { space, .. }
             | Event::ReviewAsked { space, .. }
-            | Event::ReviewAnswered { space, .. } => Some(space),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } => None,
+            | Event::ReviewAnswered { space, .. }
+            | Event::SpaceArchived { space, .. }
+            | Event::SpaceRestored { space, .. }
+            | Event::SpaceDeleted { space, .. } => Some(space),
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => None,
         }
     }
 
@@ -2063,6 +2246,11 @@ impl Event {
             | Event::ReleaseRemoved { at, .. }
             | Event::ReviewAsked { at, .. }
             | Event::ReviewAnswered { at, .. }
+            | Event::AccessChanged { at, .. }
+            | Event::SpaceArchived { at, .. }
+            | Event::SpaceRestored { at, .. }
+            | Event::SpaceDeleted { at, .. }
+            | Event::StructurePublished { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2085,8 +2273,11 @@ impl Event {
             | Event::ReleaseMarked { space, .. }
             | Event::ReleaseRemoved { space, .. }
             | Event::ReviewAsked { space, .. }
-            | Event::ReviewAnswered { space, .. } => *space = name.to_string(),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } => {}
+            | Event::ReviewAnswered { space, .. }
+            | Event::SpaceArchived { space, .. }
+            | Event::SpaceRestored { space, .. }
+            | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => {}
         }
     }
 
@@ -4324,6 +4515,7 @@ pub struct HostCaller {
     private: bool,
     tools: Option<ToolSet>,
     spaces: Option<Vec<String>>,
+    access: Option<Access>,
 }
 
 #[cfg(feature = "serve")]
@@ -4333,7 +4525,7 @@ impl HostCaller {
     /// clean suggestion on a server started with [`ServeOptions::allow_edit`]. Without private
     /// definitions, offered the server's tools.
     pub fn new(who: Verified, level: TokenLevel) -> HostCaller {
-        HostCaller { who, level, private: false, tools: None, spaces: None }
+        HostCaller { who, level, private: false, tools: None, spaces: None, access: None }
     }
 
     /// \[experimental\] Whether it may pass `include_private: true` (default no), as a named
@@ -4359,13 +4551,32 @@ impl HostCaller {
         self
     }
 
+    /// \[experimental\] Which spaces this person opens, and as what (specs/2026-12-18-access-per-space-in-workspace.md,
+    /// Part 9): your app keeps its members list and passes each person's access with their sign-in, on every
+    /// request. Lorefile applies the same rules as to its own people: a space outside it is 404, as one that
+    /// isn't there; in each space the person does what both the role there and the level of [`HostCaller::new`]
+    /// allow, the lesser of the two. For a person's AI connection pass the same access, and as the level
+    /// what the connection was set to. With [`HostCaller::spaces`] too, a space must be in both.
+    ///
+    /// ```
+    /// use lorefile::{Access, HostCaller, Role, TokenLevel, Verified};
+    /// let access = Access::only([("acme-base", Role::Reader), ("client-globex", Role::Suggester)]);
+    /// let priya = HostCaller::new(Verified::new("Priya", "acme-sign-in")?, TokenLevel::Direct).access(access);
+    /// # let _ = priya;
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    pub fn access(mut self, access: Access) -> HostCaller {
+        self.access = Some(access);
+        self
+    }
+
     /// The server's own grant for it, or why it can't be taken.
     fn grant(self) -> Result<crate::serve::HostGrant, String> {
         let tools = match &self.tools {
             Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
             None => None,
         };
-        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, person_of: self.who.person_of, level: token_level(self.level), private: self.private, tools, spaces: self.spaces })
+        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, person_of: self.who.person_of, level: token_level(self.level), private: self.private, tools, spaces: self.spaces, access: self.access })
     }
 }
 
@@ -4587,6 +4798,171 @@ impl Tokens {
     }
 }
 
+/// \[experimental\] What a person may do in one space (specs/2026-12-18-access-per-space-in-workspace.md,
+/// Part 2). Each role does what the one before it does, and more. It serializes as its word: `"reader"`,
+/// `"suggester"`, `"editor"`, `"owner"`.
+///
+/// | In one space | Reader | Suggester | Editor | Owner |
+/// |---|---|---|---|---|
+/// | Open it, read, search, run checks, export, flag an answer | yes | yes | yes | yes |
+/// | Edit on their own branch, which their AI saves to; ask for review | no | yes | yes | yes |
+/// | Publish their own branch (unless a review is required); accept, "Not now" | no | no | yes | yes |
+/// | Say who opens this space, and as what | no | no | no | yes |
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Role {
+    /// Opens the space: reads, searches, runs checks, exports, and flags an answer as wrong.
+    Reader,
+    /// Also edits on their own branch (their AI apps save to it) and asks for a review of it.
+    Suggester,
+    /// Also publishes their own branch (unless the server requires a review), accepts and sets aside
+    /// what others suggest, grades, undoes, pulls, pushes and syncs.
+    Editor,
+    /// Also says who opens the space, and as what, among the people already on the team.
+    Owner,
+}
+
+impl Role {
+    /// \[experimental\] Its word: `reader`, `suggester`, `editor` or `owner`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Reader => "reader",
+            Role::Suggester => "suggester",
+            Role::Editor => "editor",
+            Role::Owner => "owner",
+        }
+    }
+
+    /// \[experimental\] The role a word names, in any capitals; `None` for any other word.
+    pub fn parse(word: &str) -> Option<Role> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "reader" => Some(Role::Reader),
+            "suggester" => Some(Role::Suggester),
+            "editor" => Some(Role::Editor),
+            "owner" => Some(Role::Owner),
+            _ => None,
+        }
+    }
+
+    /// Its word with a capital, as a list shows it: `Reader`.
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Role::Reader => "Reader",
+            Role::Suggester => "Suggester",
+            Role::Editor => "Editor",
+            Role::Owner => "Owner",
+        }
+    }
+}
+
+/// \[experimental\] Which spaces a person opens, and as what (Part 9): every space, the ones made later
+/// too, with one [`Role`]; or only some, each with its own. A space outside it is one that isn't there, to
+/// the person and to their AI apps. Kept in the folder's `.lorefile/team.json`, never in a space's files.
+///
+/// ```
+/// use lorefile::{Access, Role};
+/// let priya = Access::only([("acme-base", Role::Reader), ("client-globex", Role::Suggester)]);
+/// assert_eq!(priya.role_in("client-globex"), Some(Role::Suggester));
+/// assert_eq!(priya.role_in("client-northwind"), None);
+/// assert_eq!(Access::every(Role::Reader).role_in("client-northwind"), Some(Role::Reader));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Access {
+    /// One role in every space; `None`: the spaces of `only`.
+    every: Option<Role>,
+    only: std::collections::BTreeMap<String, Role>,
+}
+
+impl Access {
+    /// \[experimental\] Every space, and the ones made later, with one role.
+    pub fn every(role: Role) -> Access {
+        Access { every: Some(role), only: Default::default() }
+    }
+
+    /// \[experimental\] These spaces only, by id, each with its role. A space made later is not added. A
+    /// space named twice keeps the last role given for it.
+    pub fn only<'a>(spaces: impl IntoIterator<Item = (&'a str, Role)>) -> Access {
+        Access { every: None, only: spaces.into_iter().map(|(id, r)| (id.to_string(), r)).collect() }
+    }
+
+    /// \[experimental\] The role in the space `id`; `None`: the space isn't there, to this person.
+    pub fn role_in(&self, id: &str) -> Option<Role> {
+        self.every.or_else(|| self.only.get(id).copied())
+    }
+
+    /// \[experimental\] The spaces it names, by id, each with its role, in id order; `None` for every space.
+    pub fn spaces(&self) -> Option<Vec<(String, Role)>> {
+        self.every.is_none().then(|| self.only.iter().map(|(k, v)| (k.clone(), *v)).collect())
+    }
+
+    /// \[experimental\] The role in every space, when it is one for every space; `None` for a list.
+    pub fn every_role(&self) -> Option<Role> {
+        self.every
+    }
+
+    /// The same, with `id` set to `role`, or taken out (`None`). Every space stays every space.
+    pub(crate) fn with(&self, id: &str, role: Option<Role>) -> Access {
+        let mut a = self.clone();
+        if a.every.is_none() {
+            match role {
+                Some(r) => a.only.insert(id.to_string(), r),
+                None => a.only.remove(id),
+            };
+        }
+        a
+    }
+
+    /// How it reads in a list: `every space (editor)`, `acme-base (reader), client-globex (suggester)`,
+    /// `no space`.
+    pub(crate) fn words(&self) -> String {
+        match self.every {
+            Some(r) => format!("every space ({})", r.word()),
+            None if self.only.is_empty() => "no space".into(),
+            None => self.only.iter().map(|(k, v)| format!("{} ({})", k, v.word())).collect::<Vec<_>>().join(", "),
+        }
+    }
+}
+
+/// How `team.json` keeps it: `{"every": {"role": "reader"}}` or `{"spaces": {"acme-dev": {"role": "editor"}}}`.
+/// Each space's entry is an object, so a later key (an area's approvers, decision 16) has room; a key this
+/// Lorefile doesn't know, or a bare word, makes the file unreadable: nobody is given more than they were.
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessKept {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every: Option<AccessEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spaces: Option<std::collections::BTreeMap<String, AccessEntry>>,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessEntry {
+    role: Role,
+}
+
+impl Serialize for Access {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let kept = match self.every {
+            Some(role) => AccessKept { every: Some(AccessEntry { role }), spaces: None },
+            None => AccessKept { every: None, spaces: Some(self.only.iter().map(|(k, role)| (k.clone(), AccessEntry { role: *role })).collect()) },
+        };
+        kept.serialize(s)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Access {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Access, D::Error> {
+        let kept = AccessKept::deserialize(d)?;
+        match (kept.every, kept.spaces) {
+            (Some(e), None) => Ok(Access::every(e.role)),
+            (None, Some(spaces)) => Ok(Access { every: None, only: spaces.into_iter().map(|(k, e)| (k, e.role)).collect() }),
+            _ => Err(serde::de::Error::custom("an access is either `every` or `spaces`, and one of them")),
+        }
+    }
+}
+
 /// \[experimental\] One person as [`Team::list`] gives them (#108): never their token, never its hash.
 /// Needs the `serve` feature.
 #[cfg(feature = "serve")]
@@ -4599,6 +4975,11 @@ pub struct TeamRow {
     pub created: String,
     /// When their browser was last here, RFC 3339; `None` if never.
     pub last_seen: Option<String>,
+    /// \[experimental\] Which spaces they open, and as what. A person added without a list opens every
+    /// space as [`Role::Editor`], as everybody did before access per space.
+    pub access: Access,
+    /// \[experimental\] Spaces of their list the folder no longer holds: they keep the others.
+    pub gone: Vec<String>,
 }
 
 /// \[experimental\] The people who share a folder's [`Server`] (#108): what Settings › Team and
@@ -4662,6 +5043,37 @@ impl Team {
         crate::team::add(&self.root, name).map(|(_, token)| token).map_err(token_error)
     }
 
+    /// \[experimental\] Add a person who opens these spaces only, or every space with one role
+    /// (specs/2026-12-18-access-per-space-in-workspace.md): the token of their sign-in link, to show once.
+    /// Their AI apps follow them: they never reach a space the person can't open.
+    ///
+    /// ```no_run
+    /// use lorefile::{Access, Role, Team};
+    /// let team = Team::open("acme-co/")?;
+    /// let token = team.add_with("Sam", &Access::only([("acme-dev", Role::Editor)]))?;
+    /// # let _ = token;
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// What [`Team::add`] refuses, and [`Error::Refused`] for a space id the folder doesn't hold.
+    pub fn add_with(&self, name: &str, access: &Access) -> Result<String, Error> {
+        crate::team::add_with(&self.root, name, Some(access), crate::team::BY_LIBRARY).map(|(_, token)| token).map_err(token_error)
+    }
+
+    /// \[experimental\] Change which spaces a person opens, and as what. A running server takes it from its
+    /// next request: a space taken away is one that isn't there to the person and their AI apps at once, an
+    /// open MCP session too. The change is a line in `.lorefile/team-log.jsonl`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name nobody on the team has, or a space id the folder doesn't hold;
+    /// [`Error::Io`] when `team.json` can't be locked, read or saved.
+    pub fn set_access(&self, name: &str, access: &Access) -> Result<(), Error> {
+        crate::team::set_access(&self.root, name, Some(access), crate::team::BY_LIBRARY).map(|_| ()).map_err(token_error)
+    }
+
     /// \[experimental\] Everybody on the team, in the order they were added. Reads only.
     ///
     /// # Errors
@@ -4669,7 +5081,7 @@ impl Team {
     /// [`Error::Io`] when `team.json` can't be read (then nobody but the owner can sign in).
     pub fn list(&self) -> Result<Vec<TeamRow>, Error> {
         let rows = crate::team::list(&self.root).map_err(|message| Error::Io { message })?;
-        Ok(rows.into_iter().map(|r| TeamRow { name: r.name, created: r.created, last_seen: r.last_seen }).collect())
+        Ok(rows.into_iter().map(|r| TeamRow { name: r.name, created: r.created, last_seen: r.last_seen, access: r.access, gone: r.gone }).collect())
     }
 
     /// \[experimental\] Remove a person: a running server refuses their sign-in, their AI apps' tokens
@@ -4681,6 +5093,129 @@ impl Team {
     /// locked, read or saved.
     pub fn remove(&self, name: &str) -> Result<(), Error> {
         crate::team::remove(&self.root, name).map(|_| ()).map_err(token_error)
+    }
+}
+
+/// \[experimental\] A workspace: one company's folder of spaces, which share one login, one [`Team`] and one set
+/// of tokens and connections (specs/2026-12-18-access-per-space-in-workspace.md, Part 11). Needs the `serve`
+/// feature.
+#[cfg(feature = "serve")]
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    dir: std::path::PathBuf,
+    space: String,
+}
+
+#[cfg(feature = "serve")]
+impl Workspace {
+    /// \[experimental\] Move the folder `from`, which is one space, into the new workspace folder `to` as its first
+    /// space, keeping its login, its team, every named token and every connection: what
+    /// `lorefile workspace make <to> --from <from>` does. It copies and checks, and deletes nothing. The space
+    /// keeps its id, so its addresses and every token's list still match. Stop the [`Server`] on `from` first,
+    /// and start it on `to` after.
+    ///
+    /// ```no_run
+    /// let ws = lorefile::Workspace::make("acme-co/", "acme/")?;
+    /// assert_eq!(ws.space(), "acme");
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when `from` is not one space, is a git worktree or a submodule, holds a link, or `to`
+    /// is there and not empty, or when the copy doesn't read as the original (`to` is then left for you to
+    /// delete; `from` was never changed).
+    pub fn make(to: impl AsRef<std::path::Path>, from: impl AsRef<std::path::Path>) -> Result<Workspace, Error> {
+        let made = crate::workspace::make(to.as_ref(), from.as_ref()).map_err(|message| Error::Refused { message })?;
+        Ok(Workspace { dir: to.as_ref().to_path_buf(), space: made.id })
+    }
+
+    /// \[experimental\] The workspace's folder: start the [`Server`] on it.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// \[experimental\] The id of the space it was made with, the same as before; empty for one [`Workspace::open`]ed.
+    pub fn space(&self) -> &str {
+        &self.space
+    }
+
+    /// \[experimental\] The workspace in `dir`, the folder a [`Server`] starts on, to rename, archive and restore its
+    /// spaces (specs/2026-12-18-access-per-space-in-workspace.md, Part 14). Reads and makes nothing.
+    ///
+    /// ```no_run
+    /// let ws = lorefile::Workspace::open("acme-co/")?;
+    /// ws.rename("client-globex", "Globex (EU)", "Dana")?;   // a suggestion a person accepts; its id and address stay
+    /// ws.archive("client-initech", "Dana")?;                // hidden from everybody but the owner
+    /// assert_eq!(ws.archived()?, ["client-initech"]);
+    /// ws.restore("client-initech", "Dana")?;
+    /// # Ok::<(), lorefile::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotFound`] for a folder that isn't there.
+    pub fn open(dir: impl AsRef<std::path::Path>) -> Result<Workspace, Error> {
+        let dir = dir.as_ref();
+        if !dir.is_dir() {
+            return Err(Error::NotFound { dir: dir.to_path_buf() });
+        }
+        Ok(Workspace { dir: dir.to_path_buf(), space: String::new() })
+    }
+
+    /// \[experimental\] Rename the space `id` to `name`, by `by` (a person's name): queued as one suggestion a person
+    /// accepts on the page, as every change to a space's files is, so it goes past no review. Its id and address
+    /// stay, so links, tokens' lists, connections and AIs keep working; a space that declares no `namespace:` keeps its
+    /// IRIs. The suggestion's id; `None` when it is called that already.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space the folder doesn't hold, an archived one, a name that isn't one line of 1 to 60
+    /// characters, a change the gate refuses, or when another space names this one in `uses:` by its old name.
+    pub fn rename(&self, id: &str, name: &str, by: &str) -> Result<Option<String>, Error> {
+        crate::workspace::rename(&self.dir, id, name, &format!("{} via library", by)).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Delete an archived space for good, by `by`: its folder, and the history in it, leave the
+    /// workspace, and its id may be used again. `confirm` is its id or its name, typed. A token's or a connection's
+    /// list that named it shows it as gone. Production storage may keep a deleted copy for a while: that is your
+    /// storage's setting, not Lorefile's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space that is not archived, a `confirm` that names another, or a space another space
+    /// builds on.
+    pub fn delete(&self, id: &str, confirm: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::delete(&self.dir, id, confirm, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Archive the space `id`, by `by`: a running server hides it from everybody but the workspace's
+    /// owner, read-only, from its next request. Nothing is deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space another space builds on (the message names them), one archived already, or
+    /// one the folder doesn't hold.
+    pub fn archive(&self, id: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::archive(&self.dir, id, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] Restore an archived space, by `by`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space that is not archived.
+    pub fn restore(&self, id: &str, by: &str) -> Result<(), Error> {
+        crate::workspace::restore(&self.dir, id, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] The archived spaces, by id, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when their list can't be read (then a server refuses everybody but the owner every space).
+    pub fn archived(&self) -> Result<Vec<String>, Error> {
+        crate::workspace::archived(&self.dir).map(|l| l.into_iter().map(|a| a.id).collect()).map_err(|message| Error::Io { message })
     }
 }
 
@@ -5247,6 +5782,8 @@ impl McpSession {
             // inside an app: no branch of a person, no card (no page address)
             mine: None,
             cards: false,
+            // access per space is the server's: a session holds no person
+            roles: None,
         }
     }
 

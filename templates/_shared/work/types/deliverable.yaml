@@ -1,0 +1,15 @@
+entity: Deliverable
+description: >
+  A piece of work you hand to a customer: a report, a design, a migration, a
+  campaign's assets. It is part of an engagement, a project or a retainer.
+properties:
+  deliverable_id: { type: string, key: true, description: "The id that names one deliverable. Map it to the id your project tool uses with the binding's `columns:`, or rename it." }
+  customer_id: { type: string, description: "The customer it is for." }
+  engagement_id: { type: string, description: "The engagement it is part of, a project or a retainer. Empty for work done outside any." }
+  name: { type: string, description: "What it is called in the plan." }
+  due_on: { type: date, description: "The day it is due." }
+  delivered_on: { type: date, description: "The day it was handed over. Empty until then." }
+  status: { type: string, description: "Where it stands, in your team's words (planned, in progress, delivered)." }
+relationships:
+  deliverable_for: { to: Customer, cardinality: many-to-one, via: customer_id, description: "The customer it is delivered to." }
+  part_of_engagement: { to: Engagement, cardinality: many-to-one, via: engagement_id, description: "The engagement this deliverable is part of. Rules on this link see `deliverable` and `engagement`." }

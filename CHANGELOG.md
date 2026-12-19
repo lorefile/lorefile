@@ -1,5 +1,120 @@
 # Changelog
 
+## 0.4.27 (2026-12-19)
+
+Four things, built side by side and joined as one release, each experimental. **Starting templates**: a new space starts from what kind of business it is (D2C brand, SaaS, Services, Agency, or several together), with the usual entities, keys, links, words, a few guardrails and the questions only its owner can answer; no rows and no made-up company. **Who opens which space**: a server's folder is one company's workspace, each person has a role in each space they open (Reader, Suggester, Editor, Owner), a space they can't open isn't there for them, and their AI apps follow them; a space can be renamed, archived and deleted for good. **A workspace in a bucket**: `--bucket` keeps a folder of spaces, each saving by itself. **Changing spaces on your branch**: a new space, a move, a merge or a split goes on your branch, and one Publish puts it live without ever leaving a definition in neither place. A team that limits nobody works as before. The file format is still 5, no check's verdict changes, and no W or E code is added.
+
+### Upgrading from 0.4.26
+
+- **`team.json` may be written as version 2**: once anybody opens less than every space as an Editor, while a space is archived, and while a space made on somebody's branch waits for Publish; version 1 again when the last of these goes. Lorefile 0.4.26 and older refuse version 2 and sign nobody in but the owner, never everybody everywhere. Before going back, give each limited person every space again (`lorefile team access <name> --every-space editor`), restore archived spaces, and publish or discard branches that make spaces.
+- **New files beside the sign-in files**, never in a space's YAML or git: `.lorefile/team-log.jsonl` (who changed whose access, newest 2,000 lines), `.lorefile/spaces.json` (archived spaces and spaces on a branch) and `.lorefile/workspace-*.json` (changes of spaces on a branch, a publish in progress). 0.4.26 ignores them. Access is the server's: `lorefile mcp` over stdio, the command line, the library and whoever holds the folder read every space, as before.
+- **A bucket of one space opens as a workspace of one space**; nothing in it moves. **A server started on an empty folder now lays it out as a workspace**: the space in `<folder>/<id>/` (the id is the bucket address's last part), the team in `<folder>/.lorefile/`; point commands at `<folder>/<id>`. The bucket gains `spaces/<16 hex>/` with a `current.json` each, and plain names in the first space's `current.json` (`spaces.json`, `workspace-*.json`, `team-log.jsonl`). **Move every server on one bucket to 0.4.27 together**: 0.4.26 serves the first space only and never sees the others or which are archived.
+- **MCP**: a new read tool, `list_templates`, and four `propose_patch` ops, `add_template`, `move`, `merge_space` and `split_space`, all experimental, the ops always waiting for a person whatever the connection may write (`--tools core` and `--tools stable` don't list `list_templates`; read-only tokens do). `spaces` gains `role`; the instructions say what the person may do where; `summary` of an almost empty space points at `list_templates`; a save's answer gains `open_questions_more`.
+- **New commands**: `lorefile templates`, `init --template saas,services` (`init` alone still writes the starter), `team add --space <id>=<role>` and `--every-space <role>`, `team access`, `workspace make`, and `lorefile space list | rename | archive | restore | delete | new | move | merge | split | update | status | publish`.
+- **New page endpoints** (internal, like every `/api/*`): `/api/space_templates` and `/suggest`, `/api/access`, `/api/team/<name>/access`, `/api/space/rename`, `/api/workspace/spaces` (and `/<id>/archive`, `/restore`, `/delete`), `/api/structure` and a `POST /api/structure/…` for each change of spaces. `POST /api/spaces` takes `from: "template:…"`, `open` and `listed`, and may answer 409 with `ask`; its list's `name` is now the manifest's `name:`. A list of spaces that can't be read is answered 503 to everybody, the owner too.
+- **New events and library calls** (experimental): `access_changed`, `space_archived`, `space_restored`, `space_deleted` and `structure_published`. `stability/api.txt` gains 48 lines, none changed or removed: those five `Event` variants, `Template::list`, `Space::create_from_templates`, `Role`, `Access`, `Team::add_with`, `Team::set_access`, `TeamRow.access` and `.gone`, `HostCaller::access` (an app passes each person's spaces) and `Workspace` (`open`, `make`, `rename`, `archive`, `restore`, `delete`, `archived`, `dir`, `space`).
+- **The page's New space** shows the templates, Blank and "Or copy an example"; the Starter card is gone. The editor's file skeletons moved to `src/starter/skeletons/` (`/api/templates` still serves them).
+
+### New: start from a template
+
+Dana adds a space for Initech, a client that sells software and runs it for its customers.
+
+```
+BEFORE (0.4.26)                                AFTER (0.4.27)
+New space "client-initech"                     New space "client-initech"
+  ( ) Blank                                      Start from:  [ ] D2C brand  [x] SaaS  [x] Services  [ ] Agency
+  ( ) Starter: one Customer                      You start with: 14 entities · 7 guardrails · 12 questions · no rows
+  ( ) Copy of an example                         → 0 errors · 0 warnings. Home: "Started from the SaaS and Services
+→ almost empty. ChatGPT, asked to "build         templates" [Use stripe] [Use amplitude] [Use crm]
+  the structure", gives a new shape each time    Needs you: "What counts as revenue: …?" and 11 more questions
+```
+
+- **What a template holds**: a core written once (Customer, Person, Offer), shared parts written once (Invoice with credit notes; Engagement, Retainer, Deliverable, TimeEntry), and each template's own entities. Every entity has a key, every link says `via:`, a word points at what answers it (`revenue` → `Invoice.amount`, ROAS → `Campaign`), and the open questions wait for the owner. No rows, sources or `uses:`. Each template and every combination validates with 0 errors and 0 warnings.
+- **The page**: New space shows the four and what they start with together. An empty space's Home offers "Start from a template" as one suggestion a person accepts (a Suggester may suggest it). A space made from them says so (`extra.started_from: [saas@1, services@1]`), offers its suggested packs one click each, and an agency's offers "Add a client space".
+- **Your AI**: `list_templates`, then `propose_patch {op: add_template, templates: [saas, services]}`: one change that waits for a person, even with a `direct` token. What a space already has is kept, and the answer lists `kept` and `left_out`. The guidance tells an AI to offer the templates before inventing a structure.
+
+### New: who opens which space
+
+```
+BEFORE (0.4.26)                          AFTER (0.4.27), Dana's Settings › Team
+Everybody on the team opens acme-base,   Priya  acme-base Reader · acme-dev Editor · client-globex Suggester
+acme-dev, client-globex and              Lee    acme-base Reader · client-globex Owner · client-northwind Owner
+client-northwind, and so does each
+person's ChatGPT. Priya, in acme-dev,    Priya's page     /s/client-northwind/ → 404 "no space named 'client-northwind'"
+reads Northwind's guardrails and may     Priya's ChatGPT  a save in acme-base → "Priya can only read acme-base, so you
+accept a suggestion there.                                can't suggest changes there. You can in: acme-dev, client-globex."
+                                         Lee              Who opens this space → Priya, Reader. Log: "Lee · gave Priya
+                                                          client-northwind as Reader"
+```
+
+- **Four roles in each space**: a Reader reads, searches, checks and exports; a Suggester's edits wait on their branch for Ask for review; an Editor publishes and accepts; an Owner also says who opens the space. The workspace's owner is Owner everywhere and alone adds people, archives and deletes. A space is made by the owner, or by somebody set to every space as an Editor or an Owner.
+- **A space you can't open isn't there**: the 404 and words of an unknown id, and left out of the picker, `spaces`, the instructions, the Allow page and every other list. A space built on another is read through it as published, never the base itself.
+- **AIs follow their person on every call**: in each space, the lesser of the token's or connection's level and the person's role. Take a space away and the next call there is "no space named", inside an open session too.
+- **Changing it**: Settings › Team adds a person in one line, with "Choose spaces and roles" when needed; an Owner of a space changes who opens it among the people on the team; New space ends with "Who opens it". Each change is a line in the log, and one made on the page an `access_changed` event. `lorefile workspace make` moves a one-space folder into a workspace with its login, team, tokens and connections.
+- **Rename, archive, delete**: a rename is the manifest's `name:`, an edit on your branch like any other; the id, address and IRIs stay. Archive hides a space from everybody but the owner, who reads it and may Restore it. Delete for good works from Archived only, with the name typed. A space another builds on, or that another space's guardrail names, can't be archived or deleted.
+
+### New: a workspace in a bucket
+
+```
+BEFORE (0.4.26)                              AFTER (0.4.27)
+gs://acme-lorefile/acme-base/                gs://acme-lorefile/acme-base/
+  current.json  acme-base, team, tokens        current.json  acme-base, team, tokens + spaces.json  (one new line)
+  main/ drafts/ proposals/ state/              main/ drafts/ proposals/ state/                       (as before)
+                                               spaces/5d2f0a…/current.json   client-globex
+New space "client-globex"                      spaces/a8137c…/current.json   acme-dev
+  → refused: --bucket keeps one space        New space "client-globex" on server 1 → server 2 lists it within seconds.
+                                             Priya saves in acme-dev as Lee saves in client-globex: neither waits.
+```
+
+- **The first space stays where it is**, with the team, tokens and connections, and now names the list of spaces. Each other space has its own `current.json` and saves by itself; a request that would change two spaces at once is refused.
+- **Spaces of one workspace may build on each other**, and on nothing outside it. Before a save in another space the team is read again, so somebody removed on one server is refused on all. The access log, the archived list and the records of changing spaces are the bucket's. A `Host` with a bucket takes one name per workspace; `/s/<id>/` picks the space.
+
+### New: changing spaces on your branch
+
+```
+BEFORE (0.4.26)                                AFTER (0.4.27), on Dana's branch
+To split client-globex, Dana makes globex-eu   Mon  ⋯ › New space on my branch "globex-eu" · who opens it: Lee (Owner)
+(live and empty for everybody at once),             ⋯ › Split client-globex… → globex-eu, 12 definitions
+copies 12 files, deletes them from                  Her AIs read them there now. Nobody else sees globex-eu.
+client-globex and publishes two spaces one     Tue  Lee edits Order in client-globex, on main
+after the other. For a day a definition is     Wed  Update my branch → "Lee's change to Order followed it to globex-eu."
+in both places or in neither, and Lee's        Thu  Publish → 1 of 3 · 2 of 3 · 3 of 3 · Published. Where client-globex
+Tuesday edit is lost in the copy.                   still names Order, a stub stays: "Moved to another space." (Priya
+                                                    opens client-globex, not globex-eu, so it doesn't say where)
+```
+
+- **On your branch**: New space (blank or from the templates; seen only by you, the owner and whoever could accept your branch), Move to… (a preview first says what moves, comes with it, is copied, stays as a stub, and what else it needs), Split…, Merge into… and a rename.
+- **What belongs to a definition goes with it**: an entity's guardrails, words, links and area; a source it reads is copied. It keeps one id, with a commit on each side (`Lorefile-Move:`), and guardrails elsewhere that name it are pointed at its new home. A stub names its new home only when everybody who opens the old space opens the new one.
+- **One Publish, in steps that never lose anything**: new spaces go live, moved definitions are added, then taken out of their old homes, then renames, then merged spaces are archived. Any server finishes a publish that stopped. One `structure_published` event at the end.
+- **One review card for the whole branch**, accepted by an Editor or an Owner in every space it touches, or by the owner; it shows the errors and warnings after Publish. Update my branch follows moves. An AI's `move`, `merge_space` or `split_space` is checked when sent and waits for a person; no MCP tool publishes one.
+- **W163** takes a stub's `use:` that names another space (`globex-eu:entity:Order`) as written, and tells what still names the stub what to do: "move this link to globex-eu too, or remove it".
+
+### Fixed
+
+- **A new space lost the name you typed**: blank, starter and copy wrote the id as its `name:`. They now write what you typed; the folder and id are as before. A blank space's description is a plain fact ("What this business does is not written here yet."), no longer an instruction to AIs.
+
+### Security
+
+- **A space you can't open stays shut** wherever a server answers (the page, `/mcp`, the Allow page, every list, error and `/api/structure` route), with the words of a space that doesn't exist. It is read through another space only when that space's `main` builds on it, never once archived. Only somebody who opens it can add it to `uses:` or name it in `defined()` or `accepted()`, however the YAML quotes it, or accept or publish such a change. A guardrail on `main` gives everybody the same answer, whoever checks: what `main` says was put there by somebody who opens the space it names.
+- **An AI never does more than its person**, checked on every call. A person removed opens nothing; a token whose list was emptied reaches no space, never every space.
+- **Who opens what can't be changed from inside a space.** It lives in `team.json`, never in a space's files, exports or pushes; the owner changes it, and an Owner of a space only there, never their own role. A `team.json` Lorefile can't read signs in nobody but the owner; a list of spaces it can't read answers 503 instead of quietly showing or hiding spaces.
+- **Changing spaces lands what was accepted, where it may**: each Publish step only by somebody who may publish in that space; each space's saves pinned when it begins; only the branch's person, the owner or a reviewer finishes or sees a stopped publish.
+- **Archive and delete are the owner's**, and delete needs the name typed. A new space whose id is still on somebody's list asks first. Adding a template always waits for a person.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **Guest access is not in this release**: everybody who opens a space is on the workspace's team.
+- **A reference built from a check's input or a base's `params:`** (`accepted(engagement.client_space + ":…")`) reads the named space only for people who open it, so such a guardrail can answer otherwise for two people. A reference written out in full reads the same for everybody.
+- **Not tried live**: no real Google bucket was used, only the stand-in, and nobody outside has tried any of it.
+- **A save that names no space looks at every space of a bucket** (a Publish step across spaces, the usage timer, an MCP call with no `space`): about 460 ms and 53 bucket calls at 50 spaces on the stand-in, against 38 ms and 5 for a page's save in one space. `workspace make` copies folders, not a bucket.
+- **Buttons a Reader or a Suggester can't use still show** (Vouch for all, grades); the server refuses them with a sentence. An every-space Editor who makes a space may add people to it.
+- **Templates**: their questions are asked `by: Space owner`, which People shows as a role. Once a pack with actions is used, W127 names the template's guardrails as checked by no action.
+- **Changing spaces**: field sets and known questions don't move (a merge leaves them in the archived space); a space's id never changes, only its name; an AI over stdio reads which spaces are archived once, at its start.
+
 ## 0.4.26 (2026-12-17)
 
 Lorefile from Node (#64), experimental. `npm install lorefile` gives a Node agent the library, the same Rust code the program runs, compiled into a native file through a thin adapter and not written again in JavaScript, so a check answers in Node as MCP and the Python package answer it for the same values (one case where the command line reads a number otherwise is under Known issues). The same install is the `lorefile` command, and `npx lorefile` now runs the program from that native file instead of downloading it on first use. One small package per computer, which npm picks: macOS Apple silicon and Intel, Linux x86_64 and arm64 (glibc 2.28 or newer), Windows x86_64, each for Node 18 or newer. No WebAssembly build for a browser or a phone: left out by decision. Two fixes reach the Python package too (Fixed and Security, below). The file format is still 5, no check's verdict changes, and no W or E code is added.

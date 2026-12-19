@@ -1,0 +1,14 @@
+name: services
+title: Services
+summary: You sell managed services, consulting or retainers.
+version: 1
+order: 3
+needs: [invoice, work]
+suggested_packs: [crm, stripe]
+areas:
+  - name: Delivery
+    description: The work you sign, the levels you promise, and the time it takes.
+    entities: [Service, Engagement, Retainer, Deliverable, ServiceLevel, TimeEntry]
+  - name: Billing
+    description: What customers are billed for the work.
+    entities: [Invoice]

@@ -134,7 +134,12 @@ fn number(list: &str, hash: &str) -> String {
     sha2::Sha256::digest(own.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect()
 }
 
-fn read(dir: &Path) -> Has {
+fn read(served: &Path) -> Has {
+    // a server on an empty folder lays it out as a workspace (slice B): the space in a folder of its own, the lists
+    // in the served folder
+    let lists = served;
+    let space = servers::space_of(served);
+    let dir = space.as_path();
     let mut has = Has::default();
     if dir.join(".git").exists() {
         for l in git(dir, &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"]).lines() {
@@ -158,7 +163,7 @@ fn read(dir: &Path) -> Has {
     }
     walk(dir, dir, &mut has);
     for list in ["team.json", "tokens.json"] {
-        let text = fs::read_to_string(dir.join(".lorefile").join(list)).unwrap_or_default();
+        let text = fs::read_to_string(lists.join(".lorefile").join(list)).unwrap_or_default();
         has.who.extend(who(&text));
         has.gone.extend(who(&text).into_iter().map(|(_, h)| format!("{}={}", h, number(&text, &h))));
     }
@@ -541,8 +546,8 @@ fn round(seed: u64) {
         let i = pick(&r, &mut dice);
         let name = |r: &Round, i: usize| r.folders[i].dir.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
         match dice.roll(8) {
-            0 if !r.folders[i].dir.join(".lorefile/bucket/trying.json").exists() => {
-                let _ = fs::remove_dir_all(r.folders[i].dir.join(".lorefile/bucket"));
+            0 if !servers::space_of(&r.folders[i].dir).join(".lorefile/bucket/trying.json").exists() => {
+                let _ = fs::remove_dir_all(servers::space_of(&r.folders[i].dir).join(".lorefile/bucket"));
                 // what was done there since is for its own list now
                 r.off.retain(|_, at| *at != Some(i));
                 story.push(format!("{} forgets its bucket", name(&r, i)));
@@ -552,9 +557,9 @@ fn round(seed: u64) {
                     story.push(format!("{}: {}", name(&r, i), done));
                 }
             }
-            1 if r.folders[i].dir.join(".git").exists() => {
+            1 if servers::space_of(&r.folders[i].dir).join(".git").exists() => {
                 let lock = *dice.one(&["index.lock", "HEAD.lock", "refs/heads/main.lock"]);
-                fs::write(r.folders[i].dir.join(".git").join(lock), "").unwrap();
+                fs::write(servers::space_of(&r.folders[i].dir).join(".git").join(lock), "").unwrap();
                 story.push(format!("a killed git leaves {} in {}", lock, name(&r, i)));
             }
             _ => {}
@@ -602,7 +607,7 @@ fn round(seed: u64) {
                 Step::Again => {}
                 Step::Commit => {
                     for lock in ["index.lock", "HEAD.lock", "refs/heads/main.lock"] {
-                        let _ = fs::remove_file(r.folders[i].dir.join(".git").join(lock));
+                        let _ = fs::remove_file(servers::space_of(&r.folders[i].dir).join(".git").join(lock));
                     }
                     commit_by_hand(&r.folders[i].dir, "By hand");
                 }

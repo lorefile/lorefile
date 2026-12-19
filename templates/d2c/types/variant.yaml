@@ -1,0 +1,13 @@
+entity: Variant
+description: >
+  One version of a product a shopper can put in a basket: a size, a colour, a
+  pack size. Stock, prices and costs are usually kept per variant.
+properties:
+  variant_id: { type: string, key: true, description: "The id that names one variant. Map it to the id your shop uses with the binding's `columns:`, or rename it." }
+  offer_id: { type: string, description: "The product it is a version of." }
+  sku: { type: string, description: "The stock-keeping code printed on the label." }
+  option: { type: string, description: "What sets it apart from the product's other variants, such as Large or Blue." }
+  price: { type: number, description: "Its price, when it differs from the product's." }
+  cost: { type: number, description: "What one costs you to make or buy, delivered to you, in your reporting currency: what comes off its price first for margin." }
+relationships:
+  variant_of: { to: Product, cardinality: many-to-one, via: offer_id, description: "The product this is a version of." }

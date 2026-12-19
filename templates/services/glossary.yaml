@@ -1,0 +1,7 @@
+terms:
+  - term: SLA breach
+    means: ServiceLevel
+    description: A time a promised level of service was missed. It needs what was measured each time (tickets, uptime), which isn't kept here yet.
+  - term: scope change
+    means: Engagement
+    description: A signed change to what an engagement covers, its price or its dates.

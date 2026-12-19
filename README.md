@@ -185,16 +185,18 @@ The `spaces` folder is created empty, and the page opens on "Your first space". 
 │ one brand…   │  client. It becomes a folder under spaces/.                  │
 │              │                                                              │
 │              │  Name        [ Brand One                       ]             │
-│              │  Start from  (•) Blank    ( ) Starter                        │
-│              │              ( ) Copy of ecommerce (shipped example)         │
-│              │              ( ) Copy of meta-ads (shipped pack)             │
-│              │                                            [ Create space ]  │
+│              │  Start from  A template (pick one or two)                    │
+│              │              [ ] D2C brand        [ ] SaaS                   │
+│              │              [ ] Services         [ ] Agency                 │
+│              │              (•) Blank: just the name                        │
+│              │              ▸ Or copy an example                            │
+│              │                                              [ Make space ]  │
 └──────────────┴─────────────────────────────────────────────────────────────┘
 ```
 
 ### 2. Make a space
 
-Name it after the brand and start blank, from the starter, or as a copy of an example. A copy of `ecommerce` is the fastest way to see every page with real content. Each space is a folder under `spaces/`; `.lorefile/` inside it holds the server's own state and hides itself from git.
+Name it after the brand and start from a template (what kind of business it is: [Start from a template](#start-from-a-template)), blank, or as a copy of an example. A copy of `ecommerce` is the fastest way to see every page with real content. Each space is a folder under `spaces/`; `.lorefile/` inside it holds the server's own state and hides itself from git. On the command line, `lorefile init <folder> --template saas,services` does the same; `lorefile init <folder>` alone still writes the small starter.
 
 ### 3. Look at an example to see how it is done
 
@@ -259,7 +261,7 @@ lorefile token add nightly --level propose --as words-bot
 lorefile token add reports --level read --space acme-shop --space acme-blog
 ```
 
-Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`, and since 0.4.4 a token made with `--as` adds its caller: `agent via MCP (token "nightly", made 5 Dec) as words-bot`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. An app that hosts the server makes, lists and revokes them with the library's `lorefile::Tokens` (below). **`--space`** (0.4.5, experimental, repeatable, after `token add`; the global `-s` before it is refused) limits a token to the spaces it names on a server of several: `spaces` lists those only, every tool's `space` takes those only (one space: no `space` argument at all, as a server of one), and any other space, by address (`/s/acme-blog/mcp`) or by name, is 404 with the sentence an unknown space gets ("no space named 'acme-blog'"), so nothing about the others is told. A space the folder doesn't hold is refused when the token is made; one removed later stays in the list, marked "(gone)" in `token list`, and the token keeps the others. Without `--space` a token reaches every space, as before; the agent token is the owner's and always reaches every space. A `tokens.json` that holds a list is written as version 2, which Lorefile 0.4.4 and older refuse whole (every named token off), so going back doesn't by itself give a limited token every space. Before going back, revoke the limited tokens (or delete the file after), and never change its version number by hand: 0.4.4 doesn't know the list and would give those tokens every space. A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
+Each prints its token once (`lft_…`); send it to `/mcp` as `Authorization: Bearer lft_…`. `read` gets no propose tools, `propose` suggests and always waits for a person, `direct` is written when the server runs with `--allow-edit`, marked unverified (without it, `direct` suggests as `propose` does). Two `lorefile token` commands at once take turns (`.lorefile/tokens.lock`), so neither loses the other's token. `--as` is the caller its checks carry (without it the token acts as no caller, as an OAuth connection with no "Acts as" does); `--private` lets it pass `include_private`. A proposal says which token sent it: `agent via MCP (token "nightly", made 5 Dec)`, and since 0.4.4 a token made with `--as` adds its caller: `agent via MCP (token "nightly", made 5 Dec) as words-bot`. `lorefile token list` shows them, and `lorefile token revoke open-webui` cuts one off from its next request, the others untouched; Settings › Connections lists them with Revoke. An app that hosts the server makes, lists and revokes them with the library's `lorefile::Tokens` (below). **`--space`** (0.4.5, experimental, repeatable, after `token add`; the global `-s` before it is refused) limits a token to the spaces it names on a server of several: `spaces` lists those only, every tool's `space` takes those only (one space: no `space` argument at all, as a server of one), and any other space, by address (`/s/acme-blog/mcp`) or by name, is 404 with the sentence an unknown space gets ("no space named 'acme-blog'"), so nothing about the others is told. A space the folder doesn't hold is refused when the token is made; one removed later stays in the list, marked "(gone)" in `token list`, and the token keeps the others. Without `--space` a token reaches every space, as before; the agent token is the owner's and always reaches every space. A `tokens.json` that holds a list is written as version 2, which Lorefile 0.4.4 and older refuse whole (every named token off), so going back doesn't by itself give a limited token every space. Before going back, revoke the limited tokens (or delete the file after), and never change its version number by hand: 0.4.4 doesn't know the list and would give those tokens every space. A token a person makes for their own AI app ("Connect my AI") has no list of its own and follows its person instead: it reaches the spaces they open, as the lesser of its level and their role in each, read on every call ([who opens which space](#who-opens-which-space)). A named token opens `/mcp` and nothing else: not the page, not `/api/*`. Lorefile keeps only each token's hash, in `.lorefile/tokens.json` in the folder the server runs on. Anyone who can run `lorefile` on that folder can make one, as they can read `auth.toml` already: keep agents you don't trust out of that folder.
 
 Claude Desktop, in `claude_desktop_config.json`, with absolute paths:
 
@@ -745,7 +747,7 @@ What a team should know:
 
 The command line does the same: `lorefile team add Sam`, `lorefile team list`, `lorefile team remove Sam`. An app uses the library's `lorefile::Team` and `ServeOptions::require_review`. `.lorefile/team.json` keeps hashes only. `tokens.json` becomes version 3, and `oauth.json` version 2, once an entry belongs to a person, so Lorefile 0.4.9 and older don't take it for the owner's: before going back, remove the people.
 
-There are no passwords, e-mail invitations or roles, and one reviewer is enough.
+There are no passwords or e-mail invitations, and one reviewer is enough. Who opens which space, and as what, is [below](#who-opens-which-space).
 
 **Who you are.** The page asks your name before it opens (on the sign-in page, or once on first open with `--no-auth`), keeps it in this browser and shows it in the header ("Vinay · Change"). A write from the page without a name is refused with "Say who you are first". A script sends `X-Lorefile: write` instead of the page's header and needs no name: its writes go straight to `main`. Since 0.3.6 a write never takes a bearer token, so with a login on a script signs in the way the page does, then sends the cookie it gets back:
 
@@ -829,7 +831,106 @@ server lost                         server lost
 
 The page says "saved" only once the bucket has the change, and while the bucket can't be reached people can read but not save. Several servers can share one bucket. [PRODUCTION.md](PRODUCTION.md#2-where-the-files-live-disk-git-or-a-bucket) says what is kept there, what isn't, and where the key goes.
 
+**A workspace in a bucket** (0.4.27, experimental). A bucket keeps a whole workspace: the company base, the dev space, a space per client, with one team. Start the server on a folder of spaces, or on an empty folder, which it fills with every space of the bucket:
+
+```
+lorefile serve --dir ./acme-co --bucket gs://restaurant/acme --allow-edit
+
+gs://restaurant/acme/
+  current.json                   the first space (acme), where a bucket of one space keeps it,
+                                 with the team, the tokens and the apps that signed in
+  spaces/5d2f0a…/current.json    client-globex, which saves by itself
+  spaces/a8137c…/current.json    acme-dev
+```
+
+Each space saves by itself, so two people in two spaces never wait for each other on two servers. New space makes one, and the other servers show it within seconds. Spaces of the workspace may build on each other (`uses: [{ space: acme }]`) and on nothing outside it. A bucket of one space from before is a workspace of one space as it is: nothing in it moves, and its first space keeps its id. A server started on a folder that is one space, as before, serves that space alone and says how to serve the rest: start it on an empty folder. A request that would change two spaces at once is refused. The design is [specs/2026-12-18-workspace-in-a-bucket.md](specs/2026-12-18-workspace-in-a-bucket.md).
+
 **A bucket with no key** (0.4.11, experimental). A host that signs in to Google with no key file (workload identity: serverless functions, other clouds, CI) can lend Lorefile a short-lived pass instead: an app that starts the server gives `ServeOptions::bucket_pass`. Lorefile asks for a pass when it has none or its pass ends within a minute, keeps it in memory only, sends it to Cloud Storage only, and never writes, logs or shows it. A `STORAGE_EMULATOR_HOST` left set never gets it: the pass goes to a stand-in only on this computer. Your app's function gets the call's own time, one call at a time for all the spaces that share it. With it, no key file is read and no Google server is asked for its own account.
+
+### Who opens which space
+
+Experimental since 0.4.27 ([the spec](specs/2026-12-18-access-per-space-in-workspace.md)). One server's folder is one company's **workspace**, and its spaces keep things apart: a company base, a dev space, one space per client. Each person gets a **role** in each space they may open, a space they may not open isn't there for them, and their AI apps follow them.
+
+```
+acme-co, four spaces                    Dana (the owner)   every space, Owner
+  acme-base         Dana · Lee reads · Priya reads
+  acme-dev          Dana · Sam edits
+  client-globex     Dana · Lee owns · Priya suggests
+  client-northwind  Dana · Lee owns
+```
+
+| In one space | Reader | Suggester | Editor | Owner |
+|---|---|---|---|---|
+| Open it, read, search, run checks, export, flag "this answer is wrong" | yes | yes | yes | yes |
+| Edit on their own branch, which their AI saves to; ask for review | no | yes | yes | yes |
+| Publish their own branch (unless `--require-review`); accept or "Not now" what others suggest; grades, Undo, Pull, Push, Sync | no | no | yes | yes |
+| Say who opens this space, and as what | no | no | no | yes |
+
+- **Adding a person** is one line while nobody is limited: name and role, "opens every space, and new ones" (what everybody had before). "Choose spaces and roles" opens a list of the spaces, each with a role; from the first time anybody is limited, it starts open on "Only these", with nothing ticked, and the form always says how many spaces the person will open. The owner's list shows what each person opens; **Change** opens the same form.
+- **A space you can't open isn't there.** `/s/client-northwind/` answers Sam with the 404 an unknown space gets, `no space named 'client-northwind'`, checked before the space is looked up; it is left out of the picker, `spaces`, the `space` argument's choices, the instructions an AI reads, `resources/list`, the Allow page, the "copy of…" list, People's names and "Acts as". A person with no space left signs in to a screen that says so. The shipped examples follow #78: somebody limited to some spaces doesn't see them.
+- **Read-only, and suggest-only.** In a space where Priya reads, the header says "You can read this space" and the page has no edit buttons; every write is refused with a sentence ("You can read acme-base. The workspace's owner or an Owner of acme-base can let you suggest or edit.") and changes nothing. Where she suggests, her edits wait on her branch and she presses Ask for review, never Publish. Her Ask for review goes to the Needs you of that space's Editors and Owners only.
+- **A person's AI apps follow the person**, on every call: in each space a token or a connection does the lesser of what it was given and what its person may do there. Take a space away and her ChatGPT's next call there gets "no space named", inside an open session too. "Connect my AI" and the Allow page offer the person's own spaces and no others, and a connection's own list only narrows. `spaces` gives each space's `role`, and the instructions say "Priya, whose AI you are, may read acme-base and suggest in client-globex." A save aimed at a space she reads is refused: "Priya can only read acme-base, so you can't suggest changes there. You can in: client-globex."
+- **A space built on another.** Sam opens `acme-dev`, which builds on `acme-base`: he reads what `acme-dev` gets from the base, as published, with its "from" chip, and never the base itself, its History, its Needs you, its drafts or its private definitions. Promote needs Suggester or better in both spaces ("Sam can't suggest in acme-base, so this can't be promoted there."). Only somebody who opens a space adds it. A save that adds `uses: { space: … }` or a reference (`defined("client-northwind:…")`) naming a space the saver can't open is refused with "no space named 'client-northwind'", the same as for one that isn't there. That covers the page, an AI's suggestion, an Accept and a Publish. Such an entry only on somebody's branch shows nothing of that space to anybody who can't open it. No space is read through `uses:` once it is archived.
+- **Approving.** An Editor or an Owner of the space accepts and publishes; with `--require-review`, never their own change. A policy's `approvers: 2` come from them. An area's owner or reviewer who can't accept in that space is left out of who a suggestion waits for (`waits_for` in events), never refused, and the space's people card says so.
+- **Who changes access.** The workspace's owner changes everybody's. An Owner of a space changes who opens that space, and as what, among the people already on the team (Settings › Who opens this space): Lee lets an analyst into his client's space without Dana; he can't add anybody to the team, touch another space, change somebody set to every space, or change his own role. Every change is a line in `.lorefile/team-log.jsonl` ("18 Dec 10:02 · Lee · gave Priya client-northwind as Reader"), shown to the owner (all of it) and to a space's Owners (that space's), and an `access_changed` event. On a workspace kept in a bucket the log is the bucket's, saved with the team, so every server shows the same one, and a change that was not saved leaves no line.
+- **Who makes a space:** the workspace's owner, and a person set to every space as Editor or Owner. Nobody limited to some spaces.
+- **Who opens a new space.** New space (and an agency's "Add a client space") has a last step, "Who opens it": whoever makes it, the workspace's owner and everybody set to every space open it anyway, and anybody limited to some spaces opens it only when added there, with a role ("+ Add someone from the team: Lee as Owner"). A client space is never open to the wrong people, not even for a minute. An id still on somebody's list (a space deleted by hand) is not reused quietly: "2 people and 1 token still list client-globex. Clear them, or keep them?" An app that signs people in itself shows no such step: whoever it passes opens the new space.
+
+**Rename, archive and delete a space** (0.4.27, experimental, [Part 14](specs/2026-12-18-access-per-space-in-workspace.md)). **Rename** changes a space's name only (Settings › This space's name, for anybody who edits or suggests in the space): its id and address (`/s/client-globex/`) stay, so links, tokens' lists, connections and AIs keep working. The name is the manifest's `name:`, so a rename is an edit like any other: on your branch, then Publish (a Suggester's waits for Ask for review, as their other edits do), and a review where one is required; everybody else reads the old name until then. Every list shows a space by its manifest's name, else its id. From the command line or an app it is queued as a suggestion a person accepts. A space that declares no `namespace:` gets the one it had written down in the same edit, so its IRIs stay too. A rename that would break another space's `uses:`, which names this one by its old name, is refused. **Archive** (Settings › Workspace › Spaces, the workspace's owner only) hides a space from everybody but the owner, the owner's own AIs too, and makes it read-only: it is answered as a space that isn't there, and the owner finds it under Archived, opens it, and presses Restore. Nothing is deleted. A space another space builds on can't be archived, and the refusal names them. The list is `.lorefile/spaces.json`, beside the sign-in files (on a workspace kept in a bucket, the bucket's own list of its spaces); a list this Lorefile can't read is said, with a 503 and the file's name, to every request for the workspace's spaces until it is fixed. While any space is archived `team.json` is written as version 2, so a Lorefile before this release signs nobody in but the owner. **Delete for good**, from Archived only and by the owner only, after typing the space's name (`lorefile space delete <id> --confirm <id>`): its folder and its history leave the workspace, its id may be used again, and a token's list that named it shows it as gone. A space others build on, archived ones too, can't be deleted. Production storage may keep a deleted copy for a while: that is the storage's setting, not Lorefile's. Each archive, restore and delete is a line in the team's log and an event (`space_archived`, `space_restored`, `space_deleted`). A new space with an archived space's id asks first.
+
+```bash
+lorefile space rename client-globex "Globex (EU)"
+lorefile space archive client-initech
+lorefile space restore client-initech
+lorefile space delete client-initech --confirm client-initech
+lorefile space list
+```
+
+```bash
+lorefile team add Sam --space acme-dev=editor
+lorefile team add Kit --every-space reader
+lorefile team access Priya --space client-globex=suggester      # add or change one
+lorefile team access Priya --remove-space client-globex
+lorefile team list
+```
+
+Who opens what is kept in `.lorefile/team.json`, beside the sign-in, never in a space's files: what is in a space may only make things stricter (a policy, `--require-review`, a guardrail), never let anybody in, so the people of a space can't let themselves in, and the list never leaves with an export or a push. `team.json` is written as version 2 once anybody opens less than every space as an Editor, and as version 1 again when the last list goes; Lorefile 0.4.26 and older refuse version 2 and sign nobody in but the owner, never everybody everywhere. Each space's entry is an object (`{ "role": "editor" }`), and a key or a role word this Lorefile doesn't know makes the file unreadable in the same way. With `--no-auth` everybody is the owner of every space, and the start-up lines say so. **Access is the server's, not the folder's:** whoever holds the folder, runs `lorefile mcp` on it over stdio, or reads a git host a space is pushed to, reads all of it.
+
+### Changing spaces on your branch
+
+Experimental since 0.4.27 ([the spec](specs/2026-12-18-changing-spaces-on-your-branch.md)). Making a space, moving definitions between spaces, merging one space into another and splitting one are changes like any other: they go on your branch, your own AIs work in the new shape at once, and everyone else reads `main` until one Publish puts it all live.
+
+```
+Mon  Priya   New space on my branch: globex-eu · who opens it: Lee (Owner)   (nobody else sees it yet)
+     Priya   Split client-globex… → globex-eu, 12 definitions                (her ChatGPT reads them there now)
+Tue  Sam     changes Order in client-globex, on main
+Wed  Priya   Update my branch → "Sam's change to Order followed it to globex-eu.
+                                 3 new things in client-globex since you started: Coupon, … Move any?"
+Thu  Priya   Ask for review → one card: "Priya: new space globex-eu, 12 definitions moved from client-globex,
+                                         client-globex renamed Globex US"
+Fri  Lee     Accept → Publishing… 1 of 4 · 2 of 4 · 3 of 4 · 4 of 4 · Published
+```
+
+- **On your branch:** a new space (blank or from the business templates; seen only by you, the workspace's owner and whoever could accept your branch; it goes live at Publish, opened by the people its "who opens it" names), **Move to…** on a definition (a preview sheet first says what moves, what comes with it, what is copied, what stays as a stub, and what it needs moved with it), **New space on my branch**, **Merge into…** and **Split…** in the header's ⋯ menu, and a rename (the manifest's `name:`). Who opens what, archive, restore and delete for good happen straight away instead.
+- **A move keeps its identity:** one id, a commit on each side naming it (`Lorefile-Move: m-…`), History on both sides, its decided facts and open questions. It needs Suggester or better in both spaces. **What belongs to it goes with it:** an entity's guardrails, the words that mean it or its fields, a link kept in a file of its own, and its area (made at the new home when it isn't there); a source it reads is copied, and stays where it was too. One checked against the old home's data is graded again at Publish, and the card says so. A move up into a space the old one builds on is promote's, and a move that would leave a space with no entity is refused: merge it instead. Where something in the old space still names it, a retired stub stays there, `use: globex-eu:entity:Order`, so nothing built on it breaks; a guardrail elsewhere that names it by reference (`defined("client-globex:entity:Order")`) is pointed at its new home on your branch. The stub asks nothing (its questions moved with it), and W163 tells what still names it a change it can make: "move this link to globex-eu too, or remove it". It names its new home only when everybody who opens the old space opens the new one; otherwise it says "Moved to another space."
+- **Merge** moves everything of the space's own and copies its sources, asks about each name both spaces have (keep, take theirs, or keep both with one renamed: what the merge moved follows the new name) and about the people who open only the merged one, then archives it at Publish. It is never deleted, and an archived space isn't there to an AI, over HTTP or stdio.
+- **Publish lands what was accepted, where it may.** It goes only to the spaces the change of structure touches, each step by an Editor or an Owner there; each space's saves are pinned when it begins, so a save added since stops it ("Cancel the publish, then publish it again or ask for a review again"). An Accept carries what the reviewer saw. Only the branch's person, the workspace's owner or whoever may accept it finishes a stopped publish; the person, the owner or a reviewer may cancel one (the steps done stay done); anybody else whose Publish waits is told only that another publish is in progress. A save a space's policy holds is named before the first step, with Take it out on the card. A branch that changes spaces is never asked about or accepted in one space.
+- **Publish never loses anything.** New spaces go live; moved definitions are added at their new homes; then taken out of their old ones; then renames; then merged spaces are archived. Each step is one space's save, and a "publish in progress" record lets any server finish one that was interrupted ("Publishing… 2 of 4 steps · Finish"). Until then a definition may be in both places, never in neither. A space may both gain and lose on one branch (a swap): what comes in is published at step 2, what leaves at step 3. When it is done, one `structure_published` event says what changed, beside each space's `space_changed`.
+- **Others keep working.** Update my branch follows moves: a change on `main` to a moved definition follows it to its new home, or is named as a clash with both sides shown; new things in a space you split are named; a definition another branch moved away first is a clash for whichever publishes second.
+- **One card for the whole branch,** accepted by an Editor or an Owner in every space it touches, or the workspace's owner (a merge: the workspace's owner, who archives). It also says the other saves on the branch per space, and the errors and warnings the spaces would hold after. With `--require-review`, never your own. The per-space Publish of a space the branch's structure touches says to publish it as one, and the header's Publish opens the branch's. A merge's choices may be changed until Publish.
+- **AIs suggest, people decide:** `propose_patch` with `op: move`, `merge_space` or `split_space` is kept for a person and never written; accepting it puts it on that person's branch. A move is checked when the AI sends it, and one that can't go says what it needs. The tool tells AIs to move a definition, never to add it there and delete it here.
+
+```bash
+lorefile space new globex-eu --as Priya                          # [--from template:saas] [--open Lee=owner]
+lorefile space move client-globex entity:Order entity:Region --to globex-eu --as Priya
+lorefile space split client-globex Order Region --new globex-eu --as Priya
+lorefile space merge client-globex-eu --into client-globex --as Priya
+lorefile space update --as Priya
+lorefile space status --as Priya
+lorefile space publish --as Priya --by Lee
+```
+
+Where it is kept: the workspace's own files beside `team.json` (`.lorefile/workspace-branch-<you>.json`, `workspace-moving-<you>.json` while a move is under way, `workspace-publishing.json`, `workspace-suggested-<id>.json`), never in a space's YAML and never in git. The definitions themselves stay on each space's `drafts/<you>`. On a workspace kept in a bucket every move and every step of Publish is one save of one space, those files are saved with the team, and a space made on a branch is listed as `branch` until it goes live.
 
 ## Modelling a large space
 
@@ -2720,13 +2821,35 @@ Each event is written once the request's answer has been sent, so a slow disk ne
 
 ### Spaces: one server, many ontologies
 
-Point `serve` or `mcp` at a folder that has no `ontology.yaml` of its own and every sub-folder with one becomes a **space**: one ontology per brand, business unit or client. The page gets a picker at the top; each space has its own URL (`/s/brand-two/`), API (`/s/brand-two/api/…`), DuckDB catalog, proposals inbox and activity log. With `--allow-edit`, "＋ New space…" creates one as blank, from the starter, or as a copy of any other space. An agent's named token, or an app that connects with OAuth, can be limited to some of them (0.4.5, experimental): `lorefile token add nightly --level propose --space acme-shop`, or the boxes on the Allow page; any other space is then 404 to it, as one that isn't there.
+Point `serve` or `mcp` at a folder that has no `ontology.yaml` of its own and every sub-folder with one becomes a **space**: one ontology per brand, business unit or client. The page gets a picker at the top; each space has its own URL (`/s/brand-two/`), API (`/s/brand-two/api/…`), DuckDB catalog, proposals inbox and activity log. With `--allow-edit`, "＋ New space…" creates one from business templates ([below](#start-from-a-template)), blank, or as a copy of any other space. An agent's named token, or an app that connects with OAuth, can be limited to some of them (0.4.5, experimental): `lorefile token add nightly --level propose --space acme-shop`, or the boxes on the Allow page; any other space is then 404 to it, as one that isn't there. The folder is one company's **workspace**: its spaces share one login, one team, one set of tokens and connections, and each person opens the spaces the owner gives them, with a role in each ([who opens which space](#who-opens-which-space), 0.4.27, experimental).
+
+**From one space to a workspace** (0.4.27, experimental). A server started on a folder that is itself one space can't hold a second. `lorefile workspace make ./acme-co --from ./acme` moves it, once, into a new workspace folder as `acme-co/acme/`, with the login token, the team, every named token and every connection in `acme-co/.lorefile/`: everybody signs in and connects as before, and the space keeps its id, so `/s/acme/…` and every token's list still match. It copies and checks, and deletes nothing: stop the server on `./acme` first, then serve `./acme-co`, and delete `./acme` when you are happy. The library's `Workspace::make` does the same.
 
 ```bash
 lorefile serve --dir ./spaces --allow-edit     # spaces/brand-one, spaces/brand-two, …
 lorefile validate --dir ./spaces               # checks every space (for CI)
 lorefile describe Campaign --dir ./spaces --space brand-two
 ```
+
+#### Start from a template
+
+Experimental (0.4.27). When you make a space, pick what kind of business it is: **D2C brand** (you sell products online), **SaaS** (customers subscribe to your software), **Services** (managed services, consulting, retainers), **Agency** (you work for brands, and the brands have their own customers), or two of them together. The space starts with the usual entities, each with its key, their links, the business's words, a few guardrails and the questions only you can answer. No made-up company and no rows: everything is yours to rename or delete.
+
+```
+New space "sam-co", a software company that also sells managed services
+  [x] SaaS   [x] Services
+  → 14 entities (Customer and Invoice written once), 7 guardrails, 14 words
+    12 questions waiting in Needs you ("Does MRR count annual plans divided by 12?")
+    suggested packs: stripe · amplitude · crm (one click each, after)
+```
+
+- **What a template is.** Definitions only, in plain format 5 files: every template brings the core (`Customer`, `Person`, `Offer`, the words customer and currency, and a guardrail), its own entities, and the shared parts it needs (`Invoice` with the word revenue; `Engagement`, `Retainer`, `Deliverable` and `TimeEntry` for services and agencies), each written once however many templates you pick. Products, plans and services are kinds of `Offer` (`extends` with `where: {kind: …}`), so a customer can buy both a plan and a service. Revenue means what a shop takes (`Order.total`) or what is billed (`Invoice.amount`, less credit notes), never the price list. Each question is a `decided:` entry with `status: open`, so it lands in To settle and Needs you. Every key's description says to map it to your own system's id (the binding's `columns:`) or rename it, and every link says `via:`, so either is safe; where the rows live is the first thing your AI fills in. The manifest keeps the name you typed, says what the space started from (`extra: {started_from: [saas@1, services@1]}`), and that what the business does is not written yet: a question asks you for it.
+- **Copied, not linked.** A template is copied into the space; a pack stays linked (`uses:`), since it describes a tool you don't redefine. A space never changes when a template does.
+- **Suggested packs are shown, not added.** After the space is made, its home offers each one ("Use stripe"), added with a prefix where its names would meet the template's (`{ pack: stripe, prefix: Stripe }`).
+- **An empty space** (a new one, or one made before) shows "Start from a template" on its home. Picking one there suggests it as one change a person accepts; it never writes straight away, so it works under `--require-review` too.
+- **Your AI** reads `list_templates`, and suggests one with `propose_patch {op: add_template, templates: [saas, services], reason}`. That change always waits for a person, even with a `direct` token or edits allowed. On a space that has definitions, what is there wins: the answer lists what it kept (`kept: ["entity Customer"]`) and left out (`left_out: ["guardrail CORE-001 (it is about your Customer)"]`), and the new links point at your `Customer`. In a space with actions the templates' guardrails are left out too, since none of its actions would run them. The agent guidance says to offer the templates before inventing a structure, and an empty space's `summary` says so too.
+- **An agency** keeps each client brand in a space of its own (from D2C), so one client's data never sits beside another's: an agency space's home has "Add a client space". Agency and D2C brand picked together means you also sell products of your own, and the page and `list_templates` say so.
+- **Elsewhere.** `lorefile templates` lists them; `lorefile init sam-co --template saas,services`; `POST /api/spaces {name, from: "template:saas,services"}`; in Rust, `Template::list()` and `Space::create_from_templates(dir, name, &["saas"])`. An unknown name is refused with the list. How a template is laid out, and how to propose one: [templates/README.md](templates/README.md).
 
 **A space built on others** (format 4). A client space can be the shipped packs plus a shared client layer plus a few values, instead of a copy of all of them:
 
@@ -2849,7 +2972,7 @@ lorefile serve --port 7070 [--host H] [--allow-edit [--require-review]] [--no-hi
                [--menu LINK]... [--replace-item ITEM: LINK]... [--hide-item ITEM]... [--no-mcp-sessions] [--no-mcp-streams] [--max-upload-mb MB] [--no-usage]
                                web page and JSON API behind the login token, MCP over HTTP at /mcp behind the agent token;
                                OAuth for ChatGPT's and Claude's connectors on any HTTPS address;
-                               --bucket keeps one space in a Google Cloud Storage bucket (experimental);
+                               --bucket keeps a workspace of spaces in a Google Cloud Storage bucket (experimental);
                                --menu "Help=https://…" or "Your account: Billing=/account/billing" adds a link to the page's
                                side menu, after Use (a path on this site or https:// only; experimental); inside:/account/billing
                                opens it inside the page; --replace-item "how_to_use: Connect AI=inside:/account/connect-ai" and
@@ -2866,6 +2989,8 @@ lorefile sync [--status] [--keep ours|theirs|both ITEM]... [--forget] [--token-s
                                shared copy's changes and pushed, and only an item both changed is asked (exit 1 until each has
                                an answer); never a force push; --status says what it would do; --forget drops the old states
 lorefile init [path]           starter ontology, with its own git history when it is not inside a repository
+lorefile init <path> --template saas,services   a space from business templates instead (experimental)
+lorefile templates             the business templates, with what each starts a space with (experimental)
 lorefile                       on a terminal in a folder with no space: one question (blank, starter or an example), then the page
 lorefile examples [list | add <name>|<file.tar.gz> [--copy-to F] | remove <name>]   the examples; large ones are fetched only by name, checked against the SHA-256 built in
 lorefile trust [list]          every graded kind (metric, data binding, word, guardrail, entity, link, action, function,
@@ -3304,6 +3429,18 @@ team.remove("Sam")?;            // the sign-in and Sam's AI apps are refused fro
 ```
 
 `ServeOptions::require_review(true)` is `--require-review`. It binds the server's page and `/mcp`, not your app's own `Space::accept`.
+
+**Who opens which space, from your app** (0.4.27, experimental). `Access` says which spaces a person opens and their `Role` in each; `Team::add_with` and `Team::set_access` keep it in `team.json`, and a running server takes it from the next request, the person's AI apps too. `TeamRow::access` reads it back.
+
+```rust
+use lorefile::{Access, Role, Team};
+let team = Team::open("acme-co/")?;
+team.add_with("Sam", &Access::only([("acme-dev", Role::Editor)]))?;
+team.set_access("Priya", &Access::only([("acme-base", Role::Reader), ("client-globex", Role::Suggester)]))?;
+team.set_access("Kit", &Access::every(Role::Reader))?;
+```
+
+An app that signs people in itself keeps its own members list and passes each person's access with the identity it already passes, on every request: `HostCaller::new(Verified::new(&name, "acme-sign-in")?, TokenLevel::Direct).access(access)`. Lorefile applies the same rules to it as to its own people: the role table, the 404, an AI that follows its person (pass the same access for that person's AI connection, with the level it was set to), promote and approving. `HostCaller::spaces(ids)` keeps working: a space must be in both. For an app's person an Owner does what an Editor does inside Lorefile; who may change the members list is your app's rule. `Workspace::make(to, from)` is `lorefile workspace make`, and `Workspace::open(dir)` gives `rename(id, name, by)` (a suggestion), `archive(id, by)`, `restore(id, by)`, `delete(id, confirm, by)` and `archived()`.
 
 **Your app's pages in Lorefile's menu** (0.4.11, experimental). `ServeOptions::menu("Your account", [("Workspaces", "/account/workspaces"), ("Billing", "/account/billing")])` adds one more group to the page's side menu, after Use, on every screen; `--menu` is the same for the program. An address is a path on the same site or an `https://` address, and anything else is refused by `Server::start` with a sentence. A label is shown as text. Without it the page is exactly as it is.
 
