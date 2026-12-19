@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.28 (2026-12-20)
+
+The Entities list folds by area. Each area heading and sub-area heading in Build › Entities is now a button: click it, or press Enter or Space on it, to fold or open it. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.
+
+### Upgrading from 0.4.27
+
+- Nothing to do. The page's list answer for entities (`/api/list?kind=entity`) takes two optional parameters: `groups=1` adds every area's count, and `fold=` (a JSON list of area names, `["Sales", "Ops / Desk"]`) leaves those areas' entities out of the rows and says where each folded heading sits. Without them it answers as before. The other Build lists are unchanged.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **What is folded lives in this browser**, so another computer or browser opens every area.
+- The known issues of 0.4.27 still hold.
+
 ## 0.4.27 (2026-12-19)
 
 Four things, built side by side and joined as one release, each experimental. **Starting templates**: a new space starts from what kind of business it is (D2C brand, SaaS, Services, Agency, or several together), with the usual entities, keys, links, words, a few guardrails and the questions only its owner can answer; no rows and no made-up company. **Who opens which space**: a server's folder is one company's workspace, each person has a role in each space they open (Reader, Suggester, Editor, Owner), a space they can't open isn't there for them, and their AI apps follow them; a space can be renamed, archived and deleted for good. **A workspace in a bucket**: `--bucket` keeps a folder of spaces, each saving by itself. **Changing spaces on your branch**: a new space, a move, a merge or a split goes on your branch, and one Publish puts it live without ever leaving a definition in neither place. A team that limits nobody works as before. The file format is still 5, no check's verdict changes, and no W or E code is added.
