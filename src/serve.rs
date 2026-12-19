@@ -5724,6 +5724,22 @@ fn does(req: &Asked) -> Does {
     if reads { Does::Read } else { Does::Write }
 }
 
+/// Whether a read comes from somebody who can save, and so may expect to see a save they made a moment ago
+/// through another server on the same bucket (0.4.29): a person signed in on the page, or an AI or app whose
+/// key can suggest or write. A read-only key, and nobody at all, read at `LOOK`'s pace.
+fn reads_own_saves(req: &Asked, first: &Door) -> bool {
+    if req.me != Me::Nobody {
+        return true;
+    }
+    match &first.who {
+        None => false,
+        Some(Caller::Token(g)) => g.level != tokens::Level::Read,
+        Some(Caller::Connection(g)) => g.can_propose(),
+        Some(Caller::Host(g)) => g.level != tokens::Level::Read,
+        Some(Caller::Owner) => true,
+    }
+}
+
 /// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
 /// changed: an answer that leaves here was saved.
 fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
@@ -5753,6 +5769,8 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     // who asks is looked up again right before each answer, with the bucket's news in: they may have been
     // removed, here or on another server, since this request came through the door. An app's own sign-in
     // (#73) is asked once for each request, and its word stands for every try
+    // somebody who may have saved a moment ago through another server reads it here too (0.4.29)
+    let own = does == Does::Read && reads_own_saves(req, &first);
     let mut run = |_: crate::bucket::Moved| match &first.who {
         Some(Caller::Host(g)) => answer(req, Door { who: Some(Caller::Host(g.clone())), public: first.public.clone(), oauth: false }, reg, ctx),
         _ => answer_again(req, reg, ctx),
@@ -5780,6 +5798,8 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     };
     // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
+        // a person signed in on the page, or an AI whose key can suggest; a read-only key keeps LOOK's pace
+        Does::Read if own => home.read_in_now(space.as_deref(), &told, run),
         Does::Read => home.read_in(space.as_deref(), &told, run),
         Does::SignIn => home.access(&told, run),
         // every space's news in first; each of its saves brings in what came since

@@ -228,6 +228,23 @@ impl Home {
         run(seen)
     }
 
+    /// `read_in` for somebody who may have saved a moment ago through another server (0.4.29): each of the
+    /// same spaces asks the bucket now (`Book::look_now`), not only when `LOOK` has passed.
+    pub fn read_in_now<T>(&self, space: Option<&str>, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
+        if self.alone {
+            return self.first.read_now(moved, run);
+        }
+        let mut seen = self.first.look_now(moved);
+        if self.new_on_the_list() {
+            seen |= self.learn_now(moved);
+        }
+        for b in self.books_for(space) {
+            seen |= b.look_now(moved);
+        }
+        let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        run(seen)
+    }
+
     /// Somebody shows a sign-in this server doesn't know: it may be one that another server made a moment ago.
     pub fn look_soon(&self, moved: &dyn Fn(Moved)) -> Moved {
         self.first.look_soon(moved)

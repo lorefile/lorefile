@@ -296,6 +296,10 @@ impl Home {
         match *self {}
     }
 
+    pub fn read_in_now<T>(&self, _space: Option<&str>, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+        match *self {}
+    }
+
     pub fn look_soon(&self, _moved: &dyn Fn(Moved)) -> Moved {
         match *self {}
     }

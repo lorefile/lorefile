@@ -717,3 +717,26 @@ fn decided_suggestions_go_into_a_piece_a_new_server_fetches_when_asked() {
     drop((first, second, third));
     let _ = std::fs::remove_dir_all(&at);
 }
+
+/// Somebody who saves through one server and reads through the other at once sees their save (0.4.29): a
+/// read for them asks the bucket now. A plain read asks at most every `LOOK`, so in that moment it may not.
+#[test]
+fn a_save_through_one_server_is_read_at_once_through_the_other() {
+    let t = two("read-now");
+    t.a.read_in(None, &nothing, |_| ());
+    t.b.read_in(None, &nothing, |_| ());
+    let looked = std::time::Instant::now();
+    t.a.write(&nothing, |_| drop(team::add(&t.dir("a"), "Rosa").map_err(|e| e.to_string()).unwrap())).unwrap();
+    let has_rosa = || team::list(&t.dir("b")).unwrap().iter().any(|r| r.name == "Rosa");
+    // a plain read a moment after its last look asks nothing, and keeps what it had
+    t.b.read_in(None, &nothing, |_| ());
+    if looked.elapsed() < Duration::from_millis(1500) {
+        assert!(!has_rosa(), "a plain read within LOOK does not ask the bucket");
+    }
+    // a read for somebody who may have saved asks now, and brings the save in
+    t.b.read_in_now(None, &nothing, |_| ());
+    assert!(has_rosa(), "a read now has the other server's save");
+    // and again at once: nothing moved, so it costs one small question and changes nothing
+    t.b.read_in_now(None, &nothing, |_| ());
+    assert!(has_rosa());
+}

@@ -58,6 +58,12 @@ None. Every pinned verdict holds. W195 is a new warning from `validate`, never a
 - **The first words are told apart by lists and by how the space writes them**: plain words and well-known systems, and a word written as a name. A system the lists don't know, written with a capital ("rows from Recharge") and with five entities named after it, is taken for a customer; the AI suggests, and the user says no. A customer's name that nothing writes as a name (no description, binding or row says it) is not found.
 - The known issues of 0.4.28 still hold.
 
+<!-- 0.4.29 part 3 -->
+
+### Fixed
+
+- **You see your own save on any server.** On a workspace kept in a bucket with several servers, as on a hosted app, each server asks the bucket for news at most every two seconds. A person, or their AI, who saved through one server and read through another a moment later could miss their own save for up to two seconds, and an AI then saved it twice or said it wasn't there. A read by somebody who can save (a person signed in on the page, or an AI or app whose key can suggest or write) now asks the bucket first. When nothing moved, the bucket answers "the same" without sending the file. Reads by a read-only key, and by nobody in particular, keep the two-second pace. One server alone is unchanged.
+
 ## 0.4.28 (2026-12-20)
 
 The Entities list folds by area. In Build › Entities, each area heading and sub-area heading with entities in it is now a button: click it, or press Enter or Space on it, to fold or open it. A space with a single heading (one area, or none) has nothing to fold, and while a filter is typed the headings are plain. A heading says how many entities it holds and, while folded, keeps the orange count of their fields with no plain words, so nothing that needs a person hides. What is folded is kept per space in this browser; opening an entity opens its area; a typed filter shows every match unfolded. A large space pages only the areas that are open. The file format is still 5, no check's verdict changes, and no W or E code is added.
