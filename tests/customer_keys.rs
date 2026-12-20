@@ -816,7 +816,9 @@ fn a_key_making_key_whose_spaces_were_taken_off_says_no_space() {
     while find("key_maker_revoked", "narrow").is_none() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(find("key_maker_made", "every").map(|e| e["spaces"].clone()), Some(Json::Null), "{:?}", seen.lock().unwrap());
+    // `null` written, not left out: a webhook reads the field either way
+    let every = find("key_maker_made", "every").unwrap_or_else(|| panic!("{:?}", seen.lock().unwrap()));
+    assert_eq!(every.as_object().and_then(|o| o.get("spaces")), Some(&Json::Null), "{}", every);
     assert_eq!(find("key_maker_made", "narrow").map(|e| e["spaces"].clone()), Some(json!(["customer-northwind"])));
     assert_eq!(find("key_maker_revoked", "narrow").map(|e| e["spaces"].clone()), Some(json!([])));
 }

@@ -2158,9 +2158,10 @@ pub enum Event {
         /// When.
         at: String,
     },
-    /// \[experimental\] A customer key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2): by a key-making
-    /// key on `/api/keys`, by the owner on the page, or on the command line. It is the workspace's: [`Event::space`] is
-    /// `None`, and the space it reads is named here. A line in `team-log.jsonl` too. Never the key itself.
+    /// \[experimental\] A customer key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2), through a
+    /// running server: by a key-making key on `/api/keys`, or by the owner on the page. The command line and the library
+    /// write the line in `team-log.jsonl` only, as no server is there to send an event. It is the workspace's:
+    /// [`Event::space`] is `None`, and the space it reads is named here. Never the key itself.
     #[non_exhaustive]
     KeyMade {
         /// The key's name.
