@@ -1075,8 +1075,10 @@ class TokenRow:
 
     acts_as: Optional[str]
     created: str
+    kind: Optional[str]
     last_used: Optional[str]
     level: TokenLevel
+    made_by: Optional[str]
     name: str
     person: Optional[str]
     private: bool
@@ -1089,8 +1091,10 @@ class TokenRow:
         return cls(
             acts_as=d["acts_as"],
             created=d["created"],
+            kind=d["kind"],
             last_used=d["last_used"],
             level=TokenLevel(d["level"]),
+            made_by=d["made_by"],
             name=d["name"],
             person=d["person"],
             private=d["private"],
@@ -1103,8 +1107,10 @@ class TokenRow:
         out: Dict[str, Any] = {}
         out["acts_as"] = self.acts_as
         out["created"] = self.created
+        out["kind"] = self.kind
         out["last_used"] = self.last_used
         out["level"] = self.level.value
+        out["made_by"] = self.made_by
         out["name"] = self.name
         out["person"] = self.person
         out["private"] = self.private

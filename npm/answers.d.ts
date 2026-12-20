@@ -311,8 +311,10 @@ export interface Template {
 export interface TokenRow {
   acts_as: string | null;
   created: string;
+  kind: string | null;
   last_used: string | null;
   level: TokenLevel;
+  made_by: string | null;
   name: string;
   person: string | null;
   private: boolean;
