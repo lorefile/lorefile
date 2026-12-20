@@ -188,7 +188,10 @@ fn a_key_making_key_made_on_one_server_works_on_another_and_its_revoke_holds() {
     for srv in [&a, &bb] {
         assert_eq!(srv.tool(&key, "summary", json!({})).0, 200);
     }
-    // and the team's log, everywhere, has both lines
-    let log = fs::read_to_string(s.join("a/.lorefile/team-log.jsonl")).unwrap_or_default() + &fs::read_to_string(s.join("b/.lorefile/team-log.jsonl")).unwrap_or_default();
+    // and the team's log in the bucket has both lines: the make from the first server, the revoke from the second (the
+    // 0.4.30 engineer review: each server's own copy alone would not show it went through the bucket)
+    let first = current(&b, "acme/current.json");
+    let at = first["files"]["team-log.jsonl"].as_str().unwrap_or_else(|| panic!("no team log in the bucket: {}", first)).to_string();
+    let log = String::from_utf8(b.files()[&format!("acme/{}", at)].clone()).unwrap();
     assert!(log.contains("made the key-making key onboarding, for globex") && log.contains("revoked the key-making key onboarding, for globex"), "{}", log);
 }

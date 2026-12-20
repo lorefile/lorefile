@@ -876,7 +876,7 @@ pub const EMBEDDED_READ_ONLY: &str = "this server only reads: the app that runs 
 pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
 /// What a customer key is told instead (customer keys, Part 3.1): it never reads a private definition, and nothing a
 /// person does changes that, so it is never told how somebody could allow it.
-pub const CUSTOMER_PRIVATE_REFUSED: &str = "include_private is never allowed with this key: this is the answer without private definitions. This key reads no private definition, and no setting changes that.";
+pub const CUSTOMER_PRIVATE_REFUSED: &str = "include_private is never allowed on this connection: this is the answer without private definitions. This connection reads no private definition, and no setting changes that.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
 /// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
@@ -2231,7 +2231,7 @@ impl<'a> Server<'a> {
             if t == PRIVATE_REFUSED {
                 c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
             } else if t.contains(ASK) || t.contains(crate::private::MAYBE_PRIVATE) {
-                c["text"] = json!(t.replace(ASK, "This key never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "If it may be private, this key can't read it."));
+                c["text"] = json!(t.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition."));
             }
         }
         r
@@ -4945,6 +4945,15 @@ impl Hub<'_> {
         if !self.may_suggest_somewhere() {
             if let Some(a) = tools.as_array_mut() {
                 a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+            }
+        }
+        // a customer key never reads a private definition, and no setting changes that: it is never offered the argument,
+        // whose description says how a person could allow it (the 0.4.30 reviews). Sent anyway, it is answered without them
+        if self.customer {
+            for t in tools.as_array_mut().into_iter().flatten() {
+                if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+                    p.remove("include_private");
+                }
             }
         }
         // a person's own AI is told where its saves go (My branch, Part 6)

@@ -298,7 +298,7 @@ POST /api/keys/preview             {"space": …, "tools": …}: what a key woul
 POST /api/keys/globex/revoke       → 200; the key's next call is 401
 ```
 
-The page's part, built after 0.4.29 for an owner with no command line (an app that runs Lorefile on a host without one): the owner alone, with the page's cookie and write header, never a bearer, a key-making key's own included.
+The page's part, built in 0.4.30 for an owner with no command line (an app that runs Lorefile on a host without one): the owner alone, with the page's cookie and write header, never a bearer, a key-making key's own included.
 
 ```
 POST /api/keys/makers              {"name": "acme-onboarding"}, optional "spaces": [...]  → the key, once
@@ -310,7 +310,7 @@ GET  /api/keys                     gains "makers" for the owner: name, spaces, m
 - **Its own reach.** Like any token (access per space, #78), it may be given `--space` ids, and then it makes keys for those spaces only. With none, it makes keys for every space that isn't internal (Part 4).
 - **The one exception to "a bearer never writes."** The 0.3.6 review's M5 refused every page write that carries a bearer token, so that an AI holding its token can never accept a change. `/api/keys` takes a bearer, but only a key-making key's, and a key-making key is not an AI's: it can't propose, accept or read. Every other route keeps M5 as it is.
 - **The owner** can do the same from the page (Settings › Connections › Customer keys), and from the command line.
-- **Every make and revoke** is a line in the team log (who, when, which key, which space) and an event, `key_made` or `key_revoked`.
+- **Every make and revoke** is a line in the team log (who, when, which key, which space) and, through a running server, an event: `key_made` or `key_revoked`, and for a key-making key (0.4.30) `key_maker_made` or `key_maker_revoked`.
 - **Revoking the key-making key** doesn't revoke the customer keys it made, so changing the operator's onboarding secret never cuts a customer off.
 
 ### 3.3 What would this key see?

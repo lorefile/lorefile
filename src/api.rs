@@ -2184,15 +2184,17 @@ pub enum Event {
         /// When.
         at: String,
     },
-    /// \[experimental\] A key-making key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2): by the owner on
-    /// the page (`POST /api/keys/makers`), on the command line or with the library. It is the workspace's:
-    /// [`Event::space`] is `None`. A line in `team-log.jsonl` too. Never the key itself.
+    /// \[experimental\] A key-making key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2) by the owner,
+    /// through a running server: the page or `POST /api/keys/makers`. The command line and the library write the line in
+    /// `team-log.jsonl` only, as no server is there to send an event. It is the workspace's: [`Event::space`] is `None`.
+    /// Never the key itself.
     #[non_exhaustive]
     KeyMakerMade {
         /// The key's name.
         key: String,
-        /// The spaces it makes customer keys for, by id; empty: every space that isn't internal.
-        spaces: Vec<String>,
+        /// The spaces it makes customer keys for, by id; `None` (`null`): every space that isn't internal; an empty
+        /// list: none (its spaces were all taken off its list).
+        spaces: Option<Vec<String>>,
         /// Who made it: the owner.
         by: Actor,
         /// When.
@@ -2204,8 +2206,9 @@ pub enum Event {
     KeyMakerRevoked {
         /// The key's name.
         key: String,
-        /// The spaces it made customer keys for, by id; empty: every space that isn't internal.
-        spaces: Vec<String>,
+        /// The spaces it made customer keys for, by id; `None` (`null`): every space that isn't internal; an empty
+        /// list: none (its spaces were all taken off its list).
+        spaces: Option<Vec<String>>,
         /// Who revoked it.
         by: Actor,
         /// When.

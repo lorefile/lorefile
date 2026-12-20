@@ -486,6 +486,13 @@ pub fn add_customer(root: &Path, name: &str, space: &str, tools: &[String], made
 pub fn add_key_maker(root: &Path, name: &str, spaces: &[String]) -> Result<String, Fail> {
     name_ok(name).map_err(Fail::Refused)?;
     let spaces = known_spaces(root, spaces).map_err(Fail::Refused)?;
+    // a space no customer key may read is no space for a key-making key either: it could make no key there (the 0.4.30
+    // reviews). Every customer key it makes is checked again when it is made
+    for id in spaces.iter().flatten() {
+        if let Some(why) = crate::keys::refusal(root, id, crate::keys::Asker::Owner) {
+            return Err(Fail::Refused(format!("a key-making key for {} could make no customer key there: {}", id, why)));
+        }
+    }
     change(root, |tokens| {
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));

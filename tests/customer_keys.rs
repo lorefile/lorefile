@@ -274,6 +274,9 @@ fn an_internal_space_is_never_read_and_a_key_built_on_one_is_paused() {
     assert_eq!((r.status, r.json()["error"].as_str().unwrap()), (409, "customer-initech builds on a space marked internal: a customer key can't read it"), "{}", r.body);
     let owner = Tokens::open(&f.0).unwrap().add("initech", &TokenSpec::customer("customer-initech"));
     assert!(owner.as_ref().is_err_and(|e| e.to_string().contains("customer-initech builds on acme (through customer-mid), which is internal")), "{:?}", owner);
+    // a key-making key that reaches Globex alone, made while Globex reads no internal space (one for a space built on
+    // an internal one is refused: it could make no key there)
+    let narrow = Tokens::open(&f.0).unwrap().add("globex-only", &TokenSpec::makes_keys().spaces(["customer-globex"])).unwrap();
     // Globex's space comes to build on acme: its key is paused, with why
     let manifest = f.0.join("customer-globex/ontology.yaml");
     let was = fs::read_to_string(&manifest).unwrap();
@@ -284,7 +287,6 @@ fn an_internal_space_is_never_read_and_a_key_built_on_one_is_paused() {
     assert!(!paused.body.to_ascii_lowercase().contains("lorefile") && !paused.body.contains("acme"), "{}", paused.body);
     // the preview says so too, and a key-making key that reaches Globex alone reads nothing of acme: not its name, its
     // areas, its counts or its private ones
-    let narrow = Tokens::open(&f.0).unwrap().add("globex-only", &TokenSpec::makes_keys().spaces(["customer-globex"])).unwrap();
     for bearer in [maker.as_str(), narrow.as_str()] {
         let sees = with(addr, bearer, "GET", "/api/keys/globex", None);
         assert!(sees.json()["paused"].as_str().is_some(), "{}", sees.body);
@@ -692,7 +694,7 @@ fn a_customer_key_asking_for_private_definitions_is_told_it_never_reads_them() {
         let r = call(addr, &key, tool, args);
         assert_eq!(r.status, 200, "{}", r.body);
         let said = r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n");
-        assert!(said.contains("include_private is never allowed with this key") && said.contains("no setting changes that"), "{}: {}", tool, said);
+        assert!(said.contains("include_private is never allowed on this connection") && said.contains("no setting changes that"), "{}: {}", tool, said);
         assert!(!said.contains("--private") && !said.contains("A person can allow it") && !said.contains("May read private definitions") && !said.contains("on a local connection"), "{}: {}", tool, said);
     }
     // a named token that may not read them is still told how a person can allow it
@@ -702,5 +704,175 @@ fn a_customer_key_asking_for_private_definitions_is_told_it_never_reads_them() {
     // and the bearer /api/keys refuses is told where the owner makes a key-making key, the page included
     let r = with(addr, &ai, "GET", "/api/keys", None);
     assert_eq!(r.status, 401);
-    assert!(r.json()["error"].as_str().unwrap().contains("POST /api/keys/makers") && r.json()["error"].as_str().unwrap().contains("Make a key-making key"), "{}", r.body);
+    assert!(r.json()["error"].as_str().unwrap().contains("Make a key-making key") && r.json()["error"].as_str().unwrap().contains("--makes-keys"), "{}", r.body);
+    // a customer key may be the one told: the product isn't named (the 0.4.30 reviews)
+    let told = with(addr, &key, "GET", "/api/keys", None);
+    assert_eq!(told.status, 401);
+    assert!(!told.body.to_lowercase().contains("lorefile"), "{}", told.body);
+    // nor is a customer key offered `include_private`, whose words say how a person could allow it
+    let listed = mcp(addr, &key, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    let tools = listed.json()["result"]["tools"].as_array().cloned().unwrap_or_default();
+    assert!(!tools.is_empty(), "{}", listed.body);
+    for tool in &tools {
+        assert!(tool["inputSchema"]["properties"].get("include_private").is_none(), "{} offers include_private", tool["name"]);
+    }
+    // what it is told without one: the new words, never the product's name
+    let unknown = call(addr, &key, "describe", json!({ "name": "Nothing" })).body;
+    assert!(unknown.contains("It may be private: this connection reads no private definition."), "{}", unknown);
+    let summary = call(addr, &key, "summary", json!({})).body;
+    assert!(summary.contains("This connection never reads private definitions."), "{}", summary);
+    assert!(!summary.to_lowercase().contains("lorefile") && !unknown.to_lowercase().contains("lorefile"));
+    // a named token that may not read them is still offered the argument
+    let theirs = mcp(addr, &ai, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert!(theirs.json()["result"]["tools"].as_array().unwrap().iter().any(|t| t["inputSchema"]["properties"].get("include_private").is_some()), "{}", theirs.body);
+}
+
+/// A customer key named `makers` (0.4.30 reviews): `GET /api/keys/makers` still says what it sees, as in 0.4.29, to the
+/// key-making key and to the owner. Only a POST is the key-making keys' own route, and any bearer sent there, whichever
+/// it is, is told no bearer makes or revokes one.
+#[test]
+fn a_customer_key_named_makers_is_still_shown_and_the_makers_route_takes_no_bearer() {
+    let f = acme("named-makers");
+    let server = start(&f);
+    let addr = server.addr();
+    let m = maker(&f);
+    let made = with(addr, &m, "POST", "/api/keys", Some(json!({ "name": "makers", "space": "customer-globex" })));
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = made.json()["key"].as_str().unwrap().to_string();
+    let theirs = with(addr, &m, "GET", "/api/keys/makers", None);
+    assert_eq!((theirs.status, theirs.json()["space"].as_str()), (200, Some("customer-globex")), "{}", theirs.body);
+    let cookie = owner_cookie(&server);
+    let owners = on_page(addr, &cookie, "GET", "/api/keys/makers", None, &[]);
+    assert_eq!((owners.status, owners.json()["space"].as_str()), (200, Some("customer-globex")), "{}", owners.body);
+    // any bearer on the key-making keys' own route: no bearer at all, whichever
+    for bearer in [m.as_str(), AGENT, LOGIN, key.as_str(), "lft_not_a_key_at_all_0000000000000000"] {
+        for path in ["/api/keys/makers", "/api/keys/makers/acme-onboarding/revoke"] {
+            let r = with(addr, bearer, "POST", path, Some(json!({ "name": "sneaky" })));
+            assert_eq!(r.status, 403, "{} {}: {}", path, &bearer[..8], r.body);
+            assert!(r.json()["error"].as_str().unwrap().contains("never with a bearer"), "{}", r.body);
+        }
+    }
+    assert!(token_names(&f).contains(&"acme-onboarding".to_string()) && !token_names(&f).contains(&"sneaky".to_string()));
+    // and the customer key named `makers` is revoked as any customer key is
+    assert_eq!(with(addr, &m, "POST", "/api/keys/makers/revoke", Some(json!({}))).status, 200);
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 401);
+}
+
+/// A key-making key may be kept to no internal space, nor one built on it (0.4.30 reviews): it could make no key there.
+/// On the page, in any spelling, and with the library alike.
+#[test]
+fn a_key_making_key_is_never_kept_to_an_internal_space() {
+    let f = acme("maker-internal");
+    let server = start(&f);
+    let addr = server.addr();
+    let cookie = owner_cookie(&server);
+    for spaces in [json!(["acme"]), json!(["ACME"]), json!(["customer-globex", "acme"])] {
+        let r = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "inside", "spaces": spaces })), &[]);
+        assert_eq!(r.status, 409, "{}: {}", spaces, r.body);
+        assert!(r.json()["error"].as_str().unwrap().contains("could make no customer key there"), "{}", r.body);
+    }
+    assert!(Tokens::open(&f.0).unwrap().add("inside", &TokenSpec::makes_keys().spaces(["acme"])).is_err());
+    // a space built on it: marking customer-base internal closes the customer spaces built on it too
+    Workspace::open(&f.0).unwrap().set_internal("customer-base", true, "Dana").unwrap();
+    let r = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "inside", "spaces": ["customer-globex"] })), &[]);
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(!token_names(&f).contains(&"inside".to_string()));
+}
+
+/// A key-making key whose spaces were all taken off its list (`tokens::drop_space` leaves an empty one) reaches no space,
+/// and its row, its log line and its event say so, never "every space" (0.4.30 reviews). The events tell the two apart:
+/// `spaces` is `null` for every space that isn't internal, a list for its own, and an empty list for none.
+#[test]
+fn a_key_making_key_whose_spaces_were_taken_off_says_no_space() {
+    let f = acme("maker-emptied");
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<Json>>> = Default::default();
+    let keep = seen.clone();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).on_event(std::sync::Arc::new(move |e: &lorefile::Event| keep.lock().unwrap().push(serde_json::to_value(e).unwrap())))).unwrap();
+    let addr = server.addr();
+    let cookie = owner_cookie(&server);
+    assert_eq!(on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "every" })), &[]).status, 200);
+    assert_eq!(on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "narrow", "spaces": ["customer-northwind"] })), &[]).status, 200);
+    // its one space taken off its list, as a new space of that id with "listed": "clear" does
+    let at = f.0.join(".lorefile/tokens.json");
+    let mut file: Json = serde_json::from_str(&fs::read_to_string(&at).unwrap()).unwrap();
+    for t in file["tokens"].as_array_mut().unwrap() {
+        if t["name"] == "narrow" {
+            t["spaces"] = json!([]);
+        }
+    }
+    fs::write(&at, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+    let listed = on_page(addr, &cookie, "GET", "/api/keys", None, &[]).json();
+    let row = listed["makers"].as_array().unwrap().iter().find(|m| m["name"] == "narrow").cloned().unwrap();
+    assert_eq!(row["spaces"], json!([]), "{}", listed);
+    // it makes no key anywhere
+    let gone = on_page(addr, &cookie, "POST", "/api/keys/makers/narrow/revoke", Some(json!({})), &[]);
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(log.contains("revoked the key-making key narrow, for no space: its spaces were taken off its list"), "{}", log);
+    assert!(!log.contains("revoked the key-making key narrow, for every space"), "{}", log);
+    // the events, as a webhook reads them
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let find = |kind: &str, key: &str| seen.lock().unwrap().iter().find(|e| e["kind"] == kind && e["key"] == key).cloned();
+    while find("key_maker_revoked", "narrow").is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(find("key_maker_made", "every").map(|e| e["spaces"].clone()), Some(Json::Null), "{:?}", seen.lock().unwrap());
+    assert_eq!(find("key_maker_made", "narrow").map(|e| e["spaces"].clone()), Some(json!(["customer-northwind"])));
+    assert_eq!(find("key_maker_revoked", "narrow").map(|e| e["spaces"].clone()), Some(json!([])));
+}
+
+/// A server with no login (`--no-auth`), where everybody who reaches it is the owner, makes no key over HTTP (the 0.4.30
+/// security review): neither a key-making key nor the owner's customer key, which would go on working once the server
+/// has a login. A revoke still works, and so does a key-making key's own `POST /api/keys`.
+#[test]
+fn a_server_with_no_login_makes_no_key_over_http() {
+    let f = acme("no-auth");
+    let lib = Tokens::open(&f.0).unwrap();
+    let kept = lib.add("kept-maker", &TokenSpec::makes_keys()).unwrap();
+    lib.add("old-maker", &TokenSpec::makes_keys()).unwrap();
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _child = Child(
+        std::process::Command::new(env!("CARGO_BIN_EXE_lorefile"))
+            .args(["serve", "--dir", f.0.to_str().unwrap(), "--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--no-auth"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+    // up when it answers in HTTP: a socket that only connected (even to itself) is not the server
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let up = || {
+        let Ok(mut s) = TcpStream::connect(addr) else { return false };
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = s.write_all(format!("GET /api/auth HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{}\r\n\r\n", port).as_bytes());
+        let mut b = String::new();
+        let _ = s.read_to_string(&mut b);
+        b.starts_with("HTTP/1.")
+    };
+    while !up() {
+        assert!(std::time::Instant::now() < deadline, "the server never answered");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let page = [("X-Lorefile", "page"), ("X-Lorefile-Me", "Dana"), ("Content-Type", "application/json")];
+    let r = http(addr, "POST", "/api/keys/makers", &page, &json!({ "name": "open" }).to_string());
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.json()["error"].as_str().unwrap().contains("--no-auth"), "{}", r.body);
+    let r = http(addr, "POST", "/api/keys", &page, &json!({ "name": "g", "space": "customer-globex" }).to_string());
+    assert_eq!(r.status, 409, "{}", r.body);
+    // a revoke is safe anywhere
+    let r = http(addr, "POST", "/api/keys/makers/old-maker/revoke", &page, "{}");
+    assert_eq!(r.status, 200, "{}", r.body);
+    // a key-making key made where there was a login still makes customer keys
+    let r = with(addr, &kept, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex" })));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let names = token_names(&f);
+    assert!(!names.contains(&"open".to_string()) && !names.contains(&"g".to_string()) && !names.contains(&"old-maker".to_string()) && names.contains(&"globex".to_string()), "{:?}", names);
 }

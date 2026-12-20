@@ -483,11 +483,13 @@ pub fn told(root: &Path, by: &str, key: &str, space: &str, made: bool) {
     crate::events::emit(root, if made { crate::events::key_made(key, space, by) } else { crate::events::key_revoked(key, space, by) }); // event: the team's log has the line
 }
 
-/// The spaces a key-making key makes customer keys for, in words: its own list, or every space that isn't internal.
+/// The spaces a key-making key makes customer keys for, in words: its own list, every space that isn't internal (no
+/// list), or no space (a list its spaces were all taken from, `tokens::drop_space`).
 pub fn maker_reach_words(spaces: Option<&[String]>) -> String {
     match spaces {
-        Some(l) if !l.is_empty() => l.join(", "),
-        _ => "every space that isn't internal".to_string(),
+        Some([]) => "no space: its spaces were taken off its list".to_string(),
+        Some(l) => l.join(", "),
+        None => "every space that isn't internal".to_string(),
     }
 }
 
@@ -498,7 +500,7 @@ pub fn told_maker(root: &Path, by: &str, key: &str, spaces: Option<&[String]>, m
     let said = if made { format!("made the key-making key {}, for {}", key, reach) } else { format!("revoked the key-making key {}, for {}", key, reach) };
     let ids = spaces.map(<[String]>::to_vec).unwrap_or_default();
     crate::team::log_line(root, by, "", &ids, &said);
-    crate::events::emit(root, if made { crate::events::key_maker_made(key, &ids, by) } else { crate::events::key_maker_revoked(key, &ids, by) }); // event: the team's log has the line
+    crate::events::emit(root, if made { crate::events::key_maker_made(key, spaces, by) } else { crate::events::key_maker_revoked(key, spaces, by) }); // event: the team's log has the line
 }
 
 /// The line and the event for whatever a revoke took out (`tokens::revoke_said`): a customer key or a key-making key.

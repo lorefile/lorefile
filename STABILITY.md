@@ -677,8 +677,8 @@ keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              token add --customer` and `--makes-keys`, `lorefile token
              preview`, `lorefile space internal`, the page's `/api/keys`
              routes and their answers (`key`, `sees`, `warnings`, the
-             preview's keys and `lines`), and since the release after
-             0.4.29 `/api/keys/makers` and its `/revoke`, their answers
+             preview's keys and `lines`), and since 0.4.30
+             `/api/keys/makers` and its `/revoke`, their answers
              (`key`, `spaces`, `says`) and `makers` on `GET /api/keys`,
              with the events `key_maker_made` and `key_maker_revoked`
              (`Event::KeyMakerMade`, `Event::KeyMakerRevoked`); `internal`,
