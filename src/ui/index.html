@@ -9336,7 +9336,7 @@ function refsReviewHtml(r){
   const items = R.items || [];
   const uses = R.uses || R.count;
   const more = uses > items.length ? `<div class="hint">and cited ${fmtN(uses - items.length)} more times</div>` : '';
-  // each file or link once (0.4.18), with every thing it is cited on under it: "Brand REDVANLY", not "the row redvanly"
+  // each file or link once (0.4.18), with every thing it is cited on under it: "Brand ACME", not "the row acme"
   const groups = [];
   items.forEach((x, i) => { const g = x.group == null ? 'i' + i : x.group; let at = groups.find(e => e.g === g); if (!at) { at = { g, list: [] }; groups.push(at); } at.list.push(x); });
   const said = (x) => `${refUse(x)}: ${x.statement || ''}`;
@@ -9350,7 +9350,7 @@ function refsReviewHtml(r){
   };
   return `<div class="rv-note rv-refs"><span aria-hidden="true">↗</span><span><b>${esc(cap(R.words || ''))}</b><div class="refs">${groups.map(e => card(e.list)).join('')}</div>${more}<div class="ref-kept"><span class="tag plain small">In your storage</span>${info('where references are kept', esc((R.note || REFS_KEPT) + ' Open one to check it before you accept.'))}</div></span></div>`;
 }
-// what a citation is on, as a person reads it: "Brand redvanly", "Client", "Order.status", "source shop" (0.4.18)
+// what a citation is on, as a person reads it: "Brand acme", "Client", "Order.status", "source shop" (0.4.18)
 function refUse(x){
   const a = String(x.about || '');
   if (x.on === 'row') { const i = a.indexOf(':'); return i > 0 ? `${labelOf(a.slice(0, i))} ${a.slice(i + 1)}` : a; }

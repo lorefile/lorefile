@@ -1621,7 +1621,7 @@ const SYSTEM_WORDS: &[&str] = &[
 ///   name. The space writes the word as a name (`NameUse`): with a capital in the middle of a sentence more often
 ///   than in lower case, or never in lower case and in the dataset those entities read or in a row (a client's row
 ///   `acme`), so `GateAssignment` beside "one gate assignment" stays quiet; and a word the space writes as its own
-///   ("our Insights product", "Insights, our …", "Stella's own", a name in the space's own description) is the
+///   ("our Insights product", "Insights, our …", "Lumen's own", the name the space's own description opens with as somebody's: "Lumen's …") is the
 ///   business, never a customer. The space holds other entities too: a space of one customer's entities is that
 ///   customer's space.
 /// - Two such words (each written as a name), each starting two of the space's entities or more, with an entity
@@ -1841,7 +1841,7 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
 /// lower case), and in its rows. Read from what nobody but its own people may see is left out: the descriptions of
 /// the space, its areas, its own sources, and its own entities and their fields, and the rows of those entities
 /// (the first `NAME_ROWS`). Words in backticks are code, never counted. A word the space writes as its own ("our
-/// Insights product", "Insights, our …", "Stella's own", or a name in the space's own description) is the business's
+/// Insights product", "Insights, our …", "Lumen's own", or the name the space's own description opens with as somebody's: "Lumen's …") is the business's
 /// (`ours`). Linear in the space.
 struct NameUse {
     capital: HashMap<String, usize>,
@@ -1857,7 +1857,9 @@ impl NameUse {
     fn of(ont: &Ontology, set: &crate::private::PrivateSet, own: &[&crate::schema::TypeDef], hidden: &[bool], words: &HashSet<String>) -> NameUse {
         let mut u = NameUse { capital: HashMap::new(), lower: HashMap::new(), in_rows: HashSet::new(), ours: HashSet::new() };
         use crate::private::Kind as P;
-        // the space's own description names the business: its names there are the business's
+        // the space's own description names the business: a name it opens with as somebody's ("Lumen's analytics
+        // workspace") is the business's. Never another name in it: "the tables Acme sends us" or "with Acme's tables
+        // for now" names a customer (0.4.29 re-checks)
         u.read(&ont.manifest.description, words, true);
         for d in ont.manifest.domains.iter().filter(|d| !set.is_private(P::Area, &d.name)) {
             u.read(&d.description, words, false);
@@ -1882,7 +1884,8 @@ impl NameUse {
     }
 
     /// Counts each word of `words` in `text`: with a capital, when it is not the first of a sentence; in lower case.
-    /// One the text writes as the business's own goes in `ours`; with `space`, every name it writes does.
+    /// One the text writes as the business's own goes in `ours`; with `space` (the space's own description), so does
+    /// the name it opens with as somebody's (`Lumen's analytics workspace`).
     fn read(&mut self, text: &str, words: &HashSet<String>, space: bool) {
         let raws: Vec<&str> = text.split_whitespace().collect();
         let bare = |raw: &str| raw.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
@@ -1898,9 +1901,9 @@ impl NameUse {
                 if words.contains(&f) {
                     let lower = t.chars().next().is_some_and(char::is_lowercase);
                     let (prev, next) = (k.checked_sub(1).map(|j| bare(raws[j])), raws.get(k + 1).map(|n| bare(n)));
-                    // "our Insights product", "Insights, our analytics product", "Stella's own"
+                    // "our Insights product", "Insights, our analytics product", "Lumen's own"
                     let own = prev.as_deref() == Some("our") || (tail.ends_with(',') && next.as_deref() == Some("our")) || (possessive && next.as_deref() == Some("own"));
-                    if own || (space && !lower) {
+                    if own || (space && possessive && !lower && k == 0) {
                         self.ours.insert(f.clone());
                     }
                     if lower {
@@ -1915,7 +1918,7 @@ impl NameUse {
     }
 
     /// Whether `word` reads as somebody's name, never the business's own: written with a capital more often than in
-    /// lower case, or never in lower case and in where `members` read (a schema, dataset or database) or in a row.
+    /// lower case, or never in lower case and in where `members` read (a schema, dataset, catalog or database) or in a row.
     fn names_someone<'a>(&self, word: &str, members: impl Iterator<Item = &'a crate::schema::TypeDef>, ont: &Ontology) -> bool {
         if self.ours.contains(word) {
             return false;
@@ -2415,7 +2418,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
-        "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
+        "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,

@@ -98,7 +98,7 @@ fn five_entities_named_after_one_customer_beside_the_rest_are_said_once() {
 fn the_fix_suggests_the_layout_and_names_the_ops() {
     let d = super::Diag { level: super::Level::Warning, code: "W195", message: String::new(), file: String::new(), subject: None, pair: None };
     let fix = super::fix_for(&d).unwrap();
-    for part in ["Tell the user", "change nothing unless they agree", "one internal space", "`Orders`, not `AcmeOrders`", "`{{customer_tables}}`", "its schema, dataset or database", "a `default:` that names no customer", "so the base still validates alone", "kind of one shared entity (`extends`", "`uses: [{ space: <base> }]`", "`split_space", "`move", "Never an add in one space and a delete in another", "don't ask again"] {
+    for part in ["Tell the user", "change nothing unless they agree", "one internal space", "`Orders`, not `AcmeOrders`", "`{{customer_tables}}`", "its schema, dataset, catalog or database", "a `default:` that names no customer", "so the base still validates alone", "kind of one shared entity (`extends`", "`uses: [{ space: <base> }]`", "`split_space", "`move", "Never an add in one space and a delete in another", "don't ask again"] {
         assert!(fix.contains(part), "{:?} in {}", part, fix);
     }
     assert!(!super::agent_fixes(&d), "the agent suggests it: it never fixes it by itself");
@@ -273,6 +273,11 @@ fn the_business_own_side_is_quiet() {
     let mut files = six("Lumen", &named);
     files[0].1 = "name: analytics\nformat: 5\ndescription: Lumen's analytics workspace, with its users and their sessions.\n".into();
     assert!(said(&borrowed(&files)).is_empty(), "named by the space's own description");
+    // a name the description gives without saying it is the business's is a customer's like any other (0.4.29 re-check)
+    files[0].1 = "name: analytics\nformat: 5\ndescription: Our analytics work, with the tables Lumen sends us.\n".into();
+    assert_eq!(said(&borrowed(&files)).len(), 1, "a customer the description names is still a customer");
+    files[0].1 = "name: analytics\nformat: 5\ndescription: Agency ops, with Lumen's tables for now.\n".into();
+    assert_eq!(said(&borrowed(&files)).len(), 1, "only the name the description opens with is the business's");
 }
 
 /// Every shipped example and pack (and the demos) holds no W195: none of them mixes one customer's definitions

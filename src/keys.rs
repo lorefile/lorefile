@@ -158,7 +158,7 @@ fn read_space(root: &Path, id: &str) -> Result<Read, String> {
         .sources
         .values()
         .map(|s| {
-            let at: Vec<String> = ["account", "project", "database", "dataset", "schema", "warehouse"].iter().filter_map(|k| s.config.get(*k).or_else(|| s.extra.get(*k)).and_then(|v| v.as_str()).map(str::to_string)).filter(|v| !v.trim().is_empty()).collect();
+            let at: Vec<String> = ["account", "project", "catalog", "database", "dataset", "schema", "warehouse"].iter().filter_map(|k| s.config.get(*k).or_else(|| s.extra.get(*k)).and_then(|v| v.as_str()).map(str::to_string)).filter(|v| !v.trim().is_empty()).collect();
             let place = if !at.is_empty() {
                 at.join(".")
             } else if let Some(server) = &s.server {
@@ -352,7 +352,8 @@ pub fn own_words(dir: &Path) -> Vec<String> {
 pub fn nameless(j: &mut Json, own: &[String]) {
     match j {
         Json::String(s) => {
-            if s.to_ascii_lowercase().contains("lorefile") {
+            // a value that is one of the space's own texts, whole, is the space's: left as written
+            if s.to_ascii_lowercase().contains("lorefile") && !own.iter().any(|w| w == s) {
                 *s = plain_text(s, own);
             }
         }
@@ -379,10 +380,13 @@ fn plain_text(s: &str, own: &[String]) -> String {
             return serde_json::to_string_pretty(&inner).unwrap_or_default();
         }
     }
-    // each of the space's own words held aside, as a mark no rule below reads, then put back
+    // each of the space's own words held aside, as a mark no rule below reads, then put back. Never the bare name
+    // (a glossary term `Lorefile`, a dataset `lorefile`): held inside a longer text, it would keep Lorefile's own
+    // sentences around it as they are (the 0.4.29 security re-check). Such a value, whole, stays as it is (`nameless`)
     let mut held: Vec<&str> = Vec::new();
     let mut out = s.to_string();
-    for w in own.iter().filter(|w| !w.is_empty() && s.contains(w.as_str())) {
+    let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).eq_ignore_ascii_case("lorefile");
+    for w in own.iter().filter(|w| !w.is_empty() && !bare(w) && s.contains(w.as_str())) {
         out = out.replace(w.as_str(), &format!("\u{E000}{}\u{E001}", held.len()));
         held.push(w);
     }
@@ -523,6 +527,17 @@ mod tests {
         let back: Json = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!((back["name"].as_str(), back["sql"].as_str(), back["description"].as_str()), (Some("LorefileSync"), Some("select total from lorefile.orders"), Some("We moved off Lorefile in May.")));
         assert_eq!(back["note"], "LorefileSync: This recipe is kept with the definitions; it is never run here.");
+        // the bare name among the space's own words (a glossary term `Lorefile`): the term stays as written, and
+        // Lorefile's own sentences still lose the name (the 0.4.29 security re-check)
+        let own = vec!["Lorefile".to_string(), "lorefile".to_string()];
+        let answer = json!({ "term": "Lorefile", "schema": "lorefile", "note": "Lorefile keeps this recipe. It never runs it.", "how": "Lorefile does not fetch the rows; use your own tools." });
+        let mut j = json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&answer).unwrap() }] });
+        nameless(&mut j, &own);
+        let back: Json = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((back["term"].as_str(), back["schema"].as_str()), (Some("Lorefile"), Some("lorefile")));
+        for k in ["note", "how"] {
+            assert!(!back[k].as_str().unwrap().to_ascii_lowercase().contains("lorefile"), "{}: {}", k, back[k]);
+        }
     }
 
     fn workspace(tag: &str) -> std::path::PathBuf {

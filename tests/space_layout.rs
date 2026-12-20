@@ -63,7 +63,7 @@ fn the_instructions_say_when_and_how_to_suggest_the_layout() {
     for said in [
         "When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked:",
         "one internal space for the business's own side;",
-        "a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer;",
+        "a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer;",
         "one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics.",
         "Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another.",
         "(W195)",
