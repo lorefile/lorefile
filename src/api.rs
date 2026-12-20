@@ -4861,7 +4861,11 @@ impl Tokens {
     /// [`Error::Refused`] for a name no token has; [`Error::Io`] when `tokens.json` can't be locked,
     /// read or saved.
     pub fn revoke(&self, name: &str) -> Result<(), Error> {
-        crate::tokens::revoke(&self.root, name).map_err(token_error)
+        // a customer key revoked here is a line in the team's log and an event, as one made here is
+        if let Some(space) = crate::tokens::revoke_said(&self.root, name).map_err(token_error)? {
+            crate::keys::told(&self.root, "the owner via library", name, &space, false);
+        }
+        Ok(())
     }
 
     /// \[experimental\] What the customer key `name` sees (`lorefile token preview`, the server's `GET /api/keys/<name>`):
@@ -4877,7 +4881,7 @@ impl Tokens {
         let row = rows.into_iter().find(|t| t.name == name && t.kind == Some("customer")).ok_or_else(|| Error::Refused { message: format!("no customer key named {}", name) })?;
         let space = row.spaces.as_ref().and_then(|s| s.first().cloned()).unwrap_or_default();
         let tools: Vec<String> = row.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
-        crate::keys::preview(&self.root, &space, &tools, Some(name), row.made_by.as_deref()).map_err(|message| Error::Io { message })
+        crate::keys::preview(&self.root, &space, &tools, Some(name), row.made_by.as_deref(), crate::keys::Asker::Owner).map_err(|message| Error::Io { message })
     }
 }
 

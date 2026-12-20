@@ -3255,7 +3255,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             let row = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name));
             let id = row.as_ref().and_then(|r| r.spaces.as_ref()).and_then(|s| s.first().cloned()).unwrap_or_default();
             crate::keys::told(dir, "the owner via CLI", name, &id, true);
-            let sees = crate::keys::preview(dir, &id, &asked, Some(name), Some("the owner")).unwrap_or_else(|e| json!({ "error": e }));
+            let sees = crate::keys::preview(dir, &id, &asked, Some(name), Some("the owner"), crate::keys::Asker::Owner).unwrap_or_else(|e| json!({ "error": e }));
             if json_out {
                 print_json(&json!({ "name": name, "token": token, "kind": "customer", "space": id, "tools": sees["reads"]["tools"], "sees": sees, "warnings": sees["warnings"] }));
                 return Ok(());
@@ -3290,7 +3290,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             let row = tokens::list(dir).map_err(|e| anyhow::anyhow!(e))?.into_iter().find(|t| &t.name == name && t.kind == Some("customer")).ok_or_else(|| anyhow::anyhow!("no customer key named {}. lorefile token list shows them.", name))?;
             let space = row.spaces.as_ref().and_then(|s| s.first().cloned()).unwrap_or_default();
             let tools: Vec<String> = row.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
-            let sees = crate::keys::preview(dir, &space, &tools, Some(name), row.made_by.as_deref()).map_err(|e| anyhow::anyhow!(e))?;
+            let sees = crate::keys::preview(dir, &space, &tools, Some(name), row.made_by.as_deref(), crate::keys::Asker::Owner).map_err(|e| anyhow::anyhow!(e))?;
             if json_out {
                 print_json(&sees);
                 return Ok(());
@@ -3354,7 +3354,10 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
-            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // a customer key revoked here is a line in the team's log and an event, as one made here is
+            if let Some(space) = tokens::revoke_said(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))? {
+                crate::keys::told(dir, "the owner via CLI", name, &space, false);
+            }
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {

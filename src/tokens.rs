@@ -25,8 +25,11 @@ use std::time::SystemTime;
 
 /// What every named token starts with: the server takes no other bearer as one.
 pub const PREFIX: &str = "lft_";
-/// The most named tokens a folder keeps.
+/// The most named tokens a folder keeps, customer keys left out.
 pub const MAX: usize = 100;
+/// The most customer keys a folder keeps (one per customer, made by an operator's own code): their own count, so an
+/// operator is never stopped at 100 customers, and they never use up the room of the folder's other tokens.
+pub const MAX_CUSTOMER: usize = 1000;
 /// The words a check ends with for a token made without `--as` (#42): its `caller` is never taken.
 pub const UNNAMED: &str = "This token acts as no caller: a person makes it again with --as (lorefile token add <name> --as <caller>).";
 /// What a read-only token is told when it calls a propose tool.
@@ -407,7 +410,7 @@ pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Opt
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));
         }
-        if tokens.len() >= MAX {
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
@@ -428,7 +431,7 @@ pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Resu
         if tokens.iter().filter(|t| t.person.as_ref().is_some_and(|p| p.id == person.id)).count() >= MAX_THEIRS {
             return Err(Fail::Refused(format!("{} AI apps is the most for one person. Remove one first.", MAX_THEIRS)));
         }
-        if tokens.len() >= MAX {
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let base: String = format!("{}-{}", crate::branch::draft_id(&person.name), crate::spaces::slug(&app)).chars().take(34).collect();
@@ -461,7 +464,7 @@ pub fn add_customer(root: &Path, name: &str, space: &str, tools: &[String], made
     let set = customer_tools(tools).map_err(Fail::Refused)?;
     let spaces = known_spaces(root, &[space.to_string()]).map_err(Fail::Refused)?.unwrap_or_default();
     let Some(id) = spaces.first().cloned() else { return Err(Fail::Refused("a customer key reads one space: name it, like customer-globex".into())) };
-    if let Some(why) = crate::keys::refusal(root, &id) {
+    if let Some(why) = crate::keys::refusal(root, &id, crate::keys::Asker::Owner) {
         return Err(Fail::Refused(why));
     }
     let made_by = made_by.map(|m| m.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect::<String>()).filter(|m| !m.is_empty());
@@ -469,8 +472,8 @@ pub fn add_customer(root: &Path, name: &str, space: &str, tools: &[String], made
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a key named {} exists", name)));
         }
-        if tokens.len() >= MAX {
-            return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
+        if tokens.iter().filter(|t| t.customer).count() >= MAX_CUSTOMER {
+            return Err(Fail::Refused(format!("{} customer keys is the most. Revoke one first.", MAX_CUSTOMER)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
         tokens.push(Stored { name: name.to_string(), hash: hash(&token), level: Level::Read, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: Some(set.flag()), spaces: Some(vec![id.clone()]), person: None, app: None, customer: true, makes_keys: false, made_by });
@@ -487,7 +490,7 @@ pub fn add_key_maker(root: &Path, name: &str, spaces: &[String]) -> Result<Strin
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));
         }
-        if tokens.len() >= MAX {
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
@@ -511,6 +514,17 @@ pub fn revoke_customer(root: &Path, name: &str) -> Result<String, Fail> {
 /// The customer keys whose space is `id`, by name (Part 4.1: a change that would pause them says so first).
 pub fn customer_keys_of(root: &Path, id: &str) -> Vec<String> {
     read(root).map(|t| t.iter().filter(|t| t.customer && t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// How many customer keys read each space, by its id, from one read of the file (Settings › Workspace › Spaces).
+pub fn customer_key_counts(root: &Path) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    for t in read(root).unwrap_or_default().iter().filter(|t| t.customer) {
+        if let Some(s) = t.spaces.as_ref().and_then(|l| l.first()) {
+            *out.entry(s.clone()).or_default() += 1;
+        }
+    }
+    out
 }
 
 /// The named tokens whose own list names the space `id`, by name (access per space, Part 10: a new space that
@@ -566,14 +580,20 @@ pub fn list(root: &Path) -> Result<Vec<Row>, String> {
 }
 
 /// Take a token out of the file: the server refuses it from its next request.
+#[cfg(test)]
 pub fn revoke(root: &Path, name: &str) -> Result<(), Fail> {
+    revoke_said(root, name).map(|_| ())
+}
+
+/// `revoke`, and the space of the token taken out when it was a customer key: whoever revoked it writes the line in the
+/// team's log and the event (`keys::told`), as a revoke through `/api/keys` does.
+pub fn revoke_said(root: &Path, name: &str) -> Result<Option<String>, Fail> {
     change(root, |tokens| {
-        let before = tokens.len();
-        tokens.retain(|t| t.name != name);
-        if tokens.len() == before {
+        let Some(at) = tokens.iter().position(|t| t.name == name) else {
             return Err(Fail::Refused(format!("no token named {}. lorefile token list shows them.", name)));
-        }
-        Ok(())
+        };
+        let gone = tokens.remove(at);
+        Ok(gone.customer.then(|| gone.spaces.and_then(|s| s.into_iter().next()).unwrap_or_default()))
     })
 }
 
@@ -741,15 +761,16 @@ impl Live {
 
     /// The page's Revoke: the file read fresh, the name taken out, written. `of`: a person takes out
     /// only their own, and another's is one that isn't there.
-    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<(), String> {
+    /// Take a token out; the space of a customer key taken out, for the team's log.
+    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<Option<String>, String> {
         let mut st = self.lock();
         self.reload(&mut st);
         if of.is_some_and(|id| !st.tokens.iter().any(|t| t.name == name && t.person.as_ref().is_some_and(|p| p.id == id))) {
             return Err(format!("you have no AI app named {}", name));
         }
-        revoke(&self.root, name).map_err(|f| f.to_string())?;
+        let customer = revoke_said(&self.root, name).map_err(|f| f.to_string())?;
         self.reload(&mut st);
-        Ok(())
+        Ok(customer)
     }
 }
 

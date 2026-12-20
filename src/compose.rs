@@ -128,12 +128,13 @@ pub fn fill(text: &str, values: &IndexMap<String, String>) -> String {
 /// The folder beside the space in `root` that `uses: [{ space: name }]` names (the 0.4.29 security review, B1): a folder
 /// of the same folder whose name, as that folder lists it, is `name` byte for byte, and that holds `ontology.yaml` or
 /// `ontology.yml`. Never a spelling this computer's own files take for the same folder (another case, another Unicode
-/// form of a letter, a letter that folds to another, a trailing dot or slash, a path into it), so a space is read
+/// form of a letter, a letter that folds to another, a trailing dot or slash, a path into it, a hidden folder), so a space is read
 /// only by the exact name every check reads it by (`workspace::bases_of`, the internal mark, access per space). `None`
 /// for anything else: the load says there is no such space.
 pub(crate) fn beside(root: &Path, name: &str) -> Option<PathBuf> {
     let name = name.trim();
-    if name.is_empty() || name == "." || name.contains("..") || name.contains(['/', '\\']) || Path::new(name).is_absolute() {
+    // a folder whose name starts with a dot is no space of the folder (`Registry`): nothing a check reads
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) || Path::new(name).is_absolute() {
         return None;
     }
     let parent = root.parent()?;

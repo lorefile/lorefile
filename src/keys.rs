@@ -13,33 +13,47 @@ use crate::workspace;
 use serde_json::{json, Value as Json};
 use std::path::Path;
 
-/// What a key is answered while its space builds on an internal one (Part 4.1). It names no product: the operator's
-/// server turns it into its own sentence.
-fn paused_words(space: &str, internal: &str, through: Option<&str>) -> String {
-    if space == internal {
-        return format!("This key is paused: {} is marked internal, and a customer key never reads an internal space. It answers again once that changes.", space);
+/// Who asks about a key: the workspace's owner (the command line, the library, the page) is told which internal space a
+/// space builds on; a key-making key, and a key itself, never: to them it is "a space marked internal", and they read
+/// nothing else of it (the 0.4.29 security review, S4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asker {
+    Owner,
+    Maker,
+}
+
+/// The internal space a key for `id` would read, in words (`which` is "is marked internal" or "is internal"): the owner
+/// is told which space, a key-making key and a key are not.
+fn internal_words(id: &str, internal: &str, through: Option<&str>, who: Asker, which: &str) -> String {
+    if id == internal {
+        return format!("{} {}", id, which);
     }
-    format!("This key is paused: {} builds on {}{}, which is marked internal, and a customer key never reads an internal space. It answers again once that changes.", space, internal, through.map(|t| format!(" (through {})", t)).unwrap_or_default())
+    match who {
+        Asker::Owner => format!("{} builds on {}{}, which {}", id, internal, through.map(|t| format!(" (through {})", t)).unwrap_or_default(), which),
+        Asker::Maker => format!("{} builds on a space marked internal", id),
+    }
 }
 
 /// Why no customer key may be made for the space `id` (Part 4.1): it is marked internal, or builds on a space that is,
-/// directly or through another base; or the workspace's list of spaces can't be read. `None`: one may.
-pub fn refusal(root: &Path, id: &str) -> Option<String> {
+/// directly or through another base; or the workspace's list of spaces can't be read. `None`: one may. Only the owner
+/// is told which space, and why the list can't be read.
+pub fn refusal(root: &Path, id: &str, who: Asker) -> Option<String> {
     match workspace::reads_internal(root, id) {
-        Err(e) => Some(format!("no customer key is made while the workspace's list of spaces can't be read: {}", e)),
+        Err(e) if who == Asker::Owner => Some(format!("no customer key is made while the workspace's list of spaces can't be read: {}", e)),
+        Err(_) => Some("no customer key is made while the workspace's list of spaces can't be read: the workspace's owner is shown why".to_string()),
         Ok(None) => None,
-        Ok(Some((i, _))) if i == id => Some(format!("{} is internal: a customer key can't read it", id)),
-        Ok(Some((i, through))) => Some(format!("{} builds on {}{}, which is internal: a customer key can't read it", id, i, through.map(|t| format!(" (through {})", t)).unwrap_or_default())),
+        Ok(Some((i, through))) => Some(format!("{}: a customer key can't read it", internal_words(id, &i, through.as_deref(), who, "is internal"))),
     }
 }
 
 /// Why a customer key of the space `id` answers nothing now (Part 4.1): its space came to build on an internal one, or
-/// was marked internal itself, or the list of spaces can't be read (fail closed). `None`: it answers.
-pub fn paused(root: &Path, id: &str) -> Option<String> {
+/// was marked internal itself, or the list of spaces can't be read (fail closed). `None`: it answers. What the key
+/// itself is told never names the internal space (`Asker::Maker`).
+pub fn paused(root: &Path, id: &str, who: Asker) -> Option<String> {
     match workspace::reads_internal(root, id) {
         Err(_) => Some("This key is paused: the workspace's list of spaces can't be read, so nothing is answered until it is fixed.".to_string()),
         Ok(None) => None,
-        Ok(Some((i, through))) => Some(paused_words(id, &i, through.as_deref())),
+        Ok(Some((i, through))) => Some(format!("This key is paused: {}, and a customer key never reads an internal space. It answers again once that changes.", internal_words(id, &i, through.as_deref(), who, "is marked internal"))),
     }
 }
 
@@ -49,15 +63,54 @@ pub fn maker_reaches(reach: Option<&[String]>, id: &str) -> bool {
     reach.is_none_or(|r| r.iter().any(|s| s == id))
 }
 
-/// One space as a customer key reads it: its definitions as a caller without private ones reads them, counted.
+/// The kinds a preview counts, in its order.
+const KINDS: [&str; 9] = ["entities", "links", "metrics", "sources", "guardrails", "actions", "functions", "words", "known questions"];
+
+/// What a customer key reads from one place: its own space's files, or one base's.
+#[derive(Default)]
+struct Layer {
+    counts: Vec<(&'static str, usize)>,
+    total: usize,
+    areas: Vec<String>,
+    private: usize,
+}
+
+impl Layer {
+    fn add(&mut self, kind: &'static str) {
+        match self.counts.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => *n += 1,
+            None => self.counts.push((kind, 1)),
+        }
+        self.total += 1;
+    }
+
+    /// Its counts in the preview's order, every kind there.
+    fn ordered(&self) -> Vec<(&'static str, usize)> {
+        KINDS.iter().map(|k| (*k, self.counts.iter().find(|(c, _)| c == k).map(|(_, n)| *n).unwrap_or(0))).collect()
+    }
+}
+
+/// One space as a customer key reads it: its definitions as a caller without private ones reads them, counted, and,
+/// by the file each comes from, what of them comes from each base (`space customer-base`), so a base read through
+/// another is counted once, under the base it is in, and a base `uses:` reads as private gives nothing.
 struct Read {
     name: String,
     counts: Vec<(&'static str, usize)>,
     total: usize,
-    private: usize,
-    areas: Vec<String>,
+    /// Decisions it reads, how many point at where they were decided, and the kinds of place (slack, gmail).
+    decisions: usize,
+    decision_links: usize,
+    decision_kinds: Vec<String>,
     sources: Vec<Json>,
     owners: Vec<String>,
+    /// What is read from each base, by its label; this space's own files under "".
+    layers: std::collections::HashMap<String, Layer>,
+}
+
+impl Read {
+    fn layer(&self, base: &str) -> Option<&Layer> {
+        self.layers.get(&format!("space {}", base))
+    }
 }
 
 /// Open the space `id` of the workspace at `root` and count what a caller without private definitions reads of it: the
@@ -67,23 +120,40 @@ fn read_space(root: &Path, id: &str) -> Result<Read, String> {
     let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
     let dir = reg.info(id).map(|s| s.dir.clone()).ok_or_else(|| format!("no space named '{}'", id))?;
     let l = crate::spaces::Loaded::open(&dir, false).map_err(|e| format!("{} could not be read: {:#}", id, e))?;
-    // definitions, not their parts: a private entity's fields go with it
-    let private = l.private_set().iter().filter(|(i, _)| !matches!(i.kind, crate::private::Kind::Field | crate::private::Kind::Decision)).count();
     let view = l.public().unwrap_or(&l);
     let ont = &view.ont;
     let st = ont.stats();
-    let counts: Vec<(&'static str, usize)> = vec![
-        ("entities", st.types),
-        ("links", st.relationships),
-        ("metrics", st.metrics),
-        ("sources", st.sources),
-        ("guardrails", st.constraints),
-        ("actions", st.actions),
-        ("functions", st.functions),
-        ("words", st.glossary_terms),
-        ("known questions", ont.questions.len()),
-    ];
+    let counts: Vec<(&'static str, usize)> = KINDS.iter().copied().zip([st.types, st.relationships, st.metrics, st.sources, st.constraints, st.actions, st.functions, st.glossary_terms, ont.questions.len()]).collect();
     let total = counts.iter().map(|(_, n)| n).sum();
+    // what comes from where, by each definition's file
+    let mut layers: std::collections::HashMap<String, Layer> = std::collections::HashMap::new();
+    let mut put = |file: &str, kind: &'static str| layers.entry(ont.layer_of(file).unwrap_or_default()).or_default().add(kind);
+    ont.types.values().for_each(|t| put(&t.file, "entities"));
+    ont.relationships.iter().for_each(|r| put(&r.file, "links"));
+    ont.metrics.values().for_each(|m| put(&m.file, "metrics"));
+    ont.sources.values().for_each(|s| put(&s.file, "sources"));
+    ont.constraints.values().for_each(|c| put(&c.file, "guardrails"));
+    ont.actions.values().for_each(|a| put(&a.file, "actions"));
+    ont.functions.values().for_each(|f| put(&f.file, "functions"));
+    ont.glossary.iter().for_each(|g| put(g.file_or_default(), "words"));
+    ont.questions.values().for_each(|q| put(&q.file, "known questions"));
+    let named = ont.area_names();
+    for t in ont.types.values() {
+        let a = ont.area_word(&t.name);
+        let layer = layers.entry(ont.layer_of(&t.file).unwrap_or_default()).or_default();
+        if named.contains(&a) && !layer.areas.contains(&a) {
+            layer.areas.push(a);
+        }
+    }
+    // definitions of the kinds counted, not their parts: a private entity's fields go with it, and an area is no definition
+    for (_, e) in l.private_set().iter().filter(|(i, _)| !matches!(i.kind, crate::private::Kind::Field | crate::private::Kind::Decision | crate::private::Kind::Area)) {
+        layers.entry(l.ont.layer_of(&e.file).unwrap_or_default()).or_default().private += 1;
+    }
+    let decided: Vec<crate::decisions::Row> = crate::decisions::all(ont).into_iter().filter(|r| !r.private).collect();
+    let linked: Vec<&crate::decisions::Row> = decided.iter().filter(|r| !r.sources.is_empty()).collect();
+    let mut decision_kinds: Vec<String> = linked.iter().flat_map(|r| r.sources.iter().map(|s| s.kind.trim().to_string())).filter(|k| !k.is_empty()).collect();
+    decision_kinds.sort();
+    decision_kinds.dedup();
     let sources = ont
         .sources
         .values()
@@ -99,7 +169,7 @@ fn read_space(root: &Path, id: &str) -> Result<Read, String> {
             json!({ "name": s.connection, "kind": s.kind, "where": place })
         })
         .collect();
-    Ok(Read { name: workspace::space_name(&dir), counts, total, private, areas: ont.area_names(), sources, owners: view.owners().to_vec() })
+    Ok(Read { name: workspace::space_name(&dir), counts, total, decisions: decided.len(), decision_links: linked.len(), decision_kinds, sources, owners: view.owners().to_vec(), layers })
 }
 
 /// "14 entities · 6 metrics": the kinds there are some of, in the preview's order.
@@ -116,23 +186,37 @@ fn singular(kind: &str) -> String {
     }
 }
 
+/// The bases of `id` a reader who can't open them reads something of through it, with what (Part 4.2): each base the
+/// space's own files bring, internal ones left out (nothing is read of them: a key is refused or paused).
+fn bases_read<'a>(root: &Path, id: &str, me: &'a Read) -> Vec<(String, &'a Layer)> {
+    let marked = workspace::internal(root).unwrap_or_default();
+    workspace::bases_of(root, id).into_iter().filter(|b| !marked.contains(b)).filter_map(|b| me.layer(&b).filter(|l| l.total > 0 || l.private > 0).map(|l| (b, l))).collect()
+}
+
 /// The note for a space that builds on bases its reader can't open (Part 4.2): one for each base, with what is read
 /// through it. Never a refusal, and never a `validate` warning: who holds a key never changes what a check says.
 /// `reader` is how the note names who reads ("this key", "Priya").
 pub fn base_notes(root: &Path, id: &str, reader: &str, opens: &dyn Fn(&str) -> bool) -> Vec<Json> {
-    let marked = workspace::internal(root).unwrap_or_default();
-    workspace::bases_of(root, id)
+    let Ok(me) = read_space(root, id) else { return Vec::new() };
+    notes_of(root, id, reader, opens, &me)
+}
+
+fn notes_of(root: &Path, id: &str, reader: &str, opens: &dyn Fn(&str) -> bool, me: &Read) -> Vec<Json> {
+    bases_read(root, id, me)
         .into_iter()
-        .filter(|b| !opens(b) && !marked.contains(b))
-        .filter_map(|b| {
-            let r = read_space(root, &b).ok()?;
+        .filter(|(b, _)| !opens(b))
+        .map(|(b, r)| {
             let areas = if r.areas.is_empty() { String::new() } else { format!("areas {} · ", r.areas.join(", ")) };
             let hidden = if r.private > 0 { format!(" {} private one{} stay{} hidden.", r.private, if r.private == 1 { "" } else { "s" }, if r.private == 1 { "s" } else { "" }) } else { String::new() };
-            let says = format!(
-                "{} builds on {}, which {} can't open. Through {} {} reads {} of {}'s definitions: {}{}.{} If any of these must not reach a customer, mark them private, or mark {} internal.",
-                id, b, reader, id, reader, r.total, b, areas, counted(&r.counts), hidden, b
-            );
-            Some(json!({ "kind": "reads_base", "base": b, "through": id, "definitions": r.total, "areas": r.areas, "private": r.private, "says": says }))
+            let says = if r.total == 0 {
+                format!("{} builds on {}, which {} can't open. Through {} {} reads none of {}'s definitions.{}", id, b, reader, id, reader, b, hidden)
+            } else {
+                format!(
+                    "{} builds on {}, which {} can't open. Through {} {} reads {} of {}'s definitions: {}{}.{} If any of these must not reach a customer, mark them private, or mark {} internal.",
+                    id, b, reader, id, reader, r.total, b, areas, counted(&r.ordered()), hidden, b
+                )
+            };
+            json!({ "kind": "reads_base", "base": b, "through": id, "definitions": r.total, "areas": r.areas, "private": r.private, "says": says })
         })
         .collect()
 }
@@ -153,22 +237,36 @@ pub fn person_notes(root: &Path, person: &str, spaces: &[String], opens: &dyn Fn
 }
 
 /// What a customer key of the space `space`, offered `tools`, would see (Part 3.3): what it reads and opens, its
-/// sources, what it reads from bases it can't open, what is left out (counted, never named), whose names it reads,
-/// whether it is paused, and the base notes. Worked out on the same public view its answers come from.
-pub fn preview(root: &Path, space: &str, tools: &[String], name: Option<&str>, made_by: Option<&str>) -> Result<Json, String> {
+/// sources, its decisions, what it reads from bases it can't open, what is left out (counted, never named), whose names
+/// it reads, whether it is paused, and the base notes. Worked out on the same public view its answers come from. Asked
+/// by a key-making key (`Asker::Maker`), a paused key is shown paused, and nothing of what it would read is counted.
+pub fn preview(root: &Path, space: &str, tools: &[String], name: Option<&str>, made_by: Option<&str>, who: Asker) -> Result<Json, String> {
     let set = crate::tokens::customer_tools(tools)?;
     let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
     let id = reg.resolve(Some(space))?;
-    let me = read_space(root, &id)?;
-    let bases: Vec<Json> = workspace::bases_of(root, &id)
-        .into_iter()
-        .filter_map(|b| read_space(root, &b).ok().map(|r| (b, r)))
-        .map(|(b, r)| json!({ "space": b, "name": r.name, "opens": false, "definitions": r.total, "counts": r.counts.iter().map(|(k, n)| ((*k).to_string(), json!(n))).collect::<serde_json::Map<_, _>>(), "areas": r.areas, "private": r.private, "words": counted(&r.counts) }))
-        .collect();
-    let in_bases: usize = bases.iter().map(|b| b["private"].as_u64().unwrap_or(0) as usize).sum();
     let tool_names = set.names();
-    let paused = paused(root, &id);
-    let warnings = base_notes(root, &id, "this key", &|_| false);
+    let paused = paused(root, &id, who);
+    // a key-making key asking of a paused key reads that it is paused, and nothing it would read: its counts, sources and
+    // names would be the internal space's too (the 0.4.29 security review, S4)
+    if paused.is_some() && who == Asker::Maker {
+        let mut j = json!({ "name": name, "made_by": made_by, "space": id, "reads": { "level": "read", "tools": tool_names, "private": false, "names_lorefile": false }, "paused": paused });
+        let head = name.map(|n| format!("{} would see", n)).unwrap_or_else(|| "A customer key would see".into());
+        j["lines"] = json!([head, format!("  Paused       {}", paused.as_deref().unwrap_or(""))]);
+        return Ok(j);
+    }
+    let me = read_space(root, &id)?;
+    let shown = bases_read(root, &id, &me);
+    let bases: Vec<Json> = shown
+        .iter()
+        .map(|(b, r)| json!({ "space": b, "name": workspace::space_name(&root.join(b)), "opens": false, "definitions": r.total, "counts": r.ordered().iter().map(|(k, n)| ((*k).to_string(), json!(n))).collect::<serde_json::Map<_, _>>(), "areas": r.areas, "private": r.private, "words": counted(&r.ordered()) }))
+        .collect();
+    // what is left out: private ones here (this space's files and the packs it uses) and in the bases shown, each once;
+    // nothing of an internal base
+    let in_bases: usize = shown.iter().map(|(_, r)| r.private).sum();
+    let marked = workspace::internal(root).unwrap_or_default();
+    let elsewhere: Vec<String> = marked.iter().chain(shown.iter().map(|(b, _)| b)).map(|b| format!("space {}", b)).collect();
+    let here: usize = me.layers.iter().filter(|(label, _)| !elsewhere.contains(label)).map(|(_, l)| l.private).sum();
+    let warnings = notes_of(root, &id, "this key", &|_| false, &me);
     let mut j = json!({
         "name": name,
         "made_by": made_by,
@@ -177,9 +275,10 @@ pub fn preview(root: &Path, space: &str, tools: &[String], name: Option<&str>, m
         "reads": { "level": "read", "tools": tool_names, "private": false, "names_lorefile": false },
         "opens": me.counts.iter().map(|(k, n)| ((*k).to_string(), json!(n))).collect::<serde_json::Map<_, _>>(),
         "definitions": me.total,
+        "decisions": { "count": me.decisions, "with_link": me.decision_links, "kinds": me.decision_kinds },
         "sources": me.sources,
         "from_bases": bases,
-        "left_out": { "private": me.private, "private_in_bases": in_bases, "private_here": me.private.saturating_sub(in_bases) },
+        "left_out": { "private": here + in_bases, "private_in_bases": in_bases, "private_here": here },
         "names": me.owners,
         "paused": paused,
         "warnings": warnings,
@@ -199,6 +298,10 @@ fn lines_of(j: &Json, me: &Read) -> Vec<String> {
         format!("  Reads        {} ({}) · read only · {} tool{} · no private definitions · never says \"Lorefile\"", j["space"].as_str().unwrap_or(""), me.name, n, if n == 1 { "" } else { "s" }),
         format!("  Opens        {}", counted(&me.counts)),
     ];
+    if me.decisions > 0 {
+        let kinds = if me.decision_kinds.is_empty() { String::new() } else { format!(" ({})", me.decision_kinds.join(", ")) };
+        out.push(format!("               {} decision{}, {} of them with a link to where {} decided{}", me.decisions, if me.decisions == 1 { "" } else { "s" }, me.decision_links, if me.decision_links == 1 { "it was" } else { "they were" }, kinds));
+    }
     for (i, s) in me.sources.iter().enumerate() {
         out.push(format!("  {}{}   {}   {}", if i == 0 { "Sources      " } else { "             " }, s["name"].as_str().unwrap_or(""), s["kind"].as_str().unwrap_or(""), s["where"].as_str().unwrap_or("")));
     }
@@ -229,28 +332,65 @@ pub fn instructions(space: &str, tools: &[String]) -> String {
     )
 }
 
+/// The space's own words that name Lorefile, from its files and its bases' (`rules::saved_names`, kept): an answer to a
+/// customer key leaves them as they are, so an entity called `LorefileSync`, a table `lorefile.orders` or a sentence
+/// of the space's own still reads as written (the 0.4.29 security review, S5). Longest first.
+pub fn own_words(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = crate::rules::saved_names(dir).named_lorefile.clone();
+    for b in crate::compose::base_dirs(dir) {
+        out.extend(crate::rules::saved_names(&b).named_lorefile.iter().cloned());
+    }
+    out.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+    out.dedup();
+    out
+}
+
 /// Every string of an answer to a customer key, without Lorefile's name (Part 3.4): each of Lorefile's own sentences in
 /// a plain form, a link to its page or its site left out, and its name, wherever else it is, said as "this server". A
-/// space's own words are left as they are unless they name Lorefile themselves: the customer never reads the name.
-pub fn nameless(j: &mut Json) {
+/// space's own words (`own`, from `own_words`) are left as they are, wherever they are in a string. A string that holds
+/// JSON (a tool's answer) is read as JSON, so nothing taken out ever breaks its quoting.
+pub fn nameless(j: &mut Json, own: &[String]) {
     match j {
         Json::String(s) => {
             if s.to_ascii_lowercase().contains("lorefile") {
-                *s = plain(s);
+                *s = plain_text(s, own);
             }
         }
-        Json::Array(a) => a.iter_mut().for_each(nameless),
+        Json::Array(a) => a.iter_mut().for_each(|x| nameless(x, own)),
         Json::Object(o) => {
             if o.keys().any(|k| k.to_ascii_lowercase().contains("lorefile")) {
                 let old = std::mem::take(o);
                 for (k, v) in old {
-                    o.insert(if k.to_ascii_lowercase().contains("lorefile") { plain(&k) } else { k }, v);
+                    o.insert(if k.to_ascii_lowercase().contains("lorefile") { plain_text(&k, own) } else { k }, v);
                 }
             }
-            o.values_mut().for_each(nameless);
+            o.values_mut().for_each(|x| nameless(x, own));
         }
         _ => {}
     }
+}
+
+/// One string without Lorefile's name: as JSON when it holds JSON, the space's own words kept.
+fn plain_text(s: &str, own: &[String]) -> String {
+    let t = s.trim_start();
+    if t.starts_with('{') || t.starts_with('[') {
+        if let Ok(mut inner) = serde_json::from_str::<Json>(s) {
+            nameless(&mut inner, own);
+            return serde_json::to_string_pretty(&inner).unwrap_or_default();
+        }
+    }
+    // each of the space's own words held aside, as a mark no rule below reads, then put back
+    let mut held: Vec<&str> = Vec::new();
+    let mut out = s.to_string();
+    for w in own.iter().filter(|w| !w.is_empty() && s.contains(w.as_str())) {
+        out = out.replace(w.as_str(), &format!("\u{E000}{}\u{E001}", held.len()));
+        held.push(w);
+    }
+    let mut out = plain(&out);
+    for (i, w) in held.iter().enumerate().rev() {
+        out = out.replace(&format!("\u{E000}{}\u{E001}", i), w);
+    }
+    out
 }
 
 /// Lorefile's sentences a customer key reads, each in its plain form (Part 3.4), in the order they are looked for.
@@ -277,7 +417,7 @@ fn plain(s: &str) -> String {
     // "Open it in Lorefile: https://…" and every link to Lorefile's site or its code: left out
     let open = OPEN.get_or_init(|| regex::Regex::new(r"(?i)\s*Open (it|this|them) in Lorefile:?\s*\S*").unwrap());
     out = open.replace_all(&out, "").to_string();
-    let link = LINK.get_or_init(|| regex::Regex::new(r#"(?i)[ \t]*\(?\bhttps?://[^\s"'<>)]*lorefile[^\s"'<>)]*\)?"#).unwrap());
+    let link = LINK.get_or_init(|| regex::Regex::new(r#"(?i)[ \t]*\(?\bhttps?://[^\s"'<>)\\]*lorefile[^\s"'<>)\\]*\)?"#).unwrap());
     out = link.replace_all(&out, "").to_string();
     // a command a person runs on the server's computer (`lorefile token add …`): said without the program's name
     let command = COMMAND.get_or_init(|| regex::Regex::new(r"\blorefile ([a-z])").unwrap());
@@ -313,7 +453,7 @@ fn plain(s: &str) -> String {
 pub fn publish_pauses(root: &Path, space: &str, files: &[(String, Option<String>)]) -> Option<String> {
     let text = files.iter().find(|(f, _)| f == "ontology.yaml" || f == "ontology.yml").and_then(|(_, t)| t.clone())?;
     let internal = workspace::internal(root).ok()?;
-    if internal.is_empty() || paused(root, space).is_some() {
+    if internal.is_empty() || paused(root, space, Asker::Owner).is_some() {
         return None;
     }
     let y: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
@@ -359,9 +499,30 @@ mod tests {
             assert!(!got.to_ascii_lowercase().contains("lorefile"), "{}", got);
         }
         let mut j = json!({ "say": "Lorefile keeps this recipe. It never runs it.", "list": ["a LOREFILE b"], "lorefile_note": 1, "n": 3 });
-        nameless(&mut j);
+        nameless(&mut j, &[]);
         assert!(!j.to_string().to_ascii_lowercase().contains("lorefile"), "{}", j);
         assert_eq!(j["n"], 3);
+    }
+
+    /// The 0.4.29 reviews (security S5, ontology 7): a tool's answer is JSON inside a string, and taking a link out never
+    /// breaks its quoting; the space's own words that name Lorefile (an entity, a table, a recipe, a sentence of its own)
+    /// are left as written, while Lorefile's own sentences around them still lose the name.
+    #[test]
+    fn the_space_s_own_words_stay_and_its_json_stays_whole() {
+        let answer = json!({ "description": "Read \"https://www.lorefile.dev/guide\" first", "next": "Lorefile does not fetch the rows; use your own tools." });
+        let mut j = json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&answer).unwrap() }] });
+        nameless(&mut j, &[]);
+        let text = j["content"][0]["text"].as_str().unwrap();
+        let back: Json = serde_json::from_str(text).unwrap_or_else(|e| panic!("{}: {}", e, text));
+        assert_eq!(back["description"], "Read \"\" first");
+        assert!(!text.to_ascii_lowercase().contains("lorefile"), "{}", text);
+        let own = vec!["select total from lorefile.orders".to_string(), "We moved off Lorefile in May.".to_string(), "LorefileSync".to_string()];
+        let answer = json!({ "name": "LorefileSync", "sql": "select total from lorefile.orders", "description": "We moved off Lorefile in May.", "note": "LorefileSync: Lorefile keeps this recipe. It never runs it." });
+        let mut j = json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&answer).unwrap() }] });
+        nameless(&mut j, &own);
+        let back: Json = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((back["name"].as_str(), back["sql"].as_str(), back["description"].as_str()), (Some("LorefileSync"), Some("select total from lorefile.orders"), Some("We moved off Lorefile in May.")));
+        assert_eq!(back["note"], "LorefileSync: This recipe is kept with the definitions; it is never run here.");
     }
 
     fn workspace(tag: &str) -> std::path::PathBuf {
@@ -378,19 +539,29 @@ mod tests {
     #[test]
     fn internal_reaches_through_bases_and_only_makes_things_stricter() {
         let d = workspace("internal");
-        assert!(refusal(&d, "customer-initech").is_none() && paused(&d, "customer-globex").is_none());
+        assert!(refusal(&d, "customer-initech", Asker::Owner).is_none() && paused(&d, "customer-globex", Asker::Maker).is_none());
         workspace::set_internal(&d, "acme", true, "Dana").unwrap();
         assert_eq!(workspace::set_internal(&d, "acme", true, "Dana"), Err("acme is internal already".into()));
-        assert_eq!(refusal(&d, "acme").as_deref(), Some("acme is internal: a customer key can't read it"));
-        assert_eq!(refusal(&d, "customer-mid").as_deref(), Some("customer-mid builds on acme, which is internal: a customer key can't read it"));
-        assert_eq!(refusal(&d, "customer-initech").as_deref(), Some("customer-initech builds on acme (through customer-mid), which is internal: a customer key can't read it"));
-        assert!(refusal(&d, "customer-globex").is_none() && refusal(&d, "customer-base").is_none());
-        assert!(paused(&d, "customer-initech").is_some_and(|p| p.starts_with("This key is paused: customer-initech builds on acme (through customer-mid)")));
+        assert_eq!(refusal(&d, "acme", Asker::Owner).as_deref(), Some("acme is internal: a customer key can't read it"));
+        assert_eq!(refusal(&d, "customer-mid", Asker::Owner).as_deref(), Some("customer-mid builds on acme, which is internal: a customer key can't read it"));
+        assert_eq!(refusal(&d, "customer-initech", Asker::Owner).as_deref(), Some("customer-initech builds on acme (through customer-mid), which is internal: a customer key can't read it"));
+        assert!(refusal(&d, "customer-globex", Asker::Owner).is_none() && refusal(&d, "customer-base", Asker::Owner).is_none());
+        assert!(paused(&d, "customer-initech", Asker::Owner).is_some_and(|p| p.starts_with("This key is paused: customer-initech builds on acme (through customer-mid)")));
+        // a key-making key, and the key itself, are never told which space (the 0.4.29 security review, S4)
+        assert_eq!(refusal(&d, "customer-initech", Asker::Maker).as_deref(), Some("customer-initech builds on a space marked internal: a customer key can't read it"));
+        assert_eq!(refusal(&d, "acme", Asker::Maker).as_deref(), Some("acme is internal: a customer key can't read it"));
+        let to_key = paused(&d, "customer-initech", Asker::Maker).unwrap();
+        assert!(to_key.starts_with("This key is paused: customer-initech builds on a space marked internal") && !to_key.contains("acme") && !to_key.contains("customer-mid"), "{}", to_key);
         // the mark is the workspace's list, never a space's files
         assert!(!std::fs::read_to_string(d.join("acme/ontology.yaml")).unwrap().contains("internal"));
-        // a list a newer Lorefile wrote, or one hand-broken: refused and paused, never let through
-        let list = crate::space_list::read(&d).map(|_| ()).is_ok();
-        assert!(list);
+        // a list a newer Lorefile wrote, or one hand-broken: refused and paused, never let through; only the owner is told
+        // why (the file's place on the server is never said to a key-making key)
+        std::fs::write(d.join(".lorefile/spaces.json"), "{ not a list").unwrap();
+        for id in ["customer-globex", "customer-base"] {
+            assert!(refusal(&d, id, Asker::Owner).is_some_and(|r| r.starts_with("no customer key is made while the workspace's list of spaces can't be read: ")), "{:?}", refusal(&d, id, Asker::Owner));
+            assert_eq!(refusal(&d, id, Asker::Maker).as_deref(), Some("no customer key is made while the workspace's list of spaces can't be read: the workspace's owner is shown why"));
+            assert!(paused(&d, id, Asker::Maker).is_some_and(|p| p.starts_with("This key is paused: the workspace's list of spaces can't be read")));
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -429,12 +600,69 @@ mod tests {
         crate::structure::list_branch(&d, "customer-new", None).unwrap();
         let list = crate::space_list::read(&d).unwrap();
         assert!(list.spaces["customer-new"].internal && list.spaces["customer-new"].state == crate::space_list::State::Live, "{:?}", list.spaces["customer-new"]);
-        assert!(refusal(&d, "customer-new").is_some());
+        assert!(refusal(&d, "customer-new", Asker::Owner).is_some());
         // taken back, its folder gone: nothing of it is left on the list
         std::fs::remove_dir_all(d.join("customer-gone")).unwrap();
         crate::structure::list_branch(&d, "customer-gone", None).unwrap();
         assert!(!crate::space_list::read(&d).unwrap().spaces.contains_key("customer-gone"));
         assert_eq!(workspace::internal(&d).unwrap(), ["customer-new"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The 0.4.29 ontology review, 5 and 6: the preview counts what a key reads from each base by the file each definition
+    /// comes from, so a base read as private gives nothing, a base read through another is counted once, under the base
+    /// it is in, and the decisions it reads are counted with their links.
+    #[test]
+    fn the_preview_counts_each_base_once_and_a_private_base_as_nothing() {
+        let d = std::env::temp_dir().join(format!("lorefile-keys-layers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        let entity = |name: &str, extra: &str| format!("entity: {}\ndescription: One {}.\n{}properties:\n  {}_id: {{ type: string, key: true, description: Its id. }}\n", name, name, extra, name.to_lowercase());
+        put("base/ontology.yaml", "name: base\nformat: 5\nareas:\n  - name: Sales\n    description: Campaigns.\n    entities: [Campaign]\n");
+        put("base/types/campaign.yaml", &entity("Campaign", "area: Sales\n"));
+        put("base/types/budget.yaml", &entity("Budget", ""));
+        put("base/private/types/hoard.yaml", &entity("Hoard", ""));
+        put("mid/ontology.yaml", "name: mid\nformat: 5\nuses:\n  - { space: base }\n");
+        put("mid/types/brief.yaml", &entity("Brief", ""));
+        put("cust-kept/ontology.yaml", "name: cust-kept\nformat: 5\nuses:\n  - { space: base, private: true }\n");
+        put("cust-kept/types/order.yaml", &entity("Order", "decided: [{ by: Lee, at: 2026-12-01, statement: An order is one checkout., source: { kind: slack, ref: C042 } }, { by: Lee, at: 2026-12-02, statement: Its total is in pounds. }]\n"));
+        put("cust-nested/ontology.yaml", "name: cust-nested\nformat: 5\nuses:\n  - { space: mid }\n");
+        put("cust-nested/types/order.yaml", &entity("Order", ""));
+        // `uses: private: true`: the key reads none of base, and is told so
+        let kept = preview(&d, "cust-kept", &[], Some("kept"), None, Asker::Owner).unwrap();
+        assert_eq!(kept["opens"]["entities"], 1, "{}", kept);
+        let base = &kept["from_bases"][0];
+        assert_eq!((base["space"].as_str(), base["definitions"].as_u64(), base["private"].as_u64()), (Some("base"), Some(0), Some(3)), "{}", kept);
+        assert_eq!((kept["left_out"]["private_in_bases"].as_u64(), kept["left_out"]["private_here"].as_u64()), (Some(3), Some(0)), "{}", kept);
+        assert_eq!(kept["warnings"][0]["says"], "cust-kept builds on base, which this key can't open. Through cust-kept this key reads none of base's definitions. 3 private ones stay hidden.", "{}", kept);
+        // the decisions it reads, and how many say where they were decided
+        assert_eq!(kept["decisions"], json!({ "count": 2, "with_link": 1, "kinds": ["slack"] }), "{}", kept);
+        assert!(kept["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().trim() == "2 decisions, 1 of them with a link to where it was decided (slack)"), "{}", kept["lines"]);
+        // a base on a base: each base's own, once; the base's private one once
+        let nested = preview(&d, "cust-nested", &[], Some("nested"), None, Asker::Owner).unwrap();
+        assert_eq!(nested["opens"]["entities"], 4, "{}", nested);
+        let from: Vec<(String, u64, u64)> = nested["from_bases"].as_array().unwrap().iter().map(|b| (b["space"].as_str().unwrap().to_string(), b["definitions"].as_u64().unwrap(), b["private"].as_u64().unwrap())).collect();
+        assert_eq!(from, [("mid".to_string(), 1, 0), ("base".to_string(), 2, 1)], "{}", nested);
+        assert_eq!(nested["left_out"]["private"], 1, "{}", nested);
+        assert_eq!(nested["from_bases"][1]["areas"], json!(["Sales"]), "{}", nested);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The 0.4.29 security review, B1: a base is found only by its exact folder name, never by a spelling the disk folds
+    /// to it, a slash, a path or a hidden folder.
+    #[test]
+    fn a_base_is_found_by_its_exact_folder_name_only() {
+        let d = workspace("beside");
+        let globex = d.join("customer-globex");
+        assert_eq!(crate::compose::beside(&globex, "acme"), Some(d.join("acme")));
+        assert_eq!(crate::compose::beside(&globex, " acme "), Some(d.join("acme")));
+        for spelt in ["ACME", "Acme", "acme/", "./acme", "acme/.", ".acme", "", "/acme", "acm\u{e9}", "\u{212a}pi"] {
+            assert_eq!(crate::compose::beside(&globex, spelt), None, "{:?}", spelt);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

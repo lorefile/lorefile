@@ -193,7 +193,13 @@ fn a_key_making_key_makes_lists_shows_and_revokes_customer_keys() {
     let maker2 = Tokens::open(&f.0).unwrap().add("acme-onboarding-2", &TokenSpec::makes_keys()).unwrap();
     let gone = with(addr, &maker2, "POST", "/api/keys/globex/revoke", None);
     assert_eq!(gone.status, 200, "{}", gone.body);
-    assert_eq!(call(addr, &key, "summary", json!({})).status, 401);
+    let after = call(addr, &key, "summary", json!({}));
+    assert_eq!(after.status, 401);
+    // the 401 a revoked key reads names no product, no file and no setting (the 0.4.29 security review, S5)
+    assert!(!after.body.to_ascii_lowercase().contains("lorefile") && !after.body.contains("auth.toml") && after.body.contains("revoked, or never made"), "{}", after.body);
+    // a name another token holds: refused without saying it is a token's (S4)
+    let taken = with(addr, &maker2, "POST", "/api/keys", Some(json!({ "name": "northwind-only", "space": "customer-globex" })));
+    assert_eq!((taken.status, taken.json()["error"].as_str().unwrap()), (409, "the name northwind-only can't be used: pick another"), "{}", taken.body);
     // each make and revoke is a line in the team's log
     let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
     assert!(log.contains("made the customer key globex for customer-globex") && log.contains("revoked the customer key globex of customer-globex"), "{}", log);
@@ -264,18 +270,27 @@ fn an_internal_space_is_never_read_and_a_key_built_on_one_is_paused() {
     put(&f.0, "customer-initech/ontology.yaml", "name: customer-initech\nformat: 5\ndescription: Initech's numbers.\nuses:\n  - { space: customer-mid }\n");
     put(&f.0, "customer-mid/ontology.yaml", "name: customer-mid\nformat: 5\ndescription: A base on a base.\nuses:\n  - { space: acme }\n");
     let r = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "initech", "space": "customer-initech" })));
-    assert_eq!((r.status, r.json()["error"].as_str().unwrap()), (409, "customer-initech builds on acme (through customer-mid), which is internal: a customer key can't read it"), "{}", r.body);
+    // a key-making key is told it builds on an internal space, never which (the 0.4.29 security review, S4); the owner is
+    assert_eq!((r.status, r.json()["error"].as_str().unwrap()), (409, "customer-initech builds on a space marked internal: a customer key can't read it"), "{}", r.body);
+    let owner = Tokens::open(&f.0).unwrap().add("initech", &TokenSpec::customer("customer-initech"));
+    assert!(owner.as_ref().is_err_and(|e| e.to_string().contains("customer-initech builds on acme (through customer-mid), which is internal")), "{:?}", owner);
     // Globex's space comes to build on acme: its key is paused, with why
     let manifest = f.0.join("customer-globex/ontology.yaml");
     let was = fs::read_to_string(&manifest).unwrap();
     fs::write(&manifest, was.replace("  - { space: customer-base }\n", "  - { space: customer-base }\n  - { space: acme }\n")).unwrap();
     let paused = call(addr, &key, "summary", json!({}));
     assert_eq!(paused.status, 403, "{}", paused.body);
-    assert!(paused.json()["error"].as_str().unwrap().starts_with("This key is paused: customer-globex builds on acme"), "{}", paused.body);
-    assert!(!paused.body.to_ascii_lowercase().contains("lorefile"), "{}", paused.body);
-    // the preview says so too
-    let sees = with(addr, &maker, "GET", "/api/keys/globex", None).json();
-    assert!(sees["paused"].as_str().is_some(), "{}", sees);
+    assert!(paused.json()["error"].as_str().unwrap().starts_with("This key is paused: customer-globex builds on a space marked internal"), "{}", paused.body);
+    assert!(!paused.body.to_ascii_lowercase().contains("lorefile") && !paused.body.contains("acme"), "{}", paused.body);
+    // the preview says so too, and a key-making key that reaches Globex alone reads nothing of acme: not its name, its
+    // areas, its counts or its private ones
+    let narrow = Tokens::open(&f.0).unwrap().add("globex-only", &TokenSpec::makes_keys().spaces(["customer-globex"])).unwrap();
+    for bearer in [maker.as_str(), narrow.as_str()] {
+        let sees = with(addr, bearer, "GET", "/api/keys/globex", None);
+        assert!(sees.json()["paused"].as_str().is_some(), "{}", sees.body);
+        assert!(!sees.body.contains("\"acme\"") && !sees.body.contains("on acme") && !sees.body.contains(ACME_WORD) && !sees.body.contains("Retainer") && sees.body.contains("\"lines\""), "{}", sees.body);
+        assert!(sees.json().get("opens").is_none() && sees.json().get("sources").is_none() && sees.json().get("names").is_none(), "{}", sees.body);
+    }
     // taken out again: it answers
     fs::write(&manifest, &was).unwrap();
     assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
@@ -348,6 +363,7 @@ fn a_customer_key_reads_its_space_only_and_never_reads_lorefile() {
     let init = answers[0].json();
     assert!(init["result"]["instructions"].as_str().unwrap().starts_with("These are the definitions for customer-globex"), "{}", init);
     assert_eq!(init["result"]["serverInfo"]["name"], "definitions");
+    assert_eq!(init["result"]["serverInfo"]["version"], "1", "no release number of the product's: {}", init);
     // offered the ten, no more
     let tools: Vec<String> = answers[1].json()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     assert_eq!(tools, TEN.map(String::from));

@@ -5309,6 +5309,22 @@ impl Hub<'_> {
         Ok(f(&srv))
     }
 
+    /// Whether a resource is read by this caller: every one, but a customer key's only through the tools it was given
+    /// (the 0.4.29 security review): an entity or an action as `describe` gives it, the summary as `summary`, the
+    /// glossary as `summary` or `list`.
+    fn resource_offered(&self, uri: &str) -> bool {
+        if !self.customer {
+            return true;
+        }
+        if uri.contains("/types/") || uri.contains("/actions/") {
+            self.tools.has("describe")
+        } else if uri.ends_with("summary") {
+            self.tools.has("summary")
+        } else {
+            self.tools.has("summary") || self.tools.has("list")
+        }
+    }
+
     pub fn handle(&mut self, msg: &Json) -> Option<Json> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -5497,7 +5513,7 @@ impl Hub<'_> {
                 let mut all = Vec::new();
                 for sid in ids {
                     if let Ok(list) = self.with_space(&sid, false, None, |srv| srv.resources()) {
-                        for mut r in list.as_array().cloned().unwrap_or_default() {
+                        for mut r in list.as_array().cloned().unwrap_or_default().into_iter().filter(|r| self.resource_offered(r["uri"].as_str().unwrap_or(""))) {
                             if prefix {
                                 let uri = r["uri"].as_str().unwrap_or("").replace("ontology://", &format!("ontology://{}/", sid));
                                 r["uri"] = json!(uri);
@@ -5536,6 +5552,9 @@ impl Hub<'_> {
                     return if self.cards { ok(crate::card::resource(uri)) } else { err(-32002, format!("resource not found: {}", uri)) };
                 }
                 let Some((space, inner)) = self.split_uri(uri) else { return err(-32002, format!("resource not found: {}", uri)) };
+                if !self.resource_offered(&inner) {
+                    return err(-32002, format!("resource not found: {}", uri));
+                }
                 match self.with_space(&space, false, None, |srv| srv.read_resource(&inner)) {
                     Ok(Some((mime, text))) => ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                     Ok(None) => err(-32002, format!("resource not found: {}", uri)),
