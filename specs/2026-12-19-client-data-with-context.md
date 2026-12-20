@@ -4,7 +4,7 @@ Written 2026-12-19 and made general on 2026-12-20. **Status: decided.**
 - **Vinay, 2026-12-18:** the connection model (decisions 1 and 2).
 - **Vinay, 2026-12-20:** decisions 3 to 17, as recommended. He also asked that the spec not be about one kind of business. Lorefile is for every kind of business, and the measurement agency was one example.
 
-Lorefile's part (Parts 3 and 4) is built on the branch `claude/customer-keys` for the release after 0.4.28 (2026-12-20, "Yes, build it next"); the hosted app's part (Part 6) comes after that release.
+Lorefile's part (Parts 3 and 4) is built for 0.4.29 (2026-12-20, "Yes, build it next"), with the fixes its three release reviews asked for; the hosted app's part (Part 6) comes after that release.
 
 **Base:** read at `main` `1ea6fc8` (0.4.27, tagged on `5382fb8`, plus one change to RELEASING.md). Line numbers are that commit's. 0.4.28 (being tagged now, `claude/release-0-4-28`) adds only the Entities fold (`src/page.rs`, `src/ui/index.html`) and moves none of the lines cited here. The hosted app was read at `lorefile-app` `origin/main` `71853ff`, which is on Lorefile 0.4.27 since lorefile-app PR #56. It was read only.
 
@@ -289,7 +289,8 @@ POST /api/keys                     Bearer <key-making key>
        "tools": [...], "sees": { …the preview of 3.3… }, "warnings": [ … ]}
 → 404 no space named 'customer-globx'                  (also for a space the key-making key may not reach)
 → 409 a key named globex exists
-→ 409 customer-globex builds on acme, which is internal: a customer key can't read it
+→ 409 customer-globex builds on a space marked internal: a customer key can't read it     the owner is told which:
+                                                       "customer-globex builds on acme, which is internal"
 
 GET  /api/keys                     every customer key: name, space, tools, made by, made at, last used. Never a key
 GET  /api/keys/globex              what it sees now (3.3)
@@ -340,7 +341,7 @@ globex would see                                                              (m
 | Instructions | "This Lorefile server holds the ontology space 'customer-globex'." | "These are the definitions for customer-globex." |
 | Any answer's link to the page | "Open it in Lorefile: https://…" | left out |
 
-Tool names (`can_answer`, `where_is`) stay as they are, because they don't name anyone. What the space's own people wrote, such as descriptions and caveats, is sent as written, unless it names Lorefile itself: then that name is sent as "this server" too, so the customer never reads it. (Built this way: every string a customer key is sent goes through the same plain words.)
+Tool names (`can_answer`, `where_is`) stay as they are, because they don't name anyone. What the space's own people wrote, such as descriptions, caveats, entity names, table names and recipes, is sent as written, even where it names Lorefile: rewriting it broke names (`LorefileSync` became one `describe` couldn't find) and SQL (`from lorefile.orders`), so the operator changes such words in the space if a customer mustn't read them. (Built this way after the 0.4.29 reviews: the space's own texts that name Lorefile are kept aside, and only Lorefile's own words lose the name; a tool's answer is read as JSON, so nothing taken out breaks its quoting.)
 
 ---
 
@@ -539,7 +540,7 @@ All seventeen are decided.
    - a word only in `acme`;
    - a private word in `customer-globex`;
    - a private word in `customer-base`.
-6. **No name:** no answer, description or instruction to a customer key contains "Lorefile" (outside the space's own text) or a link to the server's page.
+6. **No name:** no answer, description or instruction to a customer key contains "Lorefile" (outside the space's own text) or a link to the server's page. A space's own text that names Lorefile reaches the key as written.
 7. **The preview is the truth:** for each kind, the names the preview counts are exactly what `list` gives that key.
 8. **Revoke:**
    - the next call with the key is 401;

@@ -672,7 +672,7 @@ per space    (specs/2026-12-18-access-per-space-in-workspace.md): the
              '<id>'`), and nothing in a space's own files ever lets anybody
              in. Access is the server's: stdio and the folder are not
              limited.
-Customer    (unreleased) customer keys
+Customer    (0.4.29) customer keys
 keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              token add --customer` and `--makes-keys`, `lorefile token
              preview`, `lorefile space internal`, the page's `/api/keys`
