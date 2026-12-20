@@ -476,6 +476,19 @@ pub fn key_revoked(key: &str, reads: &str, by: &str) -> Event {
     Event::KeyRevoked { key: key.to_string(), reads: reads.to_string(), by: actor(by), at: now() }
 }
 
+/// A key-making key made, by `by` (`Dana via page`): its name, and its own list of spaces (`None`: every space that
+/// isn't internal; an empty list: none).
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn key_maker_made(key: &str, spaces: Option<&[String]>, by: &str) -> Event {
+    Event::KeyMakerMade { key: key.to_string(), spaces: spaces.map(<[String]>::to_vec), by: actor(by), at: now() }
+}
+
+/// A key-making key revoked, by `by`.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn key_maker_revoked(key: &str, spaces: Option<&[String]>, by: &str) -> Event {
+    Event::KeyMakerRevoked { key: key.to_string(), spaces: spaces.map(<[String]>::to_vec), by: actor(by), at: now() }
+}
+
 /// A space archived, or restored (Part 14), by `by` (`Dana via page`); its space is named when it is told.
 #[cfg_attr(not(feature = "serve"), allow(dead_code))]
 pub fn space_archived(by: &str, restored: bool) -> Event {

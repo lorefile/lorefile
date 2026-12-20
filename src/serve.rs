@@ -555,12 +555,27 @@ const HOST_PAGE_SUGGEST: &str = "The app you signed in with lets you suggest cha
 const HOST_NO_DRAFT: &str = "The app you signed in with lets you suggest changes, and this space has no history of its own, so there is no draft to keep them on for somebody to accept. Ask whoever runs it to start history (Settings › History).";
 /// A file under `private/` never goes into a draft (#113).
 const HOST_PRIVATE: &str = "The app you signed in with lets you suggest changes, and a file under private/ never goes into a draft, so nobody could accept the change. It can only be made in the folder itself, on the server's computer.";
-/// Anything but a key-making key sent to `/api/keys` as its bearer (customer keys, Part 3.2).
-const KEYS_BEARER: &str = "/api/keys takes a key-making key as its bearer (lorefile token add <name> --makes-keys), or the owner signed in on the page";
+/// Anything but a key-making key sent to `/api/keys` as its bearer (customer keys, Part 3.2). The owner makes one on the
+/// page as well as on the command line: a hosted owner has no command line. A customer key may be the one told, so the
+/// product is not named (0.4.29's rule for what a customer key reads; the 0.4.30 reviews).
+const KEYS_BEARER: &str = "/api/keys takes a key-making key as its bearer, or the owner signed in on the page. The workspace's owner makes key-making keys: on the page (Settings › Connections › Customer keys › Make a key-making key), or on the server's command line (token add <name> --makes-keys)";
+/// A key-making key, or any bearer, sent to make or revoke a key-making key: no key makes another, or takes one out.
+const MAKER_BY_BEARER: &str = "A key-making key is made and revoked by the workspace's owner, signed in on the page (its cookie, with no Authorization header), never with a bearer: no key makes another key-making key or takes one out.";
+/// A key made on a server with no login (`--no-auth`), where everybody who reaches it is the owner: it would outlive that
+/// (the 0.4.30 security review, S1), as Settings › Team's people would.
+const KEY_NO_AUTH: &str = "This server runs with --no-auth, so everybody who reaches it is the owner, and a key made here would go on working once the server has a login. Start it with a login to make keys here, or make one on its command line.";
+/// Anybody but the workspace's owner sent to make or revoke a key-making key.
+const MAKER_OWNER_ONLY: &str = "Only the workspace's owner, who signs in with the login token, makes and revokes key-making keys.";
 
 /// `/api/keys` and what is under it (customer keys, Part 3.2).
 fn keys_path(path: &str) -> bool {
     path == "/api/keys" || path.starts_with("/api/keys/")
+}
+
+/// Making or revoking a key-making key: `POST /api/keys/makers` and `POST /api/keys/makers/<name>/revoke`. A GET of
+/// `/api/keys/makers` is the customer key named `makers`, as in 0.4.29 (the 0.4.30 reviews).
+fn makers_route(method: &Method, path: &str) -> bool {
+    *method == Method::Post && (path == "/api/keys/makers" || maker_named(path).is_some())
 }
 
 /// A key-making key sent to `/mcp` (customer keys, Part 3.2).
@@ -4725,11 +4740,10 @@ fn tokens_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) 
                 return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
             }
             match ctx.tokens.revoke(&name, req.me.id()) {
-                Ok(customer) => {
-                    // a customer key revoked here is a line in the team's log and an event, as on `/api/keys`
-                    if let Some(space) = customer {
-                        crate::keys::told(&ctx.root, &format!("{} via page", owner_name(req, &Json::Null)), &name, &space, false);
-                    }
+                Ok(gone) => {
+                    // a customer key or a key-making key revoked here is a line in the team's log and an event, as on
+                    // `/api/keys`
+                    crate::keys::told_gone(&ctx.root, &format!("{} via page", owner_name(req, &Json::Null)), &name, &gone);
                     // the streams of its sessions close now (#61)
                     ctx.changes.other();
                     json_response_private(200, &answer(true))
@@ -4883,11 +4897,18 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
 /// - `POST /api/keys` `{"name", "space", "tools"?}` makes one: the key, once, what it sees, and any note;
 /// - `GET /api/keys` lists them, never a key; `GET /api/keys/<name>` says what one sees now;
 /// - `POST /api/keys/preview` `{"space", "tools"?}` says what one would see, making nothing;
-/// - `POST /api/keys/<name>/revoke` takes one out: its next call is 401.
+/// - `POST /api/keys/<name>/revoke` takes one out: its next call is 401;
+/// - `/api/keys/makers` and its revoke make and take out key-making keys, the owner's alone (`makers_api`), and the
+///   owner's `GET /api/keys` lists them as `makers`.
 ///
 /// A key-making key reaches the spaces of its own list, or every one; one outside it is one that isn't there, to it.
 /// Each make and revoke is a line in the team's log and an event (`key_made`, `key_revoked`).
 fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>, method: &Method, path: &str, body: &Json) -> Resp {
+    // key-making keys themselves: the owner's alone (`/api/keys/makers/revoke`, and a GET of `/api/keys/makers`, stay a
+    // customer key named `makers`)
+    if makers_route(method, path) {
+        return makers_api(req, ctx, who, path, body);
+    }
     let (maker, reach): (Option<&tokens::Grant>, Option<Vec<String>>) = match who {
         Some(Caller::Token(g)) if g.makes_keys => (Some(g), g.spaces.clone()),
         _ if req.me == Me::Owner && matches!(req.host, HostSaid::Nobody | HostSaid::Unasked) => (None, None),
@@ -4896,6 +4917,10 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
     // the page's owner writes as every page write does (M5): the cookie and the page's header, no bearer
     if maker.is_none() && *method == Method::Post && !write_allowed(req) {
         return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    // with no login, whoever reaches the server is the owner: no lasting key is made that way (the 0.4.30 security review)
+    if maker.is_none() && *method == Method::Post && path == "/api/keys" && ctx.token.is_none() {
+        return json_response_private(409, &json!({ "error": KEY_NO_AUTH }));
     }
     let (made_by, by) = match maker {
         Some(g) => (g.name.clone(), format!("{} via API", g.name)),
@@ -4940,7 +4965,14 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
     };
     let name = path.strip_prefix("/api/keys/").map(|r| r.trim_end_matches("/revoke")).map(percent_decode).unwrap_or_default();
     match (method, path) {
-        (Method::Get, "/api/keys") => json_response_private(200, &json!({ "keys": rows().iter().map(row_json).collect::<Vec<_>>() })),
+        (Method::Get, "/api/keys") => {
+            let mut j = json!({ "keys": rows().iter().map(row_json).collect::<Vec<_>>() });
+            // the key-making keys, for the owner only: a key-making key never learns of another
+            if maker.is_none() {
+                j["makers"] = json!(maker_rows(ctx));
+            }
+            json_response_private(200, &j)
+        }
         (Method::Post, "/api/keys") => {
             let key_name = str_field(body, "name").trim().to_string();
             let id = match space_of(str_field(body, "space")) {
@@ -5008,6 +5040,83 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
             }
         }
         _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
+}
+
+/// The key-making key a revoke names: `/api/keys/makers/<name>/revoke`, `<name>` as sent (percent-encoded).
+fn maker_named(path: &str) -> Option<&str> {
+    path.strip_prefix("/api/keys/makers/").and_then(|r| r.strip_suffix("/revoke"))
+}
+
+/// The key-making keys, as `GET /api/keys` lists them for the owner: each one's name, the spaces of its own list (`null`:
+/// every space that isn't internal), when it was made and last used. Never a key, never a hash.
+fn maker_rows(ctx: &Ctx) -> Vec<Json> {
+    let rows = tokens::list(&ctx.root).unwrap_or_default();
+    rows.into_iter().filter(|r| r.kind == Some("makes_keys")).map(|r| json!({ "name": r.name, "spaces": r.spaces, "gone": r.gone, "made_at": r.created, "last_used": r.last_used })).collect()
+}
+
+/// Key-making keys (specs/2026-12-19-client-data-with-context.md, Part 3.2: "or on the page: Settings › Connections, the
+/// owner only"), for a workspace whose owner has no command line (an app that runs Lorefile on a host without one):
+/// - `POST /api/keys/makers` `{"name", "spaces"?: [...]}` makes one: the key, once, and the spaces it makes keys for;
+/// - `POST /api/keys/makers/<name>/revoke` takes one out: its next call is 401, and the customer keys it made go on
+///   working;
+/// - `GET /api/keys` lists them as `makers`, for the owner only.
+///
+/// The workspace's owner alone, signed in on the page, writing as every page write does (M5): the cookie and the page's
+/// header. Any bearer is refused, a key-making key's too, so no key makes another or takes one out. The revoke takes out a
+/// key-making key only: a name that is a customer key's or an AI app's is one that isn't there, so the wrong kind is never
+/// taken out by it (`POST /api/tokens/<name>/revoke` takes out any token, from Settings › Connections). Each make and
+/// revoke is a line in the team's log and an event (`key_maker_made`, `key_maker_revoked`). Both are writes (`does`), so
+/// on a workspace kept in a bucket the new `tokens.json` is in the bucket before the answer leaves.
+fn makers_api(req: &Asked, ctx: &Ctx, who: Option<&Caller>, path: &str, body: &Json) -> Resp {
+    if who.is_some() || bearer(req).is_some() {
+        return json_response_private(403, &json!({ "error": MAKER_BY_BEARER }));
+    }
+    if req.me != Me::Owner || !matches!(req.host, HostSaid::Nobody | HostSaid::Unasked) {
+        return json_response_private(403, &json!({ "error": MAKER_OWNER_ONLY }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    // a revoke is safe anywhere; a make, only where the owner is somebody (the 0.4.30 security review, S1)
+    if maker_named(path).is_none() && ctx.token.is_none() {
+        return json_response_private(409, &json!({ "error": KEY_NO_AUTH }));
+    }
+    let by = format!("{} via page", owner_name(req, body));
+    if let Some(sent) = maker_named(path) {
+        let name = percent_decode(sent);
+        if name.is_empty() || name.contains('/') {
+            return json_response_private(400, &json!({ "error": "say which key-making key: POST /api/keys/makers/<name>/revoke" }));
+        }
+        return match tokens::revoke_maker(&ctx.root, &name) {
+            Ok(spaces) => {
+                crate::keys::told_maker(&ctx.root, &by, &name, spaces.as_deref(), false);
+                json_response_private(200, &json!({ "ok": true, "revoked": name, "makers": maker_rows(ctx) }))
+            }
+            Err(tokens::Fail::Refused(e)) => json_response_private(404, &json!({ "error": e })),
+            Err(tokens::Fail::Io(e)) => json_response_private(500, &json!({ "error": e })),
+        };
+    }
+    let name = str_field(body, "name").trim().to_string();
+    // its own list, or none for every space that isn't internal; an empty list is no list, so a script that worked one
+    // out to nothing never makes a key for every space
+    let spaces: Vec<String> = match body.get("spaces") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(a)) if !a.is_empty() && a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty())) => a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).collect(),
+        Some(_) => return json_response_private(400, &json!({ "error": "spaces is a list of the spaces' ids, like [\"customer-globex\"]: leave it out for every space that isn't internal" })),
+    };
+    match tokens::add_key_maker(&ctx.root, &name, &spaces) {
+        Ok(key) => {
+            let spaces = tokens::list(&ctx.root).ok().and_then(|l| l.into_iter().find(|t| t.name == name)).and_then(|t| t.spaces);
+            crate::keys::told_maker(&ctx.root, &by, &name, spaces.as_deref(), true);
+            let says = format!("{} makes, lists, shows and revokes customer keys on /api/keys, for {}. It reads no space itself. Your own server keeps it and sends it as Authorization: Bearer {}…; it is shown once.", name, crate::keys::maker_reach_words(spaces.as_deref()), tokens::PREFIX);
+            json_response_private(200, &json!({ "name": name, "key": key, "spaces": spaces, "says": says, "makers": maker_rows(ctx) }))
+        }
+        Err(tokens::Fail::Refused(e)) if e.contains(" exists") => json_response_private(409, &json!({ "error": format!("a token named {} exists: pick another name", name) })),
+        Err(tokens::Fail::Refused(e)) if e.starts_with("no space named") => json_response_private(404, &json!({ "error": e })),
+        Err(tokens::Fail::Refused(e)) if e.contains("internal") => json_response_private(409, &json!({ "error": e })),
+        Err(tokens::Fail::Refused(e)) => json_response_private(400, &json!({ "error": e })),
+        Err(tokens::Fail::Io(e)) => json_response_private(500, &json!({ "error": e })),
     }
 }
 
@@ -6227,6 +6336,10 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
         // customer keys (Part 3.2): `/api/keys` takes a key-making key as its bearer, the one write a bearer makes; the
         // page's owner reaches it with the cookie, as every other page route
         let given = bearer(req).unwrap_or_default();
+        // making or revoking a key-making key takes no bearer at all: whichever it is, it is told so (the 0.4.30 reviews)
+        if makers_route(&req.method, path) {
+            return Err(json_response_private(403, &json!({ "error": MAKER_BY_BEARER })));
+        }
         match ctx.tokens.check(&given) {
             Some(g) if g.makes_keys => who = Some(Caller::Token(g)),
             _ => return Err(json_response(401, &json!({ "error": KEYS_BEARER })).with_header(header("WWW-Authenticate", "Bearer"))),

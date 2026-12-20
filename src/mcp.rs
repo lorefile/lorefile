@@ -874,6 +874,9 @@ pub const EMBEDDED_PRIVATE_REFUSED: &str = "include_private is not allowed here:
 pub const EMBEDDED_PRIVATE_HELD: &str = "This server may not read private definitions, so on this space, which keeps some, every change it sends waits for a person to accept.";
 pub const EMBEDDED_READ_ONLY: &str = "this server only reads: the app that runs it turned suggestions off";
 pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connection: this is the answer without private definitions. A person can allow it: for an OAuth connection in Settings › Connections (\"May read private definitions\"), for a named token by making it with --private.";
+/// What a customer key is told instead (customer keys, Part 3.1): it never reads a private definition, and nothing a
+/// person does changes that, so it is never told how somebody could allow it.
+pub const CUSTOMER_PRIVATE_REFUSED: &str = "include_private is never allowed on this connection: this is the answer without private definitions. This connection reads no private definition, and no setting changes that.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
 /// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
@@ -2217,6 +2220,21 @@ impl<'a> Server<'a> {
         let said: Vec<String> = layout.iter().take(2).map(|d| format!("{}.", d.message.trim_end_matches('.'))).collect();
         let more = if layout.len() > 2 { format!(" ({} more like these.)", layout.len() - 2) } else { String::new() };
         format!("{} {}{} Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
+    }
+
+    /// An answer to a customer key (Part 3.1): it is told that this key never reads a private definition, never how a
+    /// person could allow it or where to ask for one, as nothing anybody does changes that.
+    fn for_customer(mut r: Json) -> Json {
+        const ASK: &str = "Ask with include_private: true on a local connection.";
+        for c in r["content"].as_array_mut().into_iter().flatten() {
+            let Some(t) = c["text"].as_str() else { continue };
+            if t == PRIVATE_REFUSED {
+                c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
+            } else if t.contains(ASK) || t.contains(crate::private::MAYBE_PRIVATE) {
+                c["text"] = json!(t.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition."));
+            }
+        }
+        r
     }
 
     /// `summary`'s answer without the layout of spaces it suggests (W195), for a caller that can't suggest one here:
@@ -4929,6 +4947,15 @@ impl Hub<'_> {
                 a.retain(|t| !PROPOSE_TOOLS.contains(&t["name"].as_str().unwrap_or("")));
             }
         }
+        // a customer key never reads a private definition, and no setting changes that: it is never offered the argument,
+        // whose description says how a person could allow it (the 0.4.30 reviews). Sent anyway, it is answered without them
+        if self.customer {
+            for t in tools.as_array_mut().into_iter().flatten() {
+                if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
+                    p.remove("include_private");
+                }
+            }
+        }
         // a person's own AI is told where its saves go (My branch, Part 6)
         if let Some(m) = &self.mine {
             for t in tools.as_array_mut().into_iter().flatten() {
@@ -5442,9 +5469,11 @@ impl Hub<'_> {
                 let templates_offered = name == "summary" && self.tools.has("list_templates");
                 // a layout of spaces (W195) is suggested by an AI that may suggest here, never by a reader or a customer key
                 let layout_out = name == "summary" && (self.customer || !self.can_propose || self.suggest_refusal(&space).is_some());
+                let customer = self.customer;
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
                     let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
+                    let r = if customer { Server::for_customer(r) } else { r };
                     if layout_out { Server::without_layout(r) } else { r }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer

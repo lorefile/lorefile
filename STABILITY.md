@@ -677,10 +677,15 @@ keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              token add --customer` and `--makes-keys`, `lorefile token
              preview`, `lorefile space internal`, the page's `/api/keys`
              routes and their answers (`key`, `sees`, `warnings`, the
-             preview's keys and `lines`), `internal`, `customer_keys` and
-             `reads_internal` on `/api/workspace/spaces` and its
-             `/internal` route, `notes` on `/api/team`, `pauses` on
-             `/api/draft/saves`, `kind` and `made_by` in the tokens' list,
+             preview's keys and `lines`), and since 0.4.30
+             `/api/keys/makers` and its `/revoke`, their answers
+             (`key`, `spaces`, `says`) and `makers` on `GET /api/keys`,
+             with the events `key_maker_made` and `key_maker_revoked`
+             (`Event::KeyMakerMade`, `Event::KeyMakerRevoked`); `internal`,
+             `customer_keys` and `reads_internal` on
+             `/api/workspace/spaces` and its `/internal` route, `notes` on
+             `/api/team`, `pauses` on `/api/draft/saves`, `kind` and
+             `made_by` in the tokens' list,
              `internal` in `.lorefile/spaces.json`, `tokens.json` version
              4, the events `key_made` and `key_revoked`
              (`Event::KeyMade`, `Event::KeyRevoked`), `TokenSpec::customer`,
@@ -690,8 +695,9 @@ keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              the refusal and pause sentences. What stays: a customer key
              only reads, one space, never a private definition, with the
              ten read tools at most; it is never made for an internal space
-             or one that builds on one; and Lorefile never reads a
-             warehouse row or holds a warehouse login.
+             or one that builds on one; a key-making key is made and
+             revoked by the owner alone, never by a bearer; and Lorefile
+             never reads a warehouse row or holds a warehouse login.
 Changing    (0.4.27) changing a workspace's spaces on your branch
 spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
              space, a move, a merge and a split on a person's branch, the

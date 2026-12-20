@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.30 (2026-12-20)
+
+**A key-making key from the page** (experimental). The owner can now make and revoke the key that a business's own server uses to make customer keys, over HTTP, as the spec's Part 3.2 says ("or on the page: Settings › Connections, the owner only"). Until now it was made only from the command line or the library, so the owner of a workspace on a host with no command line (an app that runs Lorefile on a serverless platform) could make customer keys by hand but never let their own server make them. The file format is still 5, and no check's verdict changes.
+
+```
+BEFORE (0.4.29)                                  AFTER
+lorefile token add onboarding --makes-keys       Settings › Connections › Customer keys › Make a key-making key
+  (a terminal on the server's own computer;       (or POST /api/keys/makers {"name": "onboarding"} as the owner)
+   none on a hosted app)                          → shown once, with Copy; Revoke beside it in the list
+```
+
+An app that runs Lorefile and signs its own people in (an `identify` hook) never shows them the button: nobody it signs in is the owner Lorefile means here. The app calls `POST /api/keys/makers` itself, as Lorefile's own login-token owner (the login token's cookie and the page's write header), for the person it knows is the workspace's owner.
+
+### Upgrading from 0.4.29
+
+- **New routes**, for the workspace's owner on the page only (the cookie and the page's write header):
+  - `POST /api/keys/makers` `{"name", "spaces"?: [...]}` makes a key-making key and answers with it once, with the spaces it makes keys for. Without `spaces`, it makes keys for every space that isn't internal. An empty list is refused, so a script that worked its list out to nothing never makes one for every space, and so is a space marked internal, or one built on it (409): it could make no key there.
+  - `POST /api/keys/makers/<name>/revoke` takes one out: its next call is 401, and the customer keys it made go on working. It takes out a key-making key only: a customer key's or an AI app's name is one that isn't there to it.
+  - Both refuse every bearer, a key-making key's too, so no key makes another or takes one out (403, "never with a bearer"). Both are writes, so on a workspace kept in a bucket the new `tokens.json` is in the bucket before the answer leaves, and another server takes the key from its next look.
+  - `GET /api/keys/makers` is not one of them: it is still the customer key named `makers`, as in 0.4.29.
+- **A key-making key's list may name no internal space**, nor one built on it, on the command line and with the library too (`lorefile token add <name> --makes-keys --space acme`, `Tokens::add` with `TokenSpec::makes_keys().spaces([..])`): "a key-making key for acme could make no customer key there: acme is internal: …". In 0.4.29 they took one, which could make no key there. One made before stays, and every customer key it tries to make there is refused, as before.
+- **A server with no login (`--no-auth`) makes no key over HTTP**: `POST /api/keys/makers`, and the owner's `POST /api/keys` (a customer key, from 0.4.29), answer 409. With no login everybody who reaches the server is the owner, and a key made that way would go on working once the server has a login, as Settings › Team already refuses people there. Make one on the command line, or start the server with a login. A key-making key's own `POST /api/keys`, and every revoke, work as before. Its page shows why in place of the two Make buttons.
+- **`GET /api/keys` gains `makers`**, for the owner only: each key-making key's name, the spaces of its own list (`null`: every space that isn't internal; an empty list: none, its spaces all taken off it), the spaces of its list the folder no longer holds (`gone`), when it was made and last used. A key-making key's own call never lists them.
+- **Events**: `key_maker_made` and `key_maker_revoked` (`Event::KeyMakerMade`, `Event::KeyMakerRevoked`), each with the key's `spaces` (`null`: every space that isn't internal; an empty list: none), sent by a running server: the page and the routes above, and Settings › Connections' Revoke. A webhook or log that lists kinds sees two more. The command line (`token add --makes-keys`, `token revoke`) and the library (`Tokens::add` with `TokenSpec::makes_keys`, `Tokens::revoke`) write the line in `.lorefile/team-log.jsonl` ("made the key-making key onboarding, for every space that isn't internal") and send no event, as `key_made` from them sends none. `stability/api.txt` gains their two lines, experimental; nothing in it is removed or changed.
+- **A customer key is no longer offered `include_private`**: its tools list leaves the argument out, whose description said how a person could allow it. Sent anyway (`include_private: true`), it is told "include_private is never allowed on this connection: this is the answer without private definitions. This connection reads no private definition, and no setting changes that." It was told how a person could allow it (Settings › Connections, or a token made with `--private`), which is never so for a customer key. `summary`'s "Not shown: …" line ends "This connection never reads private definitions.", and an unknown name's hint "It may be private: this connection reads no private definition.", in place of "ask with include_private: true on a local connection". Every other caller is offered and told as before.
+- **A bearer that `/api/keys` refuses** is told where the owner makes a key-making key: on the page (Settings › Connections › Customer keys › Make a key-making key) or on the server's command line (`token add <name> --makes-keys`). It no longer names the product, as a customer key may be the one told.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **A key-making key made on one server of a bucket** is taken by another from its next look at the bucket, which a key it doesn't know asks for at most every fifth of a second: a call within that moment of the make may be refused once (401), and the next one is let in.
+- **A key-making key revoked on one server of a bucket** is refused on another at once for a write (making or revoking a customer key), and from that server's next look at the bucket for a read (`GET /api/keys`, `GET /api/keys/<name>`, `POST /api/keys/preview`): at most 2 seconds, 10 after the bucket was silent, and for as long as it doesn't answer. A revoked customer key has had the same window since 0.4.29.
+- **One key-making key reads another's name**: `made_by` on `GET /api/keys` names whichever key-making key, or person, made each customer key it lists. Names only, never a key, as since 0.4.29.
+- The known issues of 0.4.29 still hold.
+
 ## 0.4.29 (2026-12-20)
 
 Three things. **Customer keys** (experimental): a business that serves customers through its own server gives each customer's AI its context, server to server, with a key that reads one space and nothing else, made and revoked by API; the business's own side can be marked internal so no key ever reaches it. **An AI suggests a space per customer** when one space mixes the business's own definitions with a customer's (W195). And **you see your own save on any server** of a workspace kept in a bucket. The file format is still 5, no check's verdict changes, and one warning is added (W195).
