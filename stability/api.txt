@@ -19,6 +19,8 @@ enum Event::CheckPassed { space: String, action: String, actor: Actor, caller: O
 enum Event::EventsDropped { count: u64, at: String }   [experimental]
 enum Event::FlagClosed { space: String, id: String, by: Actor, state: String, at: String }   [experimental]
 enum Event::KeyMade { key: String, reads: String, by: Actor, at: String }   [experimental]
+enum Event::KeyMakerMade { key: String, spaces: Vec<String>, by: Actor, at: String }   [experimental]
+enum Event::KeyMakerRevoked { key: String, spaces: Vec<String>, by: Actor, at: String }   [experimental]
 enum Event::KeyRevoked { key: String, reads: String, by: Actor, at: String }   [experimental]
 enum Event::ProposalAccepted { space: String, id: String, by: Actor, commit: Option<String>, files: Vec<String>, partial: bool, at: String }   [experimental]
 enum Event::ProposalApproved { space: String, id: String, by: Actor, approvals: usize, needed: usize, at: String }   [experimental]

@@ -585,15 +585,49 @@ pub fn revoke(root: &Path, name: &str) -> Result<(), Fail> {
     revoke_said(root, name).map(|_| ())
 }
 
-/// `revoke`, and the space of the token taken out when it was a customer key: whoever revoked it writes the line in the
-/// team's log and the event (`keys::told`), as a revoke through `/api/keys` does.
-pub fn revoke_said(root: &Path, name: &str) -> Result<Option<String>, Fail> {
+/// What a revoke took out, for whoever writes the line in the team's log and the event (`keys::told_gone`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gone {
+    /// Any other token: no line, no event.
+    Token,
+    /// A customer key, and the one space it read.
+    Customer(String),
+    /// A key-making key, and its own list of spaces (`None`: every space that isn't internal).
+    Maker(Option<Vec<String>>),
+}
+
+impl Gone {
+    fn of(t: Stored) -> Gone {
+        if t.customer {
+            Gone::Customer(t.spaces.and_then(|s| s.into_iter().next()).unwrap_or_default())
+        } else if t.makes_keys {
+            Gone::Maker(t.spaces)
+        } else {
+            Gone::Token
+        }
+    }
+}
+
+/// `revoke`, and what was taken out: whoever revoked it writes the line in the team's log and the event for a customer
+/// key or a key-making key (`keys::told_gone`), as a revoke through `/api/keys` does.
+pub fn revoke_said(root: &Path, name: &str) -> Result<Gone, Fail> {
     change(root, |tokens| {
         let Some(at) = tokens.iter().position(|t| t.name == name) else {
             return Err(Fail::Refused(format!("no token named {}. lorefile token list shows them.", name)));
         };
-        let gone = tokens.remove(at);
-        Ok(gone.customer.then(|| gone.spaces.and_then(|s| s.into_iter().next()).unwrap_or_default()))
+        Ok(Gone::of(tokens.remove(at)))
+    })
+}
+
+/// Revoke the key-making key `name` (`/api/keys/makers/<name>/revoke`): any other token is one that isn't there, so a
+/// name that is a customer key's or an AI app's is never taken out by it. Its own list of spaces, for the log line and the
+/// event.
+pub fn revoke_maker(root: &Path, name: &str) -> Result<Option<Vec<String>>, Fail> {
+    change(root, |tokens| {
+        let Some(at) = tokens.iter().position(|t| t.name == name && t.makes_keys) else {
+            return Err(Fail::Refused(format!("no key-making key named {}", name)));
+        };
+        Ok(tokens.remove(at).spaces)
     })
 }
 
@@ -760,17 +794,16 @@ impl Live {
     }
 
     /// The page's Revoke: the file read fresh, the name taken out, written. `of`: a person takes out
-    /// only their own, and another's is one that isn't there.
-    /// Take a token out; the space of a customer key taken out, for the team's log.
-    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<Option<String>, String> {
+    /// only their own, and another's is one that isn't there. What was taken out, for the team's log.
+    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<Gone, String> {
         let mut st = self.lock();
         self.reload(&mut st);
         if of.is_some_and(|id| !st.tokens.iter().any(|t| t.name == name && t.person.as_ref().is_some_and(|p| p.id == id))) {
             return Err(format!("you have no AI app named {}", name));
         }
-        let customer = revoke_said(&self.root, name).map_err(|f| f.to_string())?;
+        let gone = revoke_said(&self.root, name).map_err(|f| f.to_string())?;
         self.reload(&mut st);
-        Ok(customer)
+        Ok(gone)
     }
 }
 

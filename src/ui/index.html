@@ -6735,9 +6735,9 @@ function customerKeysCard(){
   const shown = KEY_SHOWN ? `<div class="banner"><b>${esc(KEY_SHOWN.name)}</b>: shown once. Keep it in your own server, never in a chat. <code class="mono">${esc(KEY_SHOWN.key)}</code> <button class="small" onclick="copyText(${jq(KEY_SHOWN.key)})">Copy</button> <button class="small" onclick="KEY_SHOWN = null; render()">Done</button>${lines(KEY_SHOWN.lines)}</div>` : '';
   const sees = KEY_SEES ? `<div class="card"><b>What ${esc(KEY_SEES.name || 'it')} sees</b>${lines(KEY_SEES.lines)}<button class="small" onclick="KEY_SEES = null; render()">Close</button></div>` : '';
   const row = (t) => `<div class="row"><b>${esc(t.name)}</b><span>reads ${esc((t.spaces || [])[0] || '')}</span><span class="hint">read only · no private definitions</span><span class="hint">made ${esc(shortDate(t.created))}${t.made_by ? ' by ' + esc(t.made_by) : ''}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small" onclick="keySees(${jq(t.name)})">What it sees</button><button class="small danger" onclick="revokeKey(${jq(t.name)})">Revoke</button></div>`;
-  const maker = (t) => `<div class="row"><b>${esc(t.name)}</b><span>makes customer keys</span><span class="hint">${t.spaces ? 'for ' + esc(t.spaces.join(', ')) : 'for every space that isn’t internal'}</span><span class="hint">reads no space</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`;
-  const none = '<div class="hint">None yet. Make one here, or let your own server make them through /api/keys with a key-making key (<code>lorefile token add &lt;name&gt; --makes-keys</code>).</div>';
-  return `<div class="card" id="customer-keys"><b>Customer keys <span class="hint normal">for your own server, one per customer</span></b>${shown}${makers.map(maker).join('')}${keys.length ? keys.map(row).join('') : none}<div class="row"><button class="small" onclick="makeKey()">Make a customer key</button></div><div class="hint">${(x => x.lead + (x.rest ? info('A customer key', x.rest) : ''))(splitLead('A customer key reads one space, never a private definition, through ten read tools, and its answers never name Lorefile. Your own server keeps it and answers your customer with it, server to server; your customer never sees it. It is never made for a space marked internal (Workspace › Spaces), or one built on it.'))}</div></div>${sees}`;
+  const maker = (t) => `<div class="row"><b>${esc(t.name)}</b><span>makes customer keys</span><span class="hint">${t.spaces ? 'for ' + esc(t.spaces.join(', ')) : 'for every space that isn’t internal'}</span><span class="hint">reads no space</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeMaker(${jq(t.name)})">Revoke</button></div>`;
+  const none = '<div class="hint">None yet. Make one here, or let your own server make them through /api/keys: give it a key-making key (Make a key-making key, below).</div>';
+  return `<div class="card" id="customer-keys"><b>Customer keys <span class="hint normal">for your own server, one per customer</span></b>${shown}${makers.map(maker).join('')}${keys.length ? keys.map(row).join('') : none}<div class="row"><button class="small" onclick="makeKey()">Make a customer key</button><button class="small" onclick="makeMaker()">Make a key-making key</button></div><div class="hint">${(x => x.lead + (x.rest ? info('A customer key', x.rest) : ''))(splitLead('A customer key reads one space, never a private definition, through ten read tools, and its answers never name Lorefile. Your own server keeps it and answers your customer with it, server to server; your customer never sees it. It is never made for a space marked internal (Workspace › Spaces), or one built on it.'))}</div></div>${sees}`;
 }
 async function makeKey(){
   const space = prompt('Which space does it read? (its id, like customer-globex)', SPACE || ''); if (!space) return;
@@ -6747,6 +6747,26 @@ async function makeKey(){
   KEY_SHOWN = { name: r.name, key: r.key, lines: (r.sees && r.sees.lines) || [] };
   try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) {}
   note(`Made ${r.name}: copy it now, it is shown once`); render();
+}
+// a key-making key (Part 3.2), the owner's alone: for the onboarding code of your own server, which makes one customer
+// key per customer through /api/keys. Shown once, as a customer key is
+async function makeMaker(){
+  const name = prompt('Its name (a-z, 0-9, - _ .), like onboarding', 'onboarding'); if (!name) return;
+  const some = prompt('Which spaces may it make keys for? Their ids, with commas between, like customer-globex, customer-northwind. Leave it empty for every space that isn’t internal.', '');
+  if (some === null) return;
+  const spaces = some.split(',').map(x => x.trim()).filter(Boolean);
+  const r = await post('/api/keys/makers', spaces.length ? { name: name.trim(), spaces } : { name: name.trim() });
+  if (r.error) { note(r.error, true); return; }
+  KEY_SHOWN = { name: r.name, key: r.key, lines: [r.says || ''] };
+  try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) {}
+  note(`Made ${r.name}: copy it now, it is shown once`); render();
+}
+async function revokeMaker(name){
+  if (!confirm(`Revoke ${name}? Your server that keeps it gets a 401 on its next call. The customer keys it made go on working.`)) return;
+  const r = await post('/api/keys/makers/' + encodeURIComponent(name) + '/revoke', {});
+  if (r.error) { note(r.error, true); return; }
+  try { NAMED_TOKENS = await api('/api/tokens'); } catch (e) {}
+  note(`Revoked ${name}: its next call gets a 401`); render();
 }
 async function keySees(name){
   let r = null; try { r = await api('/api/keys/' + encodeURIComponent(name)); } catch (e) { r = { error: String(e) }; }

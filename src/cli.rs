@@ -3274,6 +3274,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
         TokenCmd::Add { makes_keys: true, name, space, .. } => {
             let token = tokens::add_key_maker(dir, name, space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             let spaces = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name)).and_then(|t| t.spaces);
+            crate::keys::told_maker(dir, "the owner via CLI", name, spaces.as_deref(), true);
             if json_out {
                 print_json(&json!({ "name": name, "token": token, "kind": "makes_keys", "spaces": spaces }));
                 return Ok(());
@@ -3354,10 +3355,9 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
-            // a customer key revoked here is a line in the team's log and an event, as one made here is
-            if let Some(space) = tokens::revoke_said(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))? {
-                crate::keys::told(dir, "the owner via CLI", name, &space, false);
-            }
+            // a customer key or a key-making key revoked here is a line in the team's log and an event, as one made here is
+            let gone = tokens::revoke_said(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            crate::keys::told_gone(dir, "the owner via CLI", name, &gone);
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {

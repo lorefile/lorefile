@@ -2184,6 +2184,33 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A key-making key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2): by the owner on
+    /// the page (`POST /api/keys/makers`), on the command line or with the library. It is the workspace's:
+    /// [`Event::space`] is `None`. A line in `team-log.jsonl` too. Never the key itself.
+    #[non_exhaustive]
+    KeyMakerMade {
+        /// The key's name.
+        key: String,
+        /// The spaces it makes customer keys for, by id; empty: every space that isn't internal.
+        spaces: Vec<String>,
+        /// Who made it: the owner.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A key-making key was revoked: its next call is refused, and the customer keys it made go on
+    /// working.
+    #[non_exhaustive]
+    KeyMakerRevoked {
+        /// The key's name.
+        key: String,
+        /// The spaces it made customer keys for, by id; empty: every space that isn't internal.
+        spaces: Vec<String>,
+        /// Who revoked it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2224,11 +2251,14 @@ impl Event {
             Event::StructurePublished { .. } => "structure_published",
             Event::KeyMade { .. } => "key_made",
             Event::KeyRevoked { .. } => "key_revoked",
+            Event::KeyMakerMade { .. } => "key_maker_made",
+            Event::KeyMakerRevoked { .. } => "key_maker_revoked",
         }
     }
 
     /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`],
-    /// [`Event::AccessChanged`], [`Event::StructurePublished`], [`Event::KeyMade`], [`Event::KeyRevoked`] and
+    /// [`Event::AccessChanged`], [`Event::StructurePublished`], [`Event::KeyMade`], [`Event::KeyRevoked`],
+    /// [`Event::KeyMakerMade`], [`Event::KeyMakerRevoked`] and
     /// [`Event::EventsDropped`], which are the server's.
     pub fn space(&self) -> Option<&str> {
         match self {
@@ -2251,7 +2281,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => Some(space),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } => None,
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } => None,
         }
     }
 
@@ -2282,6 +2312,8 @@ impl Event {
             | Event::StructurePublished { at, .. }
             | Event::KeyMade { at, .. }
             | Event::KeyRevoked { at, .. }
+            | Event::KeyMakerMade { at, .. }
+            | Event::KeyMakerRevoked { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2308,7 +2340,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } => {}
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } => {}
         }
     }
 
@@ -4818,7 +4850,10 @@ impl Tokens {
             return Ok(key);
         }
         if spec.makes_keys {
-            return crate::tokens::add_key_maker(&self.root, name, &spec.spaces).map_err(token_error);
+            let key = crate::tokens::add_key_maker(&self.root, name, &spec.spaces).map_err(token_error)?;
+            let spaces = crate::tokens::list(&self.root).ok().and_then(|l| l.into_iter().find(|t| t.name == name)).and_then(|t| t.spaces);
+            crate::keys::told_maker(&self.root, "the owner via library", name, spaces.as_deref(), true);
+            return Ok(key);
         }
         let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
         let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
@@ -4861,10 +4896,9 @@ impl Tokens {
     /// [`Error::Refused`] for a name no token has; [`Error::Io`] when `tokens.json` can't be locked,
     /// read or saved.
     pub fn revoke(&self, name: &str) -> Result<(), Error> {
-        // a customer key revoked here is a line in the team's log and an event, as one made here is
-        if let Some(space) = crate::tokens::revoke_said(&self.root, name).map_err(token_error)? {
-            crate::keys::told(&self.root, "the owner via library", name, &space, false);
-        }
+        // a customer key or a key-making key revoked here is a line in the team's log and an event, as one made here is
+        let gone = crate::tokens::revoke_said(&self.root, name).map_err(token_error)?;
+        crate::keys::told_gone(&self.root, "the owner via library", name, &gone);
         Ok(())
     }
 

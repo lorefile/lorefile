@@ -142,3 +142,53 @@ fn one_space_of_a_workspace_is_not_served_alone() {
     assert!(said.contains("one space of a workspace"), "{}", said);
     drop(b);
 }
+
+/// A key-making key made on one server's page (customer keys, spec Part 3.2) is a write like any other: `tokens.json` is in
+/// the bucket before the answer leaves, so a server that was running already takes the key at once; a customer key it makes
+/// there answers on the first server; and a revoke on the second server holds on the first.
+#[test]
+fn a_key_making_key_made_on_one_server_works_on_another_and_its_revoke_holds() {
+    let (b, s) = (StandIn::start(), scratch("ws-maker"));
+    let place = place(&b);
+    restaurant(&s.join("a/acme"));
+    let a = Server::start(&s.join("a"), &place);
+    let (st, j) = a.page("/api/spaces", "Dana", json!({ "name": "globex" }));
+    assert_eq!(st, 200, "{}", j);
+    // the second server is running before the key is made
+    let bb = Server::start(&s.join("b"), &place);
+    assert_eq!(spaces(&bb), BTreeSet::from(["acme".to_string(), "globex".to_string()]));
+    let (st, made) = a.page("/api/keys/makers", "Dana", json!({ "name": "onboarding", "spaces": ["globex"] }));
+    assert_eq!(st, 200, "{}", made);
+    let maker = made["key"].as_str().unwrap().to_string();
+    // in the bucket already, under the first space, the lists' own; never the key, its hash only
+    let first = current(&b, "acme/current.json");
+    let kept = String::from_utf8(b.files()[&format!("acme/{}", first["files"]["tokens.json"].as_str().unwrap_or_else(|| panic!("{}", first)))].clone()).unwrap();
+    assert!(kept.contains("\"onboarding\"") && kept.contains("\"makes_keys\": true") && !kept.contains(&maker), "{}", kept);
+    // the other server takes it on its next look at the bucket, which a key it doesn't know asks for once a fifth of a
+    // second has gone since its last (`look_soon`); the customer key it makes there answers on the first
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let bearer = |k: &str| format!("Bearer {}", k);
+    let (st, key) = bb.http("POST", "/api/keys", &[("Authorization", &bearer(&maker))], Some(&json!({ "name": "globex", "space": "globex" })));
+    assert_eq!(st, 200, "{}", key);
+    let key = key["key"].as_str().unwrap().to_string();
+    let (st, j) = a.tool(&key, "summary", json!({}));
+    assert_eq!(st, 200, "{}", j);
+    // listed to the owner on both
+    for srv in [&a, &bb] {
+        let listed = srv.get("/api/keys", "Dana");
+        assert!(listed["makers"].as_array().unwrap().iter().any(|m| m["name"] == "onboarding" && m["spaces"] == json!(["globex"])), "{}", listed);
+    }
+    // the owner revokes it on the second server's page: the first refuses it from the next write, and every read soon
+    let (st, j) = bb.page("/api/keys/makers/onboarding/revoke", "Dana", json!({}));
+    assert_eq!(st, 200, "{}", j);
+    let (st, j) = a.http("POST", "/api/keys", &[("Authorization", &bearer(&maker))], Some(&json!({ "name": "late", "space": "globex" })));
+    assert_eq!(st, 401, "{}", j);
+    wait_for("the first server to refuse the revoked key-making key", || a.http("GET", "/api/keys", &[("Authorization", &bearer(&maker))], None).0 == 401);
+    // the key it made goes on, on both servers
+    for srv in [&a, &bb] {
+        assert_eq!(srv.tool(&key, "summary", json!({})).0, 200);
+    }
+    // and the team's log, everywhere, has both lines
+    let log = fs::read_to_string(s.join("a/.lorefile/team-log.jsonl")).unwrap_or_default() + &fs::read_to_string(s.join("b/.lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(log.contains("made the key-making key onboarding, for globex") && log.contains("revoked the key-making key onboarding, for globex"), "{}", log);
+}

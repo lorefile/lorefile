@@ -9,7 +9,7 @@
 //! their counts do. No answer, description or instruction a customer key reads names Lorefile.
 #![cfg(feature = "serve")]
 
-use lorefile::{ServeOptions, Server, TokenSpec, Tokens, Workspace};
+use lorefile::{HostCaller, ServeOptions, Server, TokenLevel, TokenSpec, Tokens, Verified, Workspace};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::io::{Read, Write};
@@ -481,4 +481,226 @@ fn a_spelling_the_disk_takes_for_an_internal_folder_never_reaches_it() {
         let sees = with(addr, &maker, "GET", "/api/keys/globex", None);
         assert!(!sees.body.contains(ACME_WORD) && !sees.body.contains(&format!("\"space\":\"{}\"", internal)), "{:?}: {}", spelt, sees.body);
     }
+}
+
+/// The cookie a link that ends in `?token=…` sets: the owner's from the login link, or a person's from theirs.
+fn cookie_of(addr: SocketAddr, path: &str) -> String {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.write_all(format!("GET {} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{}\r\n\r\n", path, addr.port()).as_bytes()).unwrap();
+    let mut b = String::new();
+    let _ = s.read_to_string(&mut b);
+    b.lines().find_map(|l| l.strip_prefix("Set-Cookie: ").or_else(|| l.strip_prefix("set-cookie: "))).unwrap_or_else(|| panic!("no cookie for {}: {}", path, b)).split(';').next().unwrap().to_string()
+}
+
+/// The owner's cookie, from the login link.
+fn owner_cookie(server: &Server) -> String {
+    cookie_of(server.addr(), &server.login_url().splitn(4, '/').nth(3).map(|p| format!("/{}", p)).unwrap())
+}
+
+/// A call from the page: the cookie, the page's write header and its name, and any other headers.
+fn on_page(addr: SocketAddr, cookie: &str, method: &str, path: &str, body: Option<Json>, more: &[(&str, &str)]) -> Resp {
+    let mut h = vec![("Cookie", cookie), ("X-Lorefile", "page"), ("X-Lorefile-Me", "Dana")];
+    h.extend_from_slice(more);
+    if body.is_some() {
+        h.push(("Content-Type", "application/json"));
+    }
+    http(addr, method, path, &h, &body.map(|b| b.to_string()).unwrap_or_default())
+}
+
+/// The tokens' names in the folder's file, made and revoked as they are.
+fn token_names(f: &Folder) -> Vec<String> {
+    Tokens::open(&f.0).unwrap().list().unwrap().into_iter().map(|t| t.name).collect()
+}
+
+/// A key-making key made on the page (spec Part 3.2, "or on the page: Settings › Connections, the owner only"), for an
+/// owner with no command line: it is shown once, makes customer keys on `/api/keys` like one made with
+/// `lorefile token add --makes-keys`, is listed to the owner without its key, and a revoke of it holds while the keys it
+/// made go on working. Each make and revoke is a line in the team's log.
+#[test]
+fn the_owner_makes_a_key_making_key_on_the_page_and_revokes_it() {
+    let f = acme("maker-page");
+    let server = start(&f);
+    let addr = server.addr();
+    let cookie = owner_cookie(&server);
+    let made = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "onboarding" })), &[]);
+    assert_eq!(made.status, 200, "{}", made.body);
+    let j = made.json();
+    let maker = j["key"].as_str().unwrap().to_string();
+    assert!(maker.starts_with("lft_"), "{}", made.body);
+    assert_eq!((j["name"].as_str(), &j["spaces"]), (Some("onboarding"), &Json::Null), "{}", made.body);
+    assert!(j["says"].as_str().unwrap().contains("for every space that isn't internal") && j["says"].as_str().unwrap().contains("reads no space"), "{}", made.body);
+    // it does what a key-making key made on the command line does
+    let globex = make_globex(addr, &maker);
+    let key = globex["key"].as_str().unwrap().to_string();
+    assert_eq!(with(addr, &maker, "GET", "/api/keys", None).json()["keys"][0]["made_by"], "onboarding");
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
+    // it is listed to the owner, by name, without its key; a key-making key never reads the list of them
+    let listed = on_page(addr, &cookie, "GET", "/api/keys", None, &[]);
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let makers = listed.json()["makers"].as_array().unwrap().clone();
+    assert_eq!(makers.len(), 1, "{}", listed.body);
+    assert_eq!((makers[0]["name"].as_str(), &makers[0]["spaces"]), (Some("onboarding"), &Json::Null), "{}", listed.body);
+    assert!(makers[0]["made_at"].as_str().is_some_and(|t| t.starts_with("20")), "{}", listed.body);
+    assert!(!listed.body.contains(&maker) && !listed.body.contains("sha256"), "{}", listed.body);
+    let theirs = with(addr, &maker, "GET", "/api/keys", None);
+    assert_eq!(theirs.status, 200, "{}", theirs.body);
+    assert!(theirs.json().get("makers").is_none(), "{}", theirs.body);
+    // one kept to some spaces reaches those only
+    let narrow = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "northwind-onboarding", "spaces": ["customer-northwind"] })), &[]);
+    assert_eq!(narrow.status, 200, "{}", narrow.body);
+    assert_eq!(narrow.json()["spaces"], json!(["customer-northwind"]));
+    let narrow_key = narrow.json()["key"].as_str().unwrap().to_string();
+    let other = with(addr, &narrow_key, "POST", "/api/keys", Some(json!({ "name": "g2", "space": "customer-globex" })));
+    assert_eq!((other.status, other.json()["error"].as_str().unwrap()), (404, "no space named 'customer-globex'"));
+    assert_eq!(with(addr, &narrow_key, "POST", "/api/keys", Some(json!({ "name": "northwind", "space": "customer-northwind" }))).status, 200);
+    // what it refuses: a name in use, a space that isn't there, an empty list (never every space by accident), a bad name
+    for (body, status, said) in [
+        (json!({ "name": "onboarding" }), 409, "a token named onboarding exists: pick another name"),
+        (json!({ "name": "globex" }), 409, "a token named globex exists: pick another name"),
+        (json!({ "name": "x", "spaces": ["customer-globx"] }), 404, "no space named 'customer-globx'"),
+        (json!({ "name": "x", "spaces": [] }), 400, "spaces is a list"),
+        (json!({ "name": "x", "spaces": "customer-globex" }), 400, "spaces is a list"),
+        (json!({ "name": "Not A Name" }), 400, "a token's name is"),
+    ] {
+        let r = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(body.clone()), &[]);
+        assert_eq!(r.status, status, "{}: {}", body, r.body);
+        assert!(r.json()["error"].as_str().unwrap().starts_with(said), "{}: {}", body, r.body);
+    }
+    assert_eq!(token_names(&f), ["onboarding", "globex", "northwind-onboarding", "northwind"]);
+    // the revoke takes out a key-making key only: a customer key's name is one that isn't there to it
+    let wrong = on_page(addr, &cookie, "POST", "/api/keys/makers/globex/revoke", Some(json!({})), &[]);
+    assert_eq!((wrong.status, wrong.json()["error"].as_str().unwrap()), (404, "no key-making key named globex"));
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
+    // and a customer key named like the route is still a customer key's revoke
+    let gone = on_page(addr, &cookie, "POST", "/api/keys/makers/onboarding/revoke", Some(json!({})), &[]);
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(gone.json()["revoked"], "onboarding");
+    assert!(gone.json()["makers"].as_array().unwrap().iter().all(|m| m["name"] != "onboarding"), "{}", gone.body);
+    // the revoke holds: its next call is 401, and again; the keys it made go on working
+    for _ in 0..2 {
+        assert_eq!(with(addr, &maker, "GET", "/api/keys", None).status, 401);
+        assert_eq!(with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "late", "space": "customer-globex" }))).status, 401);
+    }
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
+    let again = on_page(addr, &cookie, "POST", "/api/keys/makers/onboarding/revoke", Some(json!({})), &[]);
+    assert_eq!(again.status, 404, "{}", again.body);
+    assert!(!token_names(&f).contains(&"onboarding".to_string()) && !token_names(&f).contains(&"late".to_string()));
+    // a key-making key revoked from Settings › Connections' own list is a line in the log too
+    assert_eq!(on_page(addr, &cookie, "POST", "/api/tokens/northwind-onboarding/revoke", Some(json!({})), &[]).status, 200);
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    for said in ["made the key-making key onboarding, for every space that isn't internal", "made the key-making key northwind-onboarding, for customer-northwind", "revoked the key-making key onboarding, for every space that isn't internal", "revoked the key-making key northwind-onboarding, for customer-northwind"] {
+        assert!(log.contains(said), "{} not in {}", said, log);
+    }
+    assert!(log.lines().filter(|l| l.contains("key-making key")).all(|l| l.contains("Dana via page")), "{}", log);
+    // the command line's and the library's are lines in the log too
+    let lib = Tokens::open(&f.0).unwrap();
+    lib.add("library-onboarding", &TokenSpec::makes_keys()).unwrap();
+    lib.revoke("library-onboarding").unwrap();
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(log.contains("made the key-making key library-onboarding") && log.contains("revoked the key-making key library-onboarding"), "{}", log);
+}
+
+/// Only the workspace's owner, signed in on the page, makes or revokes a key-making key: nobody signed out, no person on
+/// the team, nobody an app signed in, and no bearer at all, a key-making key's own, the agent token's, the login token's,
+/// a customer key's, an AI app's, a person's. A write without the page's header, or from another site, is refused as
+/// every page write is. Nothing is made, and nothing is taken out.
+#[test]
+fn nobody_but_the_owner_on_the_page_makes_or_revokes_a_key_making_key() {
+    let f = acme("maker-who");
+    let server = start(&f);
+    let addr = server.addr();
+    let cookie = owner_cookie(&server);
+    let maker = maker(&f);
+    let key = make_globex(addr, &maker)["key"].as_str().unwrap().to_string();
+    let ai = Tokens::open(&f.0).unwrap().add("nightly", &TokenSpec::read()).unwrap();
+    // Priya, on the team as an Owner of every space, signed in with her own link
+    let added = on_page(addr, &cookie, "POST", "/api/team", Some(json!({ "name": "Priya", "access": { "every": { "role": "owner" } } })), &[]);
+    assert_eq!(added.status, 200, "{}", added.body);
+    let priya_token = added.json()["added"]["token"].as_str().unwrap().to_string();
+    let priya = cookie_of(addr, added.json()["added"]["path"].as_str().unwrap());
+    let before = token_names(&f);
+    let make = json!({ "name": "sneaky" });
+    for path in ["/api/keys/makers", "/api/keys/makers/acme-onboarding/revoke"] {
+        let body = if path.ends_with("revoke") { json!({}) } else { make.clone() };
+        // no sign-in at all
+        let r = http(addr, "POST", path, &[("Content-Type", "application/json"), ("X-Lorefile", "page")], &body.to_string());
+        assert_eq!(r.status, 401, "{}: {}", path, r.body);
+        // every bearer, a key-making key's too, alone and beside the owner's cookie
+        for bearer in [maker.as_str(), AGENT, LOGIN, key.as_str(), ai.as_str(), priya_token.as_str(), "lft_not-a-key"] {
+            let auth = format!("Bearer {}", bearer);
+            let alone = http(addr, "POST", path, &[("Authorization", auth.as_str()), ("Content-Type", "application/json")], &body.to_string());
+            assert!(alone.status == 401 || alone.status == 403, "{} with {}: {} {}", path, bearer, alone.status, alone.body);
+            let beside = on_page(addr, &cookie, "POST", path, Some(body.clone()), &[("Authorization", auth.as_str())]);
+            assert!(beside.status == 401 || beside.status == 403, "{} with {} and the cookie: {} {}", path, bearer, beside.status, beside.body);
+        }
+        let by_maker = with(addr, &maker, "POST", path, Some(body.clone()));
+        assert_eq!(by_maker.status, 403, "{}", by_maker.body);
+        assert!(by_maker.json()["error"].as_str().unwrap().contains("never with a bearer"), "{}", by_maker.body);
+        // a person on the team, Owner of every space or not
+        let r = on_page(addr, &priya, "POST", path, Some(body.clone()), &[]);
+        assert_eq!((r.status, r.json()["error"].as_str().unwrap_or("")), (403, "Only the workspace's owner, who signs in with the login token, makes and revokes key-making keys."), "{}", r.body);
+        // the owner, without the page's header, or from another site
+        let r = http(addr, "POST", path, &[("Cookie", cookie.as_str()), ("Content-Type", "application/json")], &body.to_string());
+        assert_eq!(r.status, 403, "{}", r.body);
+        let r = on_page(addr, &cookie, "POST", path, Some(body.clone()), &[("Origin", "https://elsewhere.example")]);
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    // a GET is no make
+    assert_eq!(on_page(addr, &cookie, "GET", "/api/keys/makers/acme-onboarding/revoke", None, &[]).status, 405);
+    // Priya reads no list of them either
+    assert_eq!(on_page(addr, &priya, "GET", "/api/keys", None, &[]).status, 403);
+    assert_eq!(token_names(&f), before, "nothing made, nothing taken out");
+    assert_eq!(with(addr, &maker, "GET", "/api/keys", None).status, 200, "the key-making key still works");
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(!log.contains("sneaky") && !log.contains("revoked the key-making key"), "{}", log);
+}
+
+/// An app that runs Lorefile with its own sign-in (`ServeOptions::identify`): the somebody it signs in is never the
+/// workspace's owner here, whatever level it gives them, so they make no key-making key; the app itself, calling as the
+/// owner with the login token's cookie (its sign-in naming nobody on that call), makes and revokes one.
+#[test]
+fn an_app_s_caller_makes_no_key_making_key_and_the_app_as_owner_does() {
+    let f = acme("maker-app");
+    let options = ServeOptions::new().login_token(LOGIN).agent_token(AGENT).identify(|req| {
+        req.header("Cookie").filter(|c| c.contains("app_session=")).and_then(|_| Some(HostCaller::new(Verified::new("Maya", "app-sign-in").ok()?, TokenLevel::Direct)))
+    });
+    let server = Server::start(&f.0, &options).unwrap();
+    let addr = server.addr();
+    let r = http(addr, "POST", "/api/keys/makers", &[("Cookie", "app_session=maya"), ("X-Lorefile", "page"), ("X-Lorefile-Me", "Maya"), ("Content-Type", "application/json")], &json!({ "name": "mayas" }).to_string());
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(token_names(&f).is_empty(), "{:?}", token_names(&f));
+    // the app, as the owner: the login token's cookie, the write header a script sends
+    let cookie = owner_cookie(&server);
+    let made = http(addr, "POST", "/api/keys/makers", &[("Cookie", cookie.as_str()), ("X-Lorefile", "write"), ("Content-Type", "application/json")], &json!({ "name": "onboarding", "by": "Dana" }).to_string());
+    assert_eq!(made.status, 200, "{}", made.body);
+    let maker = made.json()["key"].as_str().unwrap().to_string();
+    assert_eq!(make_globex(addr, &maker)["space"], "customer-globex");
+    let gone = http(addr, "POST", "/api/keys/makers/onboarding/revoke", &[("Cookie", cookie.as_str()), ("X-Lorefile", "write"), ("Content-Type", "application/json")], "{}");
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    assert_eq!(with(addr, &maker, "GET", "/api/keys", None).status, 401);
+}
+
+/// A customer key that asks for private definitions is told it never reads them, and nothing about how a person could
+/// allow it or where to ask, as nothing anybody does changes that.
+#[test]
+fn a_customer_key_asking_for_private_definitions_is_told_it_never_reads_them() {
+    let f = acme("private-words");
+    let server = start(&f);
+    let addr = server.addr();
+    let key = make_globex(addr, &maker(&f))["key"].as_str().unwrap().to_string();
+    for (tool, args) in [("summary", json!({ "include_private": true })), ("list", json!({ "kind": "entity", "include_private": true })), ("describe", json!({ "name": "Order", "include_private": true }))] {
+        let r = call(addr, &key, tool, args);
+        assert_eq!(r.status, 200, "{}", r.body);
+        let said = r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n");
+        assert!(said.contains("include_private is never allowed with this key") && said.contains("no setting changes that"), "{}: {}", tool, said);
+        assert!(!said.contains("--private") && !said.contains("A person can allow it") && !said.contains("May read private definitions") && !said.contains("on a local connection"), "{}: {}", tool, said);
+    }
+    // a named token that may not read them is still told how a person can allow it
+    let ai = Tokens::open(&f.0).unwrap().add("nightly", &TokenSpec::read()).unwrap();
+    let said = call(addr, &ai, "summary", json!({ "include_private": true, "space": "customer-globex" })).body;
+    assert!(said.contains("making it with --private"), "{}", said);
+    // and the bearer /api/keys refuses is told where the owner makes a key-making key, the page included
+    let r = with(addr, &ai, "GET", "/api/keys", None);
+    assert_eq!(r.status, 401);
+    assert!(r.json()["error"].as_str().unwrap().contains("POST /api/keys/makers") && r.json()["error"].as_str().unwrap().contains("Make a key-making key"), "{}", r.body);
 }

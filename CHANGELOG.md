@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+**A key-making key from the page** (experimental). The owner can now make and revoke the key that a business's own server uses to make customer keys, over HTTP, as the spec's Part 3.2 says ("or on the page: Settings › Connections, the owner only"). Until now it was made only from the command line or the library, so the owner of a workspace on a host with no command line (an app that runs Lorefile on a serverless platform) could make customer keys by hand but never let their own server make them. The file format is still 5, and no check's verdict changes.
+
+```
+BEFORE (0.4.29)                                  AFTER
+lorefile token add onboarding --makes-keys       Settings › Connections › Customer keys › Make a key-making key
+  (a terminal on the server's own computer;       (or POST /api/keys/makers {"name": "onboarding"} as the owner)
+   none on a hosted app)                          → shown once, with Copy; Revoke beside it in the list
+```
+
+### Upgrading from 0.4.29
+
+- **New routes**, for the workspace's owner on the page only (the cookie and the page's write header):
+  - `POST /api/keys/makers` `{"name", "spaces"?: [...]}` makes a key-making key and answers with it once, with the spaces it makes keys for. Without `spaces`, it makes keys for every space that isn't internal. An empty list is refused, so a script that worked its list out to nothing never makes one for every space.
+  - `POST /api/keys/makers/<name>/revoke` takes one out: its next call is 401, and the customer keys it made go on working. It takes out a key-making key only: a customer key's or an AI app's name is one that isn't there to it.
+  - Both refuse every bearer, a key-making key's too, so no key makes another or takes one out. Both are writes, so on a workspace kept in a bucket the new `tokens.json` is in the bucket before the answer leaves, and another server takes the key from its next look.
+- **`GET /api/keys` gains `makers`**, for the owner only: each key-making key's name, the spaces of its own list (`null`: every space that isn't internal), when it was made and last used. A key-making key's own call never lists them.
+- **Events**: `key_maker_made` and `key_maker_revoked` (`Event::KeyMakerMade`, `Event::KeyMakerRevoked`), each also a line in `.lorefile/team-log.jsonl` ("made the key-making key onboarding, for every space that isn't internal"). They come from the page, the command line (`token add --makes-keys`, `token revoke`), the library (`Tokens::add` with `TokenSpec::makes_keys`, `Tokens::revoke`) and Settings › Connections' Revoke. A webhook or log that lists kinds sees two more. `stability/api.txt` gains their two lines, experimental; nothing in it is removed or changed.
+- **A customer key that asks for private definitions** (`include_private: true`) is now told "include_private is never allowed with this key: this is the answer without private definitions. This key reads no private definition, and no setting changes that." It was told how a person could allow it (Settings › Connections, or a token made with `--private`), which is never so for a customer key. `summary`'s "Not shown: …" line and an unknown name's hint say the same to it, in place of "ask with include_private: true on a local connection". Every other caller is told as before.
+- **A bearer that `/api/keys` refuses** is told where the owner makes a key-making key: on the page (Settings › Connections › Customer keys › Make a key-making key, or `POST /api/keys/makers`) as well as with `lorefile token add <name> --makes-keys`.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- **A key-making key made on one server of a bucket** is taken by another from its next look at the bucket, which a key it doesn't know asks for at most every fifth of a second: a call within that moment of the make may be refused once (401), and the next one is let in.
+- The known issues of 0.4.29 still hold.
+
 ## 0.4.29 (2026-12-20)
 
 Three things. **Customer keys** (experimental): a business that serves customers through its own server gives each customer's AI its context, server to server, with a key that reads one space and nothing else, made and revoked by API; the business's own side can be marked internal so no key ever reaches it. **An AI suggests a space per customer** when one space mixes the business's own definitions with a customer's (W195). And **you see your own save on any server** of a workspace kept in a bucket. The file format is still 5, no check's verdict changes, and one warning is added (W195).
