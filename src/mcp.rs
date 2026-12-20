@@ -58,6 +58,12 @@ const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key,
 
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
+/// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
+const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
+const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
+/// The layout of spaces an agent suggests (0.4.29, W195), after MODEL_RULES: the business's own side, a shared
+/// base, one space per customer built on it. Only suggested: the ops that do it wait for a person.
+const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -2165,8 +2171,12 @@ impl<'a> Server<'a> {
 
     /// `open_line` from the warnings themselves.
     fn open_line_of(diags: &[validate::Diag]) -> String {
+        // a layout of spaces to suggest (W195, 0.4.29) is said apart: nothing in it is wrong, and a person decides it
+        let (layout, rest): (Vec<validate::Diag>, Vec<validate::Diag>) = diags.iter().cloned().partition(|d| d.code == "W195");
+        let layout = Self::layout_line(&layout);
+        let diags = &rest[..];
         if diags.is_empty() {
-            return String::new();
+            return layout;
         }
         let n = |code: &str| diags.iter().filter(|d| d.code == code).count();
         let mut parts = Vec::new();
@@ -2195,7 +2205,29 @@ impl<'a> Server<'a> {
         }
         let more = seen.len().saturating_sub(names.len());
         let tail = if more > 0 { format!(" and {} more", crate::ontology::grouped(more)) } else { String::new() };
-        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n", parts.join(", "), names.join(", "), tail)
+        format!("\n\nStill wrong in how this space is modelled: {}. `describe` or `where_is` each for how to fix it: {}{}. When you change one of them, fix these in it too.\n{}", parts.join(", "), names.join(", "), tail, layout)
+    }
+
+    /// The layout of spaces a summary suggests (W195, 0.4.29): the first two in their own words, for the agent to put
+    /// to the user. Nothing when there is none.
+    fn layout_line(layout: &[validate::Diag]) -> String {
+        if layout.is_empty() {
+            return String::new();
+        }
+        let said: Vec<String> = layout.iter().take(2).map(|d| format!("{}.", d.message.trim_end_matches('.'))).collect();
+        let more = if layout.len() > 2 { format!(" ({} more like these.)", layout.len() - 2) } else { String::new() };
+        format!("{} {}{} Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
+    }
+
+    /// `summary`'s answer without the layout of spaces it suggests (W195), for a caller that can't suggest one here:
+    /// a connection that only reads, a Reader, a customer key (0.4.29 review).
+    fn without_layout(mut r: Json) -> Json {
+        let Some(t) = r["content"][0]["text"].as_str() else { return r };
+        let Some(i) = t.find(LAYOUT_HEAD) else { return r };
+        let end = t[i..].find(LAYOUT_TAIL).map(|k| i + k + LAYOUT_TAIL.len()).unwrap_or(t.len());
+        let text = format!("{}{}", &t[..i], &t[end..]);
+        r["content"][0]["text"] = json!(text);
+        r
     }
 
     fn summary_text(ont: &Ontology, budget: usize) -> String {
@@ -3187,8 +3219,10 @@ impl<'a> Server<'a> {
                 if let Some(t) = out["content"][0]["text"].as_str().map(str::to_string) {
                     const HEAD: &str = "\n\nStill wrong in how this space is modelled:";
                     const TAIL: &str = "fix these in it too.\n";
-                    if let Some(i) = t.find(HEAD) {
-                        let end = t[i..].find(TAIL).map(|k| i + k + TAIL.len()).unwrap_or(t.len());
+                    // and the layout of spaces said after it (W195), when there is one
+                    let block = |head: &str, tail: &str| t.find(head).map(|i| (i, t[i..].find(tail).map(|k| i + k + tail.len()).unwrap_or(t.len())));
+                    let spans: Vec<(usize, usize)> = [block(HEAD, TAIL), block(LAYOUT_HEAD, LAYOUT_TAIL)].into_iter().flatten().collect();
+                    if let (Some(i), Some(end)) = (spans.iter().map(|s| s.0).min(), spans.iter().map(|s| s.1).max()) {
                         let whole = validate::open_in_model(self.ont);
                         let shown: Vec<validate::Diag> = validate::open_in_model(&p.public.ont).into_iter().filter(|d| whole.iter().any(|w| w.code == d.code && w.message == d.message)).collect();
                         out["content"][0]["text"] = json!(format!("{}{}{}", &t[..i], Self::open_line_of(&shown), &t[end..]));
@@ -4542,6 +4576,9 @@ pub struct Hub<'r> {
     /// it reaches, worked out by the server for this request from its person and what it was given (the lesser
     /// of the two). `None`: no role to keep (stdio, the agent token, a library session): `can_propose` decides.
     pub roles: Option<Roles>,
+    /// A customer key (specs/2026-12-19-client-data-with-context.md, Part 3): its own instructions, written without
+    /// Lorefile's name; the server also takes the name out of every answer it is sent (`keys::nameless`).
+    pub customer: bool,
 }
 
 /// A caller's role in each space it reaches (access per space, Part 5), and whose they are.
@@ -4949,6 +4986,12 @@ impl Hub<'_> {
     }
 
     fn instructions(&self) -> String {
+        // a customer key (Part 3.4): its own few lines, for its one space, without Lorefile's name
+        #[cfg(feature = "serve")]
+        if self.customer {
+            let space = self.only.clone().or_else(|| self.spaces.as_ref().and_then(|s| s.first().cloned())).unwrap_or_default();
+            return crate::keys::instructions(&space, &self.offered());
+        }
         let r = self.reg();
         // a caller with a list (#78) is told of its own spaces only
         let mine: Vec<&crate::spaces::Space> = r.user_spaces().into_iter().filter(|s| self.may_reach(&s.id)).collect();
@@ -4999,7 +5042,7 @@ impl Hub<'_> {
             LARGE_SPACE,
             self.reads_words(),
             if self.mine.is_some() { ", then saved to your person's branch, which you read at once; the person publishes it" } else if self.edit.allow { ", then written" } else { ", and queued for a person to accept in the web page" },
-            [MODEL_RULES, if self.tools.has("list_templates") { TEMPLATES_RULE } else { "" }].concat(),
+            [MODEL_RULES, if self.tools.has("list_templates") { TEMPLATES_RULE } else { "" }, SPACES_RULE].concat(),
             KINDS_RULE,
             FILE_RECIPE,
             REFERENCES_RULE,
@@ -5266,6 +5309,22 @@ impl Hub<'_> {
         Ok(f(&srv))
     }
 
+    /// Whether a resource is read by this caller: every one, but a customer key's only through the tools it was given
+    /// (the 0.4.29 security review): an entity or an action as `describe` gives it, the summary as `summary`, the
+    /// glossary as `summary` or `list`.
+    fn resource_offered(&self, uri: &str) -> bool {
+        if !self.customer {
+            return true;
+        }
+        if uri.contains("/types/") || uri.contains("/actions/") {
+            self.tools.has("describe")
+        } else if uri.ends_with("summary") {
+            self.tools.has("summary")
+        } else {
+            self.tools.has("summary") || self.tools.has("list")
+        }
+    }
+
     pub fn handle(&mut self, msg: &Json) -> Option<Json> {
         let id = msg.get("id").cloned();
         let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
@@ -5381,9 +5440,12 @@ impl Hub<'_> {
                     private: args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))),
                 };
                 let templates_offered = name == "summary" && self.tools.has("list_templates");
+                // a layout of spaces (W195) is suggested by an AI that may suggest here, never by a reader or a customer key
+                let layout_out = name == "summary" && (self.customer || !self.can_propose || self.suggest_refusal(&space).is_some());
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
-                    if templates_offered { srv.with_templates_line(&args, r) } else { r }
+                    let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
+                    if layout_out { Server::without_layout(r) } else { r }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
@@ -5451,7 +5513,7 @@ impl Hub<'_> {
                 let mut all = Vec::new();
                 for sid in ids {
                     if let Ok(list) = self.with_space(&sid, false, None, |srv| srv.resources()) {
-                        for mut r in list.as_array().cloned().unwrap_or_default() {
+                        for mut r in list.as_array().cloned().unwrap_or_default().into_iter().filter(|r| self.resource_offered(r["uri"].as_str().unwrap_or(""))) {
                             if prefix {
                                 let uri = r["uri"].as_str().unwrap_or("").replace("ontology://", &format!("ontology://{}/", sid));
                                 r["uri"] = json!(uri);
@@ -5490,6 +5552,9 @@ impl Hub<'_> {
                     return if self.cards { ok(crate::card::resource(uri)) } else { err(-32002, format!("resource not found: {}", uri)) };
                 }
                 let Some((space, inner)) = self.split_uri(uri) else { return err(-32002, format!("resource not found: {}", uri)) };
+                if !self.resource_offered(&inner) {
+                    return err(-32002, format!("resource not found: {}", uri));
+                }
                 match self.with_space(&space, false, None, |srv| srv.read_resource(&inner)) {
                     Ok(Some((mime, text))) => ok(json!({ "contents": [{ "uri": uri, "mimeType": mime, "text": text }] })),
                     Ok(None) => err(-32002, format!("resource not found: {}", uri)),
@@ -5534,7 +5599,7 @@ pub fn run_stdio(reg: Registry, edit: EditConfig, only: Option<String>, acts_as:
     let archived: Vec<String> = Vec::new();
     let spaces = (!archived.is_empty()).then(|| reg.spaces.keys().filter(|k| !archived.contains(k)).cloned().collect::<Vec<_>>());
     let reg = Mutex::new(reg);
-    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces, mine: None, cards: false, roles: None };
+    let mut hub = Hub { reg: &reg, edit, only, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: VIA.to_string(), guest: false, link_base: None, client: None, connection: acts_as, unnamed: None, verified: None, may_private: true, show_examples: examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: Some(false), seen: None, spaces, mine: None, cards: false, roles: None, customer: false };
     serve_lines(&mut hub, stdin.lock(), out)?;
     Ok(())
 }
@@ -5738,7 +5803,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: sam-consulting\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools: ToolSet::Core, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let reply = hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
         let text = reply["result"]["instructions"].as_str().unwrap().to_string();
         assert!(text.len() <= 800, "core's instructions are {} characters: {}", text.len(), text);
@@ -5763,7 +5828,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&dir, false, false).unwrap());
-        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let mut hub = super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: false, read_only: "", tools: ToolSet::All, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let words = |hub: &mut super::Hub<'_>| hub.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
         let read = words(&mut hub);
         assert!(read.contains(super::KINDS_READ) && read.contains("This connection may only read"), "{}", read);
@@ -5771,6 +5836,8 @@ mod tests {
         hub.can_propose = true;
         let full = words(&mut hub);
         assert!(full.contains(super::MODEL_RULES) && full.contains(super::KINDS_RULE) && !full.contains(super::KINDS_READ), "{}", full);
+        // 0.4.29: the layout of spaces is for a connection that may suggest it, never for one that only reads
+        assert!(full.contains(super::SPACES_RULE) && !read.contains(super::SPACES_RULE) && !read.contains("split_space"), "{}", read);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5812,7 +5879,7 @@ mod tests {
         let reg = std::sync::Mutex::new(crate::spaces::Registry::discover(&top, true, false).unwrap());
         let shipped = reg.lock().unwrap().spaces.len() - 1;
         assert!(shipped > 5, "the built-in examples are loaded: {}", shipped);
-        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None };
+        let hub = |tools: ToolSet, show_examples: bool| super::Hub { reg: &reg, edit: Default::default(), only: None, can_propose: true, read_only: "", tools, tools_by: "this server was started with", via: super::VIA.into(), guest: false, link_base: None, client: None, connection: None, unnamed: None, verified: None, may_private: true, show_examples, embedded: false, max_bundle: crate::bundle::MAX_BYTES, changed: None, seen: None, spaces: None, mine: None, cards: false, roles: None, customer: false };
         let ask = |h: &mut super::Hub<'_>| {
             let text = h.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap()["result"]["instructions"].as_str().unwrap().to_string();
             let tools = h.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap()["result"]["tools"].clone();

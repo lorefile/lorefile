@@ -555,6 +555,16 @@ const HOST_PAGE_SUGGEST: &str = "The app you signed in with lets you suggest cha
 const HOST_NO_DRAFT: &str = "The app you signed in with lets you suggest changes, and this space has no history of its own, so there is no draft to keep them on for somebody to accept. Ask whoever runs it to start history (Settings › History).";
 /// A file under `private/` never goes into a draft (#113).
 const HOST_PRIVATE: &str = "The app you signed in with lets you suggest changes, and a file under private/ never goes into a draft, so nobody could accept the change. It can only be made in the folder itself, on the server's computer.";
+/// Anything but a key-making key sent to `/api/keys` as its bearer (customer keys, Part 3.2).
+const KEYS_BEARER: &str = "/api/keys takes a key-making key as its bearer (lorefile token add <name> --makes-keys), or the owner signed in on the page";
+
+/// `/api/keys` and what is under it (customer keys, Part 3.2).
+fn keys_path(path: &str) -> bool {
+    path == "/api/keys" || path.starts_with("/api/keys/")
+}
+
+/// A key-making key sent to `/mcp` (customer keys, Part 3.2).
+const MAKER_ON_MCP: &str = "This key makes customer keys and reads no space: send it to /api/keys only. A customer key it makes reads one space here.";
 /// Settings › Connect my AI, for a person the app signed in (#113): the token would outlive the app's word.
 const HOST_NO_TOKENS: &str = "You signed in through the app that runs Lorefile, so your AI apps connect through it, not with a token Lorefile makes here.";
 /// A new space for a person the app gave some spaces only (#113, #78).
@@ -1090,6 +1100,8 @@ pub(crate) fn html_escape(s: &str) -> String {
 
 const SIGN_IN_FIRST: &str = "sign in first: open the link the server printed (it ends in ?token=…), or send Authorization: Bearer <agent token> to read";
 pub(crate) const WRONG_TOKEN: &str = "That is not this server's token. Check for a missing character, or for a newer token if the server was started again with another one.";
+/// What `/mcp` answers a named token that is no token (revoked, or never made).
+const NO_SUCH_KEY: &str = "This key isn't valid: it was revoked, or never made. Ask whoever gave it to you for a new one.";
 /// The login token sent to `/mcp` (0.3.6): it is the page's password, and agents have their own.
 const LOGIN_TOKEN_ON_MCP: &str = "That is the login token: the page's password, which agents never use since Lorefile 0.3.6. Agents connect with the agent token: the server prints it when it starts (\"Agents …\"), and saves it as agent_token in .lorefile/auth.toml in the folder it serves, or where its first lines say (or it is in LOREFILE_AGENT_TOKEN, or given with --agent-token). Send Authorization: Bearer <agent token> instead.";
 /// A person's sign-in sent to `/mcp` (#108).
@@ -1518,7 +1530,8 @@ const SAY_WHO: &str = "Say who you are first: type your name, so every change sa
 
 /// Requests that read, sent as POST: they change nothing, so they need no name.
 fn reads_by_post(path: &str, body: &Json) -> bool {
-    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" | "learn_schema"))
+    // what a customer key would see is worked out and answered, never saved (the 0.4.29 engineering review)
+    matches!(path, "/api/query" | "/api/check" | "/api/reload" | "/api/login" | "/api/logout" | "/api/auth/reveal" | "/mcp" | "/api/keys/preview") || (path == "/api/tool" && !matches!(str_field(body, "name"), "propose_change" | "propose_patch" | "learn_file" | "learn_run" | "propose_bundle" | "learn_schema"))
 }
 
 /// No `Origin` (a client that is not a browser), or one that names the `Host`.
@@ -2907,6 +2920,8 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         "seen": seen,
         "tip": d.tip,
         "draft": crate::branch::draft_json(&repo, &d),
+        // customer keys (Part 4.1): a branch that would make this space build on an internal one says so first
+        "pauses": crate::keys::publish_pauses(&ctx.root, &space.id, &d.files),
     }))
 }
 
@@ -4638,6 +4653,10 @@ fn caller(req: &Asked, ctx: &Ctx, public: Option<&str>, space: Option<&str>, met
         return Ok(Some(Caller::Owner));
     }
     if let Some(g) = ctx.tokens.check(&given) {
+        // a key-making key reads no space (customer keys, Part 3.2): it is sent to /api/keys only
+        if g.makes_keys {
+            return Err(MAKER_ON_MCP.to_string());
+        }
         return Ok(Some(Caller::Token(g)));
     }
     let (Some(o), Some(origin)) = (ctx.oauth.as_ref(), public) else { return Ok(None) };
@@ -4706,7 +4725,11 @@ fn tokens_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) 
                 return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
             }
             match ctx.tokens.revoke(&name, req.me.id()) {
-                Ok(()) => {
+                Ok(customer) => {
+                    // a customer key revoked here is a line in the team's log and an event, as on `/api/keys`
+                    if let Some(space) = customer {
+                        crate::keys::told(&ctx.root, &format!("{} via page", owner_name(req, &Json::Null)), &name, &space, false);
+                    }
                     // the streams of its sessions close now (#61)
                     ctx.changes.other();
                     json_response_private(200, &answer(true))
@@ -4803,6 +4826,7 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
                     };
                     j["drafts"] = json!(crate::branch::drafts_of(&root, &dirs, &p.name));
                     j["added"] = json!({ "name": p.name, "token": token, "path": format!("/?token={}", url_token(&token)) });
+                    j["notes"] = json!(team_base_notes(ctx, &p));
                     json_response_private(200, &j)
                 }
                 Err(f) => failed(f),
@@ -4824,6 +4848,7 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
                     ctx.changes.other();
                     let mut j = answer(true);
                     j["said"] = json!(c.said);
+                    j["notes"] = json!(team_base_notes(ctx, &c.person));
                     json_response_private(200, &j)
                 }
                 Err(f) => failed(f),
@@ -4853,6 +4878,139 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
     }
 }
 
+/// Customer keys (specs/2026-12-19-client-data-with-context.md, Part 3.2), for a key-making key (its bearer: the one
+/// write a bearer makes, M5's one exception) or the workspace's owner on the page:
+/// - `POST /api/keys` `{"name", "space", "tools"?}` makes one: the key, once, what it sees, and any note;
+/// - `GET /api/keys` lists them, never a key; `GET /api/keys/<name>` says what one sees now;
+/// - `POST /api/keys/preview` `{"space", "tools"?}` says what one would see, making nothing;
+/// - `POST /api/keys/<name>/revoke` takes one out: its next call is 401.
+///
+/// A key-making key reaches the spaces of its own list, or every one; one outside it is one that isn't there, to it.
+/// Each make and revoke is a line in the team's log and an event (`key_made`, `key_revoked`).
+fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>, method: &Method, path: &str, body: &Json) -> Resp {
+    let (maker, reach): (Option<&tokens::Grant>, Option<Vec<String>>) = match who {
+        Some(Caller::Token(g)) if g.makes_keys => (Some(g), g.spaces.clone()),
+        _ if req.me == Me::Owner && matches!(req.host, HostSaid::Nobody | HostSaid::Unasked) => (None, None),
+        _ => return json_response_private(403, &json!({ "error": "Only the workspace's owner, or a key-making key, makes, lists and revokes customer keys." })),
+    };
+    // the page's owner writes as every page write does (M5): the cookie and the page's header, no bearer
+    if maker.is_none() && *method == Method::Post && !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    let (made_by, by) = match maker {
+        Some(g) => (g.name.clone(), format!("{} via API", g.name)),
+        None => {
+            let n = owner_name(req, body);
+            (n.clone(), format!("{} via page", n))
+        }
+    };
+    // the owner is told which internal space a space builds on, and why the list can't be read; a key-making key never
+    // (the 0.4.29 security review, S4)
+    let asker = if maker.is_some() { crate::keys::Asker::Maker } else { crate::keys::Asker::Owner };
+    let reaches = |id: &str| crate::keys::maker_reaches(reach.as_deref(), id);
+    let no_space = |id: &str| json_response_private(404, &json!({ "error": format!("no space named '{}'", id) }));
+    let tools_of = |b: &Json| -> Vec<String> { b.get("tools").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
+    let rows = || -> Vec<tokens::Row> { tokens::list(&ctx.root).unwrap_or_default().into_iter().filter(|r| r.kind == Some("customer") && r.spaces.as_ref().and_then(|s| s.first()).is_some_and(|s| reaches(s))).collect() };
+    let row_json = |r: &tokens::Row| json!({ "name": r.name, "space": r.spaces.as_ref().and_then(|s| s.first()), "tools": r.tools.as_deref().map(|t| t.split(',').collect::<Vec<_>>()), "made_by": r.made_by, "made_at": r.created, "last_used": r.last_used });
+    let space_of = |asked: &str| -> Result<String, Resp> {
+        // a space made since the server started: looked for again before giving up
+        let found = lock(reg).resolve(Some(asked.trim()));
+        let found = found.or_else(|_| {
+            let mut r = lock(reg);
+            r.rescan();
+            r.resolve(Some(asked.trim()))
+        });
+        let id = found.map_err(|_| no_space(asked.trim()))?;
+        if !reaches(&id) {
+            return Err(no_space(asked.trim()));
+        }
+        Ok(id)
+    };
+    let refused = |e: String| {
+        let status = if e.contains(" exists") || e.contains("internal") {
+            409
+        } else if e.contains("can't be read") {
+            503
+        } else if e.starts_with("no space named") {
+            404
+        } else {
+            400
+        };
+        json_response_private(status, &json!({ "error": e }))
+    };
+    let name = path.strip_prefix("/api/keys/").map(|r| r.trim_end_matches("/revoke")).map(percent_decode).unwrap_or_default();
+    match (method, path) {
+        (Method::Get, "/api/keys") => json_response_private(200, &json!({ "keys": rows().iter().map(row_json).collect::<Vec<_>>() })),
+        (Method::Post, "/api/keys") => {
+            let key_name = str_field(body, "name").trim().to_string();
+            let id = match space_of(str_field(body, "space")) {
+                Ok(id) => id,
+                Err(r) => return r,
+            };
+            let tools = tools_of(body);
+            if let Some(why) = crate::keys::refusal(&ctx.root, &id, asker) {
+                return refused(why);
+            }
+            match tokens::add_customer(&ctx.root, &key_name, &id, &tools, Some(&made_by)) {
+                Ok(key) => {
+                    crate::keys::told(&ctx.root, &by, &key_name, &id, true);
+                    let sees = crate::keys::preview(&ctx.root, &id, &tools, Some(&key_name), Some(&made_by), asker).unwrap_or_else(|e| json!({ "error": e }));
+                    let warnings = sees["warnings"].clone();
+                    json_response_private(200, &json!({ "name": key_name, "space": id, "key": key, "tools": sees["reads"]["tools"], "sees": sees, "warnings": warnings }))
+                }
+                // a name another token holds, one this key-making key can't list: said without telling it is a token's
+                Err(tokens::Fail::Refused(e)) if maker.is_some() && e.ends_with(" exists") && !rows().iter().any(|r| r.name == key_name) => json_response_private(409, &json!({ "error": format!("the name {} can't be used: pick another", key_name) })),
+                Err(tokens::Fail::Refused(e)) => refused(e),
+                Err(tokens::Fail::Io(e)) => json_response_private(500, &json!({ "error": e })),
+            }
+        }
+        (Method::Post, "/api/keys/preview") => {
+            let id = match space_of(str_field(body, "space")) {
+                Ok(id) => id,
+                Err(r) => return r,
+            };
+            if let Some(why) = crate::keys::refusal(&ctx.root, &id, asker) {
+                return refused(why);
+            }
+            match crate::keys::preview(&ctx.root, &id, &tools_of(body), None, None, asker) {
+                Ok(sees) => json_response_private(200, &sees),
+                Err(e) => refused(e),
+            }
+        }
+        (Method::Get, _) if !name.is_empty() && !name.contains('/') => match rows().into_iter().find(|r| r.name == name) {
+            Some(r) => {
+                let space = r.spaces.as_ref().and_then(|s| s.first()).cloned().unwrap_or_default();
+                let tools: Vec<String> = r.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
+                match crate::keys::preview(&ctx.root, &space, &tools, Some(&r.name), r.made_by.as_deref(), asker) {
+                    Ok(mut sees) => {
+                        sees["made_at"] = json!(r.created);
+                        sees["last_used"] = json!(r.last_used);
+                        json_response_private(200, &sees)
+                    }
+                    Err(e) => refused(e),
+                }
+            }
+            None => json_response_private(404, &json!({ "error": format!("no customer key named {}", name) })),
+        },
+        (Method::Post, _) if path.ends_with("/revoke") && !name.is_empty() && !name.contains('/') => {
+            if !rows().iter().any(|r| r.name == name) {
+                return json_response_private(404, &json!({ "error": format!("no customer key named {}", name) }));
+            }
+            match tokens::revoke_customer(&ctx.root, &name) {
+                Ok(space) => {
+                    crate::keys::told(&ctx.root, &by, &name, &space, false);
+                    // its sessions' streams close now (#61)
+                    ctx.changes.other();
+                    json_response_private(200, &json!({ "ok": true, "revoked": name, "space": space }))
+                }
+                Err(tokens::Fail::Refused(e)) => json_response_private(404, &json!({ "error": e })),
+                Err(tokens::Fail::Io(e)) => json_response_private(500, &json!({ "error": e })),
+            }
+        }
+        _ => json_response(405, &json!({ "error": "method not allowed" })),
+    }
+}
+
 /// Who changes the workspace's spaces, in its log and events: the person, else the owner's typed name, else
 /// "the owner".
 fn owner_name(req: &Asked, body: &Json) -> String {
@@ -4860,6 +5018,16 @@ fn owner_name(req: &Asked, body: &Json) -> String {
         Me::Person(p) => p.name.clone(),
         _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
     }
+}
+
+/// Settings › Team's note when a person is given a space without a base it builds on (customer keys, Part 4.2):
+/// "Priya will also read 36 definitions from customer-base, through customer-globex." None for somebody who opens every
+/// space.
+fn team_base_notes(ctx: &Ctx, p: &Person) -> Vec<String> {
+    let Some(access) = ctx.team.access_of(&p.id) else { return Vec::new() };
+    let Some(spaces) = access.spaces() else { return Vec::new() };
+    let ids: Vec<String> = spaces.into_iter().map(|(k, _)| k).collect();
+    crate::keys::person_notes(&ctx.root, &p.name, &ids, &|b| access.role_in(b).is_some())
 }
 
 /// Settings › Workspace › Spaces (Part 14), for the workspace's owner only: `GET /api/workspace/spaces` lists each
@@ -4874,6 +5042,8 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
             "restores an archived space"
         } else if path.ends_with("/archive") {
             "archives a space"
+        } else if path.ends_with("/internal") {
+            "marks a space internal"
         } else {
             "lists the workspace's spaces, with the archived ones"
         };
@@ -4888,7 +5058,12 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
         let is_gone = |id: &str| gone.as_ref().is_ok_and(|g| g.iter().any(|a| a.id == id));
         // what builds on each, in one pass over the spaces (never once per space: that grew with their square)
         let on = if single { Default::default() } else { crate::workspace::built_on_all(&root) };
-        let open: Vec<Json> = spaces.iter().filter(|(id, _)| !is_gone(id)).map(|(id, dir)| json!({ "id": id, "name": crate::workspace::space_name(dir), "built_on_by": on.get(id).cloned().unwrap_or_default() })).collect();
+        // customer keys (Part 4.1): which spaces are internal, and how many customer keys read each
+        // in one look at the folder and one read of the tokens' file, never once per space
+        let internal = crate::workspace::internal(&root).unwrap_or_default();
+        let reads = crate::workspace::reads_internal_all(&root).unwrap_or_default();
+        let keys = tokens::customer_key_counts(&root);
+        let open: Vec<Json> = spaces.iter().filter(|(id, _)| !is_gone(id)).map(|(id, dir)| json!({ "id": id, "name": crate::workspace::space_name(dir), "built_on_by": on.get(id).cloned().unwrap_or_default(), "internal": internal.contains(id), "customer_keys": keys.get(id).copied().unwrap_or(0), "reads_internal": reads.get(id).filter(|(i, _)| i != id).map(|(i, _)| i.clone()) })).collect();
         let archived: Vec<Json> = gone.as_ref().map(|g| g.iter().map(|a| json!({ "id": a.id, "at": a.at, "by": a.by, "name": spaces.iter().find(|(id, _)| *id == a.id).map(|(_, d)| crate::workspace::space_name(d)) })).collect()).unwrap_or_default();
         let mut j = json!({ "spaces": open, "archived": archived, "single": single });
         if let Err(e) = &gone {
@@ -4915,6 +5090,23 @@ fn workspace_spaces(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Meth
                         // event: no activity line in a space: the space is gone; the workspace's team log has the line (workspace::delete)
                         crate::events::emit(&dir, crate::events::space_deleted(&id, &format!("{} via page", by)));
                     }
+                    ctx.changes.other();
+                    let mut j = listing();
+                    j["ok"] = json!(true);
+                    j["said"] = json!(said);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        // customer keys (Part 4.1): `{"on": true}` marks the space internal, `false` takes the mark off
+        Method::Post if path.ends_with("/internal") => {
+            let id = path.strip_prefix("/api/workspace/spaces/").and_then(|r| r.strip_suffix("/internal")).map(percent_decode).unwrap_or_default();
+            let on = body.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            let by = owner_name(req, body);
+            let root = lock(reg).root.clone();
+            match crate::workspace::set_internal(&root, &id, on, &by) {
+                Ok(said) => {
                     ctx.changes.other();
                     let mut j = listing();
                     j["ok"] = json!(true);
@@ -5550,6 +5742,22 @@ fn does(req: &Asked) -> Does {
     if reads { Does::Read } else { Does::Write }
 }
 
+/// Whether a read comes from somebody who can save, and so may expect to see a save they made a moment ago
+/// through another server on the same bucket (0.4.29): a person signed in on the page, or an AI or app whose
+/// key can suggest or write. A read-only key, and nobody at all, read at `LOOK`'s pace.
+fn reads_own_saves(req: &Asked, first: &Door) -> bool {
+    if req.me != Me::Nobody {
+        return true;
+    }
+    match &first.who {
+        None => false,
+        Some(Caller::Token(g)) => g.level != tokens::Level::Read,
+        Some(Caller::Connection(g)) => g.can_propose(),
+        Some(Caller::Host(g)) => g.level != tokens::Level::Read,
+        Some(Caller::Owner) => true,
+    }
+}
+
 /// `answer`, and on a server whose space is kept in a bucket (#110) only once the bucket has what it
 /// changed: an answer that leaves here was saved.
 fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
@@ -5579,6 +5787,8 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     // who asks is looked up again right before each answer, with the bucket's news in: they may have been
     // removed, here or on another server, since this request came through the door. An app's own sign-in
     // (#73) is asked once for each request, and its word stands for every try
+    // somebody who may have saved a moment ago through another server reads it here too (0.4.29)
+    let own = does == Does::Read && reads_own_saves(req, &first);
     let mut run = |_: crate::bucket::Moved| match &first.who {
         Some(Caller::Host(g)) => answer(req, Door { who: Some(Caller::Host(g.clone())), public: first.public.clone(), oauth: false }, reg, ctx),
         _ => answer_again(req, reg, ctx),
@@ -5606,6 +5816,8 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
     };
     // counts that waited 10 minutes reach the bucket with the next save, or the timer's (`usage_timer`)
     match does {
+        // a person signed in on the page, or an AI whose key can suggest; a read-only key keeps LOOK's pace
+        Does::Read if own => home.read_in_now(space.as_deref(), &told, run),
         Does::Read => home.read_in(space.as_deref(), &told, run),
         Does::SignIn => home.access(&told, run),
         // every space's news in first; each of its saves brings in what came since
@@ -5996,6 +6208,11 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
         if who.is_none() && bearer(req).is_some_and(|t| t.starts_with(team::PREFIX)) {
             return Err(json_response(401, &json!({ "error": PERSON_ON_MCP })).with_header(header("WWW-Authenticate", "Bearer")));
         }
+        // a named token that is no token (revoked, or never made): said without the product's name or its files, so a
+        // customer key revoked reads no more of Lorefile than one that works (the 0.4.29 security review, S5)
+        if who.is_none() && bearer(req).is_some_and(|t| t.starts_with(tokens::PREFIX)) {
+            return Err(json_response(401, &json!({ "error": NO_SUCH_KEY })).with_header(header("WWW-Authenticate", "Bearer")));
+        }
         if who.is_none() {
             let resp = match (&ctx.oauth, &public) {
                 // on an OAuth address the 401 says where to sign in (RFC 9728)
@@ -6005,6 +6222,14 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
                 _ => json_response(401, &json!({ "error": "send Authorization: Bearer <agent token>, the agent token the server printed when it started (saved as agent_token in .lorefile/auth.toml, or in LOREFILE_AGENT_TOKEN), or a named token (lorefile token add)" })).with_header(header("WWW-Authenticate", "Bearer")),
             };
             return Err(resp);
+        }
+    } else if keys_path(path) && bearer(req).is_some() {
+        // customer keys (Part 3.2): `/api/keys` takes a key-making key as its bearer, the one write a bearer makes; the
+        // page's owner reaches it with the cookie, as every other page route
+        let given = bearer(req).unwrap_or_default();
+        match ctx.tokens.check(&given) {
+            Some(g) if g.makes_keys => who = Some(Caller::Token(g)),
+            _ => return Err(json_response(401, &json!({ "error": KEYS_BEARER })).with_header(header("WWW-Authenticate", "Bearer"))),
         }
     } else if !is_login && !is_logout && !signed_in(req, ctx, true) {
         // checked before the body is read: no one without the token gets 4 MB of our time
@@ -6083,6 +6308,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         if let Some(e) = agent_name_refusal(&body) {
             return json_response_private(400, &json!({ "error": e, "name_needed": true }));
         }
+    }
+    // customer keys (Part 3.2): made, listed, shown and revoked by a key-making key, or by the owner on the page
+    if keys_path(&path) {
+        return keys_api(req, reg, ctx, who.as_ref(), &method, &path, &body);
     }
     // somebody the app signed in does what the level it gave them allows (#113), and one of the people what their
     // role in this space allows (access per space)
@@ -7611,6 +7840,16 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
             return json_response(404, &json!({ "error": format!("no space named '{}'", space.unwrap_or(id.as_str())) }));
         }
     }
+    // a customer key whose space is internal, or came to build on an internal space, is paused (Part 4.1): every call
+    // is refused, saying why, until that changes
+    if let Caller::Token(g) = who {
+        if let Some(space) = g.spaces.as_ref().and_then(|l| l.first()).filter(|_| g.customer) {
+            // its words never name the internal space (the 0.4.29 security review, S4)
+            if let Some(why) = crate::keys::paused(&ctx.root, space, crate::keys::Asker::Maker) {
+                return json_response(403, &json!({ "error": why, "paused": true }));
+            }
+        }
+    }
     let (reach, roles) = {
         let r = lock(reg);
         let ids: Vec<String> = r.spaces.keys().cloned().collect();
@@ -7691,6 +7930,9 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         _ => (ctx.tools.clone(), "this server was started with"),
     };
     token_used(ctx, who, initialize);
+    // a customer key (customer keys, Part 3): no link to the page, no chat card, nothing that names Lorefile
+    let customer = matches!(who, Caller::Token(g) if g.customer);
+    let link_base = if customer { None } else { link_base };
     let mut hub = Hub {
         reg,
         edit,
@@ -7719,12 +7961,24 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         max_bundle: ctx.uploads.bundle(),
         // lane D: host
         mine: person_branch(who, ctx),
-        cards: true,
+        cards: !customer,
         // access per space: its role in each space it reaches
         roles,
+        // a customer key (Part 3): its own instructions, and every answer without Lorefile's name
+        customer,
     };
     // what AIs read (0.4.23): a connected AI's calls are counted, and nobody else's
     let mut reply = crate::usage::counting(ctx.usage.as_ref(), || hub.handle_body(&msg));
+    // a customer key never reads Lorefile's name (Part 3.4), its server's name included; its space's own words stay
+    if customer {
+        if let Some(r) = reply.as_mut() {
+            let dir = match who {
+                Caller::Token(g) => g.spaces.as_ref().and_then(|l| l.first()).and_then(|id| lock(reg).info(id).map(|s| s.dir.clone())),
+                _ => None,
+            };
+            customer_reply(r, &dir.map(|d| crate::keys::own_words(&d)).unwrap_or_default());
+        }
+    }
     // with no stream on offer (#116), `initialize` claims none: a session alone tells no change
     // unasked, it only notes one in its next tool answer
     if !ctx.mcp.streams_on() {
@@ -7754,6 +8008,22 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         },
         // notifications only: accepted, nothing to answer
         None => Response::from_string(String::new()).with_status_code(StatusCode(202)),
+    }
+}
+
+/// An answer to a customer key (Part 3.4), alone or in a batch: every string without Lorefile's name, and the server
+/// named for what it holds.
+fn customer_reply(reply: &mut Json, own: &[String]) {
+    match reply {
+        Json::Array(all) => all.iter_mut().for_each(|r| customer_reply(r, own)),
+        one => {
+            // named for what it holds, with no release number of Lorefile's (the 0.4.29 security review, S5)
+            if let Some(info) = one.pointer_mut("/result/serverInfo") {
+                info["name"] = json!("definitions");
+                info["version"] = json!("1");
+            }
+            crate::keys::nameless(one, own);
+        }
     }
 }
 

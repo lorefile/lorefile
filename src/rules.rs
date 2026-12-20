@@ -1096,6 +1096,9 @@ pub(crate) type Ref = (String, String);
 pub(crate) struct Saved {
     pub uses: Vec<String>,
     pub refs: Vec<Ref>,
+    /// Every text of its files that names Lorefile, in any case (a description, a table name, a recipe's SQL): the
+    /// space's own words, which an answer to a customer key leaves as they are (`keys::nameless`).
+    pub named_lorefile: Vec<String>,
 }
 
 impl Saved {
@@ -1131,7 +1134,19 @@ pub(crate) fn saved_names(root: &std::path::Path) -> std::sync::Arc<Saved> {
         let (uses, refs) = names_split(&rel, &text);
         saved.uses.extend(uses);
         saved.refs.extend(refs);
+        if text.to_ascii_lowercase().contains("lorefile") {
+            match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+                Ok(y) => each_text(&y, &mut |t| {
+                    if t.to_ascii_lowercase().contains("lorefile") {
+                        saved.named_lorefile.push(t.to_string());
+                    }
+                }),
+                Err(_) => saved.named_lorefile.extend(text.lines().filter(|l| l.to_ascii_lowercase().contains("lorefile")).map(str::to_string)),
+            }
+        }
     }
+    saved.named_lorefile.sort();
+    saved.named_lorefile.dedup();
     saved.uses.sort_by_key(|n| n.to_ascii_lowercase());
     saved.uses.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     saved.refs.sort();
@@ -1156,7 +1171,8 @@ fn on_main(root: &std::path::Path) -> Saved {
         let s = saved_names(&d);
         out.uses.extend(s.uses.iter().cloned());
         out.refs.extend(s.refs.iter().cloned());
-        todo.extend(s.uses.iter().filter(|u| !u.contains("..") && !std::path::Path::new(u.as_str()).is_absolute()).filter_map(|u| d.parent().map(|p| p.join(u))).filter(|b| crate::spaces::has_manifest(b)));
+        // each base by its exact name, as the loader reads it (`compose::beside`)
+        todo.extend(s.uses.iter().filter_map(|u| crate::compose::beside(&d, u)));
         seen.push(d);
     }
     out

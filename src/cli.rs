@@ -598,6 +598,21 @@ enum TokenCmd {
         /// `token add`: the global `-s`/`--space` before it is refused here.
         #[arg(long, value_name = "SPACE")]
         space: Vec<String>,
+        /// [experimental] A customer key for this one space: read only, never private definitions, the ten read tools
+        /// at most (narrow them with --tools), answers that never name Lorefile. Refused for a space marked internal, or
+        /// one that builds on one. An operator's own server keeps it, server to server.
+        #[arg(long, value_name = "SPACE", conflicts_with_all = ["acts_as", "private", "space", "makes_keys"])]
+        customer: Option<String>,
+        /// [experimental] A key-making key: it makes, lists, shows and revokes customer keys on /api/keys, for the
+        /// --space ids given, else for every space that isn't internal. It reads no space itself.
+        #[arg(long, conflicts_with_all = ["acts_as", "private", "tools"])]
+        makes_keys: bool,
+    },
+    /// [experimental] What a customer key sees: what it reads and opens, its sources, what it reads from bases it
+    /// can't open, what is left out (counted, never named), whether it is paused.
+    Preview {
+        /// The customer key's name.
+        name: String,
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
@@ -670,6 +685,17 @@ enum SpaceCmd {
     /// Restore an archived space: everybody who opens it sees it again.
     Restore {
         id: String,
+        #[arg(long, default_value = "the owner")]
+        by: String,
+    },
+    /// [experimental] Mark a space internal: no customer key is made for it, or for a space that builds on it, and one
+    /// whose space comes to build on it is paused. People are not affected. --off takes the mark off.
+    Internal {
+        id: String,
+        /// Take the mark off.
+        #[arg(long)]
+        off: bool,
+        /// Who marks it, as the team's log says it.
         #[arg(long, default_value = "the owner")]
         by: String,
     },
@@ -3077,10 +3103,12 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::Delete { id, confirm, by } => done(crate::workspace::delete(dir, id, confirm, by).map_err(|e| anyhow::anyhow!(e))?),
         SpaceCmd::Archive { id, by } => done(crate::workspace::archive(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
         SpaceCmd::Restore { id, by } => done(crate::workspace::restore(dir, id, by).map_err(|e| anyhow::anyhow!(e))?),
+        SpaceCmd::Internal { id, off, by } => done(crate::workspace::set_internal(dir, id, !off, by).map_err(|e| anyhow::anyhow!(e))?),
         SpaceCmd::New { .. } | SpaceCmd::Move { .. } | SpaceCmd::Merge { .. } | SpaceCmd::Split { .. } | SpaceCmd::Update { .. } | SpaceCmd::Status { .. } | SpaceCmd::Publish { .. } => unreachable!("space_structure"),
         SpaceCmd::List => {
             let reg = Registry::discover(dir, false, false)?;
             let gone = crate::workspace::archived(dir).map_err(|e| anyhow::anyhow!(e))?;
+            let internal = crate::workspace::internal(dir).map_err(|e| anyhow::anyhow!(e))?;
             let on = if reg.single { Default::default() } else { crate::workspace::built_on_all(dir) };
             let rows: Vec<(String, String, Vec<String>, Option<&crate::workspace::Archived>)> = reg
                 .user_spaces()
@@ -3088,7 +3116,7 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
                 .map(|s| (s.id.clone(), crate::workspace::space_name(&s.dir), on.get(&s.id).cloned().unwrap_or_default(), gone.iter().find(|a| a.id == s.id)))
                 .collect();
             if json_out {
-                print_json(&json!({ "spaces": rows.iter().map(|(id, name, on, a)| json!({ "id": id, "name": name, "built_on_by": on, "archived": a })).collect::<Vec<_>>() }));
+                print_json(&json!({ "spaces": rows.iter().map(|(id, name, on, a)| json!({ "id": id, "name": name, "built_on_by": on, "archived": a, "internal": internal.contains(id) })).collect::<Vec<_>>() }));
                 return Ok(());
             }
             let w = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).max(2);
@@ -3099,6 +3127,9 @@ fn space_cmd(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
                 }
                 if let Some(a) = a {
                     line.push_str(&format!("   archived {} by {}", token_day(Some(&a.at), false), a.by));
+                }
+                if internal.contains(id) {
+                    line.push_str("   internal: never given to a customer key");
                 }
                 println!("{}", line);
             }
@@ -3217,7 +3248,58 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
         eprintln!("note  {}", s);
     }
     match op {
-        TokenCmd::Add { name, level, acts_as, private, tools, space } => {
+        TokenCmd::Add { customer: Some(space), name, tools, .. } => {
+            // a customer key (customer keys, Part 3.1): its limits are fixed; --tools only narrows the ten read tools
+            let asked: Vec<String> = tools.as_ref().map(|t| t.names()).unwrap_or_default();
+            let token = tokens::add_customer(dir, name, space, &asked, Some("the owner")).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let row = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name));
+            let id = row.as_ref().and_then(|r| r.spaces.as_ref()).and_then(|s| s.first().cloned()).unwrap_or_default();
+            crate::keys::told(dir, "the owner via CLI", name, &id, true);
+            let sees = crate::keys::preview(dir, &id, &asked, Some(name), Some("the owner"), crate::keys::Asker::Owner).unwrap_or_else(|e| json!({ "error": e }));
+            if json_out {
+                print_json(&json!({ "name": name, "token": token, "kind": "customer", "space": id, "tools": sees["reads"]["tools"], "sees": sees, "warnings": sees["warnings"] }));
+                return Ok(());
+            }
+            println!("Made the customer key {}: it reads {} only · read only · no private definitions · answers that never name Lorefile", name, id);
+            println!();
+            println!("  {}", token);
+            println!();
+            println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
+            println!("Your own server keeps it, and sends it to this server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
+            println!();
+            for l in sees["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+                println!("{}", l);
+            }
+        }
+        TokenCmd::Add { makes_keys: true, name, space, .. } => {
+            let token = tokens::add_key_maker(dir, name, space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let spaces = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name)).and_then(|t| t.spaces);
+            if json_out {
+                print_json(&json!({ "name": name, "token": token, "kind": "makes_keys", "spaces": spaces }));
+                return Ok(());
+            }
+            println!("Made the key-making key {}", name);
+            println!();
+            println!("  {}", token);
+            println!();
+            println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
+            println!("Note: this key can make, list, show and revoke customer keys, for {}.", spaces.map(|s| s.join(", ")).unwrap_or_else(|| "every space that isn't internal".into()));
+            println!("      It can't read any space itself. Send it to /api/keys as  Authorization: Bearer {}…", tokens::PREFIX);
+        }
+        TokenCmd::Preview { name } => {
+            let row = tokens::list(dir).map_err(|e| anyhow::anyhow!(e))?.into_iter().find(|t| &t.name == name && t.kind == Some("customer")).ok_or_else(|| anyhow::anyhow!("no customer key named {}. lorefile token list shows them.", name))?;
+            let space = row.spaces.as_ref().and_then(|s| s.first().cloned()).unwrap_or_default();
+            let tools: Vec<String> = row.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
+            let sees = crate::keys::preview(dir, &space, &tools, Some(name), row.made_by.as_deref(), crate::keys::Asker::Owner).map_err(|e| anyhow::anyhow!(e))?;
+            if json_out {
+                print_json(&sees);
+                return Ok(());
+            }
+            for l in sees["lines"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+                println!("{}", l);
+            }
+        }
+        TokenCmd::Add { name, level, acts_as, private, tools, space, .. } => {
             let token = tokens::add_in(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             // the spaces as the file keeps them: each resolved to the folder's id
             let spaces = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| &t.name == name)).and_then(|t| t.spaces);
@@ -3251,7 +3333,11 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 // a space of its list the folder no longer holds is marked; the token keeps the others (#78)
                 let spaces = t.spaces.as_ref().map(|s| s.iter().map(|x| if t.gone.contains(x) { format!("{} (gone)", x) } else { x.clone() }).collect::<Vec<_>>().join(", ")).unwrap_or_else(|| "all".into());
                 rows.push([
-                    t.person.as_ref().map(|p| format!("{} (for {})", t.name, p)).unwrap_or_else(|| t.name.clone()),
+                    match t.kind {
+                        Some("customer") => format!("{} (customer key)", t.name),
+                        Some("makes_keys") => format!("{} (makes keys)", t.name),
+                        _ => t.person.as_ref().map(|p| format!("{} (for {})", t.name, p)).unwrap_or_else(|| t.name.clone()),
+                    },
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
                     t.acts_as.clone().unwrap_or_else(|| "-".into()),
@@ -3268,7 +3354,10 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
-            tokens::revoke(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // a customer key revoked here is a line in the team's log and an event, as one made here is
+            if let Some(space) = tokens::revoke_said(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))? {
+                crate::keys::told(dir, "the owner via CLI", name, &space, false);
+            }
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {

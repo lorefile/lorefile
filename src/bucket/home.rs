@@ -577,6 +577,14 @@ impl Book {
         run(seen)
     }
 
+    /// A read for somebody who may have saved a moment ago through another server (0.4.29): the bucket is
+    /// asked now, whatever this server asked a moment ago, so what they saved is here (`look_now`).
+    pub fn read_now<T>(&self, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
+        let seen = self.look_now(moved);
+        let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        run(seen)
+    }
+
     /// Somebody shows a sign-in this server doesn't know: it may be one that another server made a moment ago.
     pub fn look_soon(&self, moved: &dyn Fn(Moved)) -> Moved {
         self.look(LOOK_SOON, moved)
@@ -929,6 +937,45 @@ impl Book {
     }
 
     // --- bringing in, saving, putting back -------------------------------------------------------
+
+    /// Ask the bucket now, for a read by somebody who may have saved through another server a moment ago
+    /// (0.4.29): `look` asks at most every `LOOK`, so they could miss their own save for up to that long.
+    /// It costs one small question when nothing moved (the bucket answers "the same" without the file), and
+    /// several such reads at once each ask in parallel. A save going on here is waited for, not skipped: it
+    /// may have begun before the other server's save landed.
+    fn look_now(&self, moved: &dyn Fn(Moved)) -> Moved {
+        // a bucket that didn't answer the last time, or something here to put right: the usual pace, with its
+        // pause while the bucket is down, so a slow bucket never holds up every read
+        if self.looked.try_lock().is_ok_and(|l| !l.1) || self.problem().is_some() {
+            return self.look(LOOK, moved);
+        }
+        let generation = locked(&self.known).generation;
+        let asked = self.bucket.get(CURRENT, generation, LOOK_LIMIT);
+        if let Ok(mut looked) = self.looked.try_lock() {
+            *looked = (Some(Instant::now()), asked.is_ok());
+        }
+        match asked {
+            Err(e) => {
+                self.say(Some(self.down(e)));
+                Moved::default()
+            }
+            // nothing new in the bucket: whatever anybody saved is here. What is left here unsaved is the usual
+            // look's to put right, at its pace, so a read never takes the gate for it
+            Ok(Got::Same) => Moved::default(),
+            // the news, brought in once: reads that asked at the same moment find it here already and go on. Settling
+            // asks the bucket itself, so news newer than this is brought in with it
+            Ok(got) => {
+                let _alone = self.gate.write().unwrap_or_else(|e| e.into_inner());
+                let mut k = locked(&self.known);
+                if let (Got::File { generation: g, .. }, Some(have)) = (&got, k.generation) {
+                    if have >= *g {
+                        return Moved::default();
+                    }
+                }
+                self.settle_and_tell(&mut k, moved).unwrap_or_default()
+            }
+        }
+    }
 
     /// When it is time, or something was left here unsaved: ask the bucket, and bring in what is new.
     fn look(&self, every: Duration, moved: &dyn Fn(Moved)) -> Moved {

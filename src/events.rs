@@ -464,6 +464,18 @@ pub fn structure_published(r: &crate::structure::Record, renamed: &[(String, Str
     }
 }
 
+/// A customer key made, by `by` (`acme-onboarding via API`, `Dana via page`): the key's name and the space it reads.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn key_made(key: &str, reads: &str, by: &str) -> Event {
+    Event::KeyMade { key: key.to_string(), reads: reads.to_string(), by: actor(by), at: now() }
+}
+
+/// A customer key revoked, by `by`.
+#[cfg_attr(not(feature = "serve"), allow(dead_code))]
+pub fn key_revoked(key: &str, reads: &str, by: &str) -> Event {
+    Event::KeyRevoked { key: key.to_string(), reads: reads.to_string(), by: actor(by), at: now() }
+}
+
 /// A space archived, or restored (Part 14), by `by` (`Dana via page`); its space is named when it is told.
 #[cfg_attr(not(feature = "serve"), allow(dead_code))]
 pub fn space_archived(by: &str, restored: bool) -> Event {

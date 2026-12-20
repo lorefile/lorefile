@@ -2158,6 +2158,32 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] A customer key was made (specs/2026-12-19-client-data-with-context.md, Part 3.2): by a key-making
+    /// key on `/api/keys`, by the owner on the page, or on the command line. It is the workspace's: [`Event::space`] is
+    /// `None`, and the space it reads is named here. A line in `team-log.jsonl` too. Never the key itself.
+    #[non_exhaustive]
+    KeyMade {
+        /// The key's name.
+        key: String,
+        /// The one space it reads, by id.
+        reads: String,
+        /// Who made it: the key-making key by its name, or a person.
+        by: Actor,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] A customer key was revoked: its next call is refused.
+    #[non_exhaustive]
+    KeyRevoked {
+        /// The key's name.
+        key: String,
+        /// The one space it read, by id.
+        reads: String,
+        /// Who revoked it.
+        by: Actor,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2196,11 +2222,14 @@ impl Event {
             Event::SpaceRestored { .. } => "space_restored",
             Event::SpaceDeleted { .. } => "space_deleted",
             Event::StructurePublished { .. } => "structure_published",
+            Event::KeyMade { .. } => "key_made",
+            Event::KeyRevoked { .. } => "key_revoked",
         }
     }
 
     /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`],
-    /// [`Event::AccessChanged`], [`Event::StructurePublished`] and [`Event::EventsDropped`], which are the server's.
+    /// [`Event::AccessChanged`], [`Event::StructurePublished`], [`Event::KeyMade`], [`Event::KeyRevoked`] and
+    /// [`Event::EventsDropped`], which are the server's.
     pub fn space(&self) -> Option<&str> {
         match self {
             Event::ProposalCreated { space, .. }
@@ -2222,7 +2251,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => Some(space),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => None,
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } => None,
         }
     }
 
@@ -2251,6 +2280,8 @@ impl Event {
             | Event::SpaceRestored { at, .. }
             | Event::SpaceDeleted { at, .. }
             | Event::StructurePublished { at, .. }
+            | Event::KeyMade { at, .. }
+            | Event::KeyRevoked { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2277,7 +2308,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } => {}
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } => {}
         }
     }
 
@@ -4613,6 +4644,9 @@ pub struct TokenSpec {
     acts_as: Option<String>,
     tools: Option<ToolSet>,
     spaces: Vec<String>,
+    /// A customer key's one space, or a key-making key (customer keys, specs/2026-12-19-client-data-with-context.md).
+    customer: Option<String>,
+    makes_keys: bool,
 }
 
 #[cfg(feature = "serve")]
@@ -4620,7 +4654,23 @@ impl TokenSpec {
     /// \[experimental\] A token that reads and checks (`--level read`), acting as no caller, without
     /// private definitions, offered the server's tools.
     pub fn read() -> TokenSpec {
-        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None, spaces: Vec::new() }
+        TokenSpec { level: TokenLevel::Read, private: false, acts_as: None, tools: None, spaces: Vec::new(), customer: None, makes_keys: false }
+    }
+
+    /// \[experimental\] A customer key for the one space `space` (`lorefile token add --customer`): an operator's own
+    /// server keeps it, server to server, to answer one of its customers with that space's definitions. Its limits are
+    /// fixed: read only, never private definitions, the ten read tools at most ([`TokenSpec::tools`] only narrows them,
+    /// with [`ToolSet::Only`]), and answers that never name Lorefile. [`Tokens::add`] refuses a space marked internal,
+    /// or one that builds on one ([`Workspace::set_internal`]), and any other setting of this spec is not read.
+    pub fn customer(space: &str) -> TokenSpec {
+        TokenSpec { customer: Some(space.to_string()), ..TokenSpec::read() }
+    }
+
+    /// \[experimental\] A key-making key (`lorefile token add --makes-keys`): it makes, lists, shows and revokes
+    /// customer keys on the server's `/api/keys`, for the [`TokenSpec::spaces`] given, else for every space that isn't
+    /// internal. It reads no space itself, and is refused everywhere else.
+    pub fn makes_keys() -> TokenSpec {
+        TokenSpec { makes_keys: true, ..TokenSpec::read() }
     }
 
     /// \[experimental\] A token whose suggestions wait for a person (`--level propose`).
@@ -4687,6 +4737,11 @@ pub struct TokenRow {
     pub spaces: Option<Vec<String>>,
     /// The person whose AI app it is (#108), when they made it on the page; `None`: the owner's.
     pub person: Option<String>,
+    /// `customer` for a customer key, `makes_keys` for a key-making key ([`TokenSpec::customer`],
+    /// [`TokenSpec::makes_keys`]); `None` for every other token.
+    pub kind: Option<String>,
+    /// Who made a customer key: a key-making key by its name, or a person.
+    pub made_by: Option<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When a server last took it, RFC 3339; `None` if never.
@@ -4755,6 +4810,16 @@ impl Tokens {
     /// isn't, or a [`TokenSpec::spaces`] id the folder doesn't hold; [`Error::Io`] when
     /// `tokens.json` can't be locked, read or saved.
     pub fn add(&self, name: &str, spec: &TokenSpec) -> Result<String, Error> {
+        if let Some(space) = &spec.customer {
+            let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?.map(|t| t.names()).unwrap_or_default();
+            let key = crate::tokens::add_customer(&self.root, name, space, &tools, Some("the owner")).map_err(token_error)?;
+            let id = crate::tokens::list(&self.root).ok().and_then(|l| l.into_iter().find(|t| t.name == name)).and_then(|t| t.spaces).and_then(|s| s.into_iter().next()).unwrap_or_default();
+            crate::keys::told(&self.root, "the owner via library", name, &id, true);
+            return Ok(key);
+        }
+        if spec.makes_keys {
+            return crate::tokens::add_key_maker(&self.root, name, &spec.spaces).map_err(token_error);
+        }
         let acts_as = spec.acts_as.as_deref().map(bound_caller).transpose()?;
         let tools = spec.tools.as_ref().map(|t| t.internal()).transpose()?;
         crate::tokens::add_in(&self.root, name, token_level(spec.level), spec.private, acts_as.as_deref(), tools.as_ref(), &spec.spaces).map_err(token_error)
@@ -4781,6 +4846,8 @@ impl Tokens {
                 tools: r.tools.and_then(|t| crate::mcp::ToolSet::parse(&t).ok()).map(ToolSet::from_internal),
                 spaces: r.spaces,
                 person: r.person,
+                kind: r.kind.map(str::to_string),
+                made_by: r.made_by,
                 created: r.created,
                 last_used: r.last_used,
             })
@@ -4794,7 +4861,27 @@ impl Tokens {
     /// [`Error::Refused`] for a name no token has; [`Error::Io`] when `tokens.json` can't be locked,
     /// read or saved.
     pub fn revoke(&self, name: &str) -> Result<(), Error> {
-        crate::tokens::revoke(&self.root, name).map_err(token_error)
+        // a customer key revoked here is a line in the team's log and an event, as one made here is
+        if let Some(space) = crate::tokens::revoke_said(&self.root, name).map_err(token_error)? {
+            crate::keys::told(&self.root, "the owner via library", name, &space, false);
+        }
+        Ok(())
+    }
+
+    /// \[experimental\] What the customer key `name` sees (`lorefile token preview`, the server's `GET /api/keys/<name>`):
+    /// what it reads and opens, its sources, what it reads from bases it can't open, what is left out (counted, never
+    /// named), whose names it reads, whether it is paused, and the notes, worked out on the same view its answers come
+    /// from. `lines` holds it in words. Reads only.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a name no customer key has; [`Error::Io`] when `tokens.json` or the space can't be read.
+    pub fn preview(&self, name: &str) -> Result<serde_json::Value, Error> {
+        let rows = crate::tokens::list(&self.root).map_err(|message| Error::Io { message })?;
+        let row = rows.into_iter().find(|t| t.name == name && t.kind == Some("customer")).ok_or_else(|| Error::Refused { message: format!("no customer key named {}", name) })?;
+        let space = row.spaces.as_ref().and_then(|s| s.first().cloned()).unwrap_or_default();
+        let tools: Vec<String> = row.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
+        crate::keys::preview(&self.root, &space, &tools, Some(name), row.made_by.as_deref(), crate::keys::Asker::Owner).map_err(|message| Error::Io { message })
     }
 }
 
@@ -5216,6 +5303,27 @@ impl Workspace {
     /// [`Error::Io`] when their list can't be read (then a server refuses everybody but the owner every space).
     pub fn archived(&self) -> Result<Vec<String>, Error> {
         crate::workspace::archived(&self.dir).map(|l| l.into_iter().map(|a| a.id).collect()).map_err(|message| Error::Io { message })
+    }
+
+    /// \[experimental\] Mark the space `id` internal (`on`), or take the mark off, by `by` (`lorefile space internal`):
+    /// no customer key is made for an internal space or for a space that builds on one, and a key whose space comes to
+    /// build on one is paused. People are not affected. Kept in the workspace's list of spaces, never in a space's
+    /// files. A line in the team's log.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for a space the folder doesn't hold, or one that is marked so already.
+    pub fn set_internal(&self, id: &str, on: bool, by: &str) -> Result<(), Error> {
+        crate::workspace::set_internal(&self.dir, id, on, by).map(|_| ()).map_err(|message| Error::Refused { message })
+    }
+
+    /// \[experimental\] The spaces marked internal, by id.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when their list can't be read.
+    pub fn internal(&self) -> Result<Vec<String>, Error> {
+        crate::workspace::internal(&self.dir).map_err(|message| Error::Io { message })
     }
 }
 
@@ -5784,6 +5892,7 @@ impl McpSession {
             cards: false,
             // access per space is the server's: a session holds no person
             roles: None,
+            customer: false,
         }
     }
 

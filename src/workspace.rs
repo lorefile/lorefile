@@ -298,6 +298,167 @@ pub fn restore(root: &Path, id: &str, by: &str) -> Result<String, String> {
     Ok(said)
 }
 
+// ---- customer keys, Part 4.1: a space marked internal is never given to a key ----------------------------------------
+//
+// The mark lives in the workspace's list of spaces, beside archived, never in a space's YAML (access decision 15): it
+// only makes things stricter, and only the workspace's owner sets it.
+
+/// The spaces of the workspace at `root` marked internal, by id. `Err` with why when its list of spaces can't be read: a
+/// customer key is then refused everything (fail closed).
+pub fn internal(root: &Path) -> Result<Vec<String>, String> {
+    Ok(crate::space_list::read(root)?.internal().cloned().collect())
+}
+
+/// Mark the space `id` internal, or not (`on`), by `by`: a line in the team's log. What happened, in words. Refused for a
+/// space the folder doesn't hold, or one that is so already.
+pub fn set_internal(root: &Path, id: &str, on: bool, by: &str) -> Result<String, String> {
+    let all = spaces_of(root, true)?;
+    let id = all.iter().find(|(k, _)| k == id.trim()).map(|(k, _)| k.clone()).ok_or_else(|| format!("no space named '{}'", id.trim()))?;
+    crate::space_list::change(root, |list| {
+        let e = list.spaces.entry(id.clone()).or_default();
+        if e.internal == on {
+            return Err(format!("{} is {} already", id, if on { "internal" } else { "not internal" }));
+        }
+        e.internal = on;
+        Ok(())
+    })?;
+    let said = if on { format!("marked {} internal: no customer key reads it, or a space built on it", id) } else { format!("took the internal mark off {}", id) };
+    crate::team::log_line(root, by, "", std::slice::from_ref(&id), &said);
+    Ok(said)
+}
+
+/// The workspace's spaces as the internal mark's checks read them (customer keys, Part 4.1): each space's folder, the
+/// ids its `name:` and its id are known by, and, worked out once each and only when asked, the spaces its saved files
+/// name (`uses:` and references, as `built_on` reads them). One look at the folder for every question of a request, so
+/// a list of every space grows with their number, not with its square (the 0.4.29 engineering review, 5).
+struct Graph {
+    all: Vec<(String, PathBuf)>,
+    /// A folder's name, in lower case → the spaces of that folder, by index.
+    folders: std::collections::HashMap<String, Vec<usize>>,
+    /// A `name:`, in lower case → the spaces that say it, read only when a name is no folder's.
+    names: std::cell::OnceCell<std::collections::HashMap<String, Vec<usize>>>,
+    direct: std::cell::RefCell<std::collections::HashMap<usize, Vec<String>>>,
+}
+
+impl Graph {
+    fn of(root: &Path) -> Graph {
+        let all = spaces_of(root, true).unwrap_or_default();
+        let mut folders: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+        for (i, (k, _)) in all.iter().enumerate() {
+            folders.entry(k.to_ascii_lowercase()).or_default().push(i);
+        }
+        Graph { all, folders, names: Default::default(), direct: Default::default() }
+    }
+
+    /// The spaces a `uses:` entry or a reference names, as what is read finds them: by its folder in any case (ASCII),
+    /// else by its `name:` (`rules::find_beside`). Wider than the loader, which reads a base by its exact folder name
+    /// only (`compose::beside`), so nothing read is missed here.
+    fn named(&self, u: &str) -> Vec<usize> {
+        let u = u.trim().to_ascii_lowercase();
+        if let Some(l) = self.folders.get(&u) {
+            return l.clone();
+        }
+        let names = self.names.get_or_init(|| {
+            let mut m: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+            for (i, (_, d)) in self.all.iter().enumerate() {
+                m.entry(space_name(d).to_ascii_lowercase()).or_default().push(i);
+            }
+            m
+        });
+        names.get(&u).cloned().unwrap_or_default()
+    }
+
+    fn at(&self, id: &str) -> Option<usize> {
+        self.all.iter().position(|(k, _)| k == id)
+    }
+
+    /// The spaces the space `id`'s own saved files name, by id, itself left out.
+    fn direct(&self, id: &str) -> Vec<String> {
+        let Some(i) = self.at(id) else { return Vec::new() };
+        if let Some(d) = self.direct.borrow().get(&i) {
+            return d.clone();
+        }
+        let mut out: Vec<String> = Vec::new();
+        for u in names_saved(&self.all[i].1) {
+            for j in self.named(&u) {
+                let k = &self.all[j].0;
+                if k != id && !out.contains(k) {
+                    out.push(k.clone());
+                }
+            }
+        }
+        self.direct.borrow_mut().insert(i, out.clone());
+        out
+    }
+
+    /// `bases_of`, on this look at the folder.
+    fn bases_of(&self, id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut next: std::collections::VecDeque<String> = std::collections::VecDeque::from([id.to_string()]);
+        while let Some(at) = next.pop_front() {
+            for k in self.direct(&at) {
+                if k != id && !out.contains(&k) {
+                    out.push(k.clone());
+                    next.push_back(k);
+                }
+            }
+        }
+        out
+    }
+
+    /// `reads_internal`, on this look at the folder, for the spaces marked internal.
+    fn reads_internal(&self, marked: &[String], id: &str) -> Option<(String, Option<String>)> {
+        if marked.iter().any(|m| m == id) {
+            return Some((id.to_string(), None));
+        }
+        if marked.is_empty() {
+            return None;
+        }
+        let b = self.bases_of(id).into_iter().find(|b| marked.contains(b))?;
+        let direct = self.direct(id);
+        if direct.contains(&b) {
+            return Some((b, None));
+        }
+        let through = direct.into_iter().find(|d| self.bases_of(d).contains(&b));
+        Some((b, through))
+    }
+}
+
+/// The spaces `id` builds on, as its saved files name them (`uses:` and references, as `built_on` reads them), and the
+/// ones those build on, each once, nearest first; archived ones too (they are still read). A name that is no space
+/// here (a pack, a typo) is passed over.
+pub fn bases_of(root: &Path, id: &str) -> Vec<String> {
+    Graph::of(root).bases_of(id)
+}
+
+/// The internal space a key for `id` would read (Part 4.1): `id` itself when it is marked, else the nearest space it
+/// builds on, directly or through another base, that is; with the base of `id`'s own that brings it in, when that is
+/// another. `Err` when the list can't be read.
+pub fn reads_internal(root: &Path, id: &str) -> Result<Option<(String, Option<String>)>, String> {
+    let marked = internal(root)?;
+    if marked.is_empty() {
+        return Ok(None);
+    }
+    Ok(Graph::of(root).reads_internal(&marked, id))
+}
+
+/// `reads_internal` for every space of the workspace at once, in one look at the folder (Settings › Workspace › Spaces):
+/// only the spaces that read one are in it. `Err` when the list can't be read.
+pub fn reads_internal_all(root: &Path) -> Result<std::collections::HashMap<String, (String, Option<String>)>, String> {
+    let marked = internal(root)?;
+    if marked.is_empty() {
+        return Ok(Default::default());
+    }
+    let g = Graph::of(root);
+    Ok(g.all.iter().filter_map(|(id, _)| g.reads_internal(&marked, id).map(|r| (id.clone(), r))).collect())
+}
+
+/// The space of the workspace at `root` that `name` names, by its id or its `name:`, in any case: its id.
+pub fn space_named(root: &Path, name: &str) -> Option<String> {
+    let g = Graph::of(root);
+    g.named(name).first().map(|&i| g.all[i].0.clone())
+}
+
 /// A name as YAML writes it: plain when it reads back as itself, else quoted.
 fn yaml_text(name: &str) -> String {
     let plain = serde_yaml::from_str::<serde_yaml::Value>(name).is_ok_and(|v| v.as_str() == Some(name)) && !name.contains(": ") && !name.starts_with(['"', '\'', '#', '&', '*', '!', '|', '>', '%', '@', '`']);

@@ -1,0 +1,484 @@
+//! Customer keys (specs/2026-12-19-client-data-with-context.md, Parts 3 and 4). The made-up operator Acme serves its
+//! customers through its own server. Its workspace holds four spaces: `acme`, its own business, marked internal;
+//! `customer-base`, what every customer may read; and `customer-globex` and `customer-northwind`, one per customer,
+//! each built on `customer-base`. Acme's onboarding code holds a key-making key, and makes one customer key per customer
+//! through `/api/keys`; its server answers each customer with that key, server to server.
+//!
+//! The canary: a word only `customer-northwind` holds, one only `acme` holds, and a private word in `customer-globex`
+//! and in `customer-base` never reach Globex's key, in any answer to any of its tools, nor in what its preview says;
+//! their counts do. No answer, description or instruction a customer key reads names Lorefile.
+#![cfg(feature = "serve")]
+
+use lorefile::{ServeOptions, Server, TokenSpec, Tokens, Workspace};
+use serde_json::{json, Value as Json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+const LOGIN: &str = "customer-keys-login-0123456789abcdefghijklm";
+const AGENT: &str = "customer-keys-agent-0123456789abcdefghijklm";
+/// Words only one place holds: the other customer, the operator's own business, and two private definitions.
+const NORTHWIND_WORD: &str = "walruswidget";
+const ACME_WORD: &str = "retainerfee";
+const PRIVATE_HERE: &str = "latepayer";
+const PRIVATE_BASE: &str = "marginsecret";
+/// The ten tools a customer key may be offered.
+const TEN: [&str; 10] = ["summary", "can_answer", "describe", "search", "list", "where_is", "constraints_for", "validate", "neighbors", "releases"];
+
+/// A workspace folder of its own, removed when dropped.
+struct Folder(PathBuf);
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn put(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+/// Acme's four spaces, `acme` marked internal.
+fn acme(tag: &str) -> Folder {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-customer-keys-{}-{}-{}", tag, std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    put(&top, "acme/ontology.yaml", "name: acme\nformat: 5\ndescription: Acme's own business.\n");
+    put(&top, "acme/types/retainer.yaml", &format!("entity: Retainer\ndescription: What a customer pays every month, the {} included.\nproperties:\n  retainer_id: {{ type: string, key: true, description: Its id. }}\n", ACME_WORD));
+    put(&top, "customer-base/ontology.yaml", "name: customer-base\nformat: 5\ndescription: What every customer may read.\nareas:\n  - name: Sales\n    description: Campaigns and their money.\n    entities: [Campaign]\n");
+    put(&top, "customer-base/types/campaign.yaml", "entity: Campaign\narea: Sales\ndescription: One paid push for a brand.\nowner: Priya Shah\nproperties:\n  campaign_id: { type: string, key: true, description: Its id in the ads tool. }\n  spend: { type: number, description: What it cost. }\n");
+    put(&top, "customer-base/private/types/hoard.yaml", &format!("entity: Hoard\ndescription: The {} the operator keeps to itself.\nproperties:\n  hoard_id: {{ type: string, key: true, description: Its id. }}\n", PRIVATE_BASE));
+    put(&top, "customer-globex/ontology.yaml", "name: customer-globex\nformat: 5\ndescription: Globex's numbers.\nuses:\n  - { space: customer-base }\n");
+    put(&top, "customer-globex/types/order.yaml", "entity: Order\ndescription: One Globex order.\nowner: Lee\nproperties:\n  order_id: { type: string, key: true, description: The shop's order id. }\n  total: { type: number, description: What the customer paid. }\nsource:\n  connection: globex_share\n  table: orders\n");
+    put(&top, "customer-globex/sources/globex_share.yaml", "connection: globex_share\nkind: snowflake\ndescription: \"Globex's share, views over Acme's copy of its data.\"\ndatabase: ACME_DB\nschema: GLOBEX_SHARE\nauth: env\n");
+    put(&top, "customer-globex/glossary.yaml", "terms:\n  - term: Globex week\n    means: Order\n    description: Monday to Sunday, in Globex's own time zone.\n");
+    put(&top, "customer-globex/private/types/grudge.yaml", &format!("entity: Grudge\ndescription: Globex is a {}.\nproperties:\n  grudge_id: {{ type: string, key: true, description: Its id. }}\n", PRIVATE_HERE));
+    put(&top, "customer-northwind/ontology.yaml", "name: customer-northwind\nformat: 5\ndescription: Northwind's numbers.\nuses:\n  - { space: customer-base }\n");
+    put(&top, "customer-northwind/types/shipment.yaml", &format!("entity: Shipment\ndescription: A box of {}s.\nproperties:\n  shipment_id: {{ type: string, key: true, description: Its id. }}\n", NORTHWIND_WORD));
+    Workspace::open(&top).unwrap().set_internal("acme", true, "Dana").unwrap();
+    Folder(top)
+}
+
+struct Resp {
+    status: u16,
+    body: String,
+}
+
+impl Resp {
+    fn json(&self) -> Json {
+        serde_json::from_str(&self.body).unwrap_or(Json::String(self.body.clone()))
+    }
+}
+
+fn http(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+    let mut s = TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let mut req = format!("{} {} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\n", method, path, addr.port(), body.len());
+    for (k, v) in headers {
+        req.push_str(&format!("{}: {}\r\n", k, v));
+    }
+    s.write_all((req + "\r\n" + body).as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = s.read_to_end(&mut bytes);
+    let at = bytes.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(bytes.len());
+    let head = String::from_utf8_lossy(&bytes[..at]).to_string();
+    let mut rest = &bytes[at..];
+    let mut whole = Vec::new();
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+            let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+            if n == 0 || rest.len() < i + 2 + n {
+                break;
+            }
+            whole.extend_from_slice(&rest[i + 2..i + 2 + n]);
+            rest = rest.get(i + 4 + n..).unwrap_or(&[]);
+        }
+    } else {
+        whole = rest.to_vec();
+    }
+    Resp { status: head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), body: String::from_utf8_lossy(&whole).into_owned() }
+}
+
+/// A call with a bearer, as the operator's server makes it.
+fn with(addr: SocketAddr, bearer: &str, method: &str, path: &str, body: Option<Json>) -> Resp {
+    let auth = format!("Bearer {}", bearer);
+    let mut h = vec![("Authorization", auth.as_str())];
+    if body.is_some() {
+        h.push(("Content-Type", "application/json"));
+    }
+    http(addr, method, path, &h, &body.map(|b| b.to_string()).unwrap_or_default())
+}
+
+/// A JSON-RPC message to `/mcp` with a customer key: the reply.
+fn mcp(addr: SocketAddr, key: &str, msg: Json) -> Resp {
+    let auth = format!("Bearer {}", key);
+    http(addr, "POST", "/mcp", &[("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string())
+}
+
+fn call(addr: SocketAddr, key: &str, tool: &str, args: Json) -> Resp {
+    mcp(addr, key, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": tool, "arguments": args } }))
+}
+
+fn start(f: &Folder) -> Server {
+    Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT)).unwrap()
+}
+
+/// The key-making key, made the way the owner makes it (`lorefile token add onboarding --makes-keys`).
+fn maker(f: &Folder) -> String {
+    Tokens::open(&f.0).unwrap().add("acme-onboarding", &TokenSpec::makes_keys()).unwrap()
+}
+
+/// Make Globex's key through `/api/keys`, as Acme's onboarding code does: its answer.
+fn make_globex(addr: SocketAddr, maker: &str) -> Json {
+    let r = with(addr, maker, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex" })));
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+/// Test 1 and 8: the key-making key makes a key once, lists it without it, says what it sees, and revokes it; revoking
+/// the key-making key leaves the keys it made working.
+#[test]
+fn a_key_making_key_makes_lists_shows_and_revokes_customer_keys() {
+    let f = acme("make");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let made = make_globex(addr, &maker);
+    let key = made["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with("lft_"), "{}", made);
+    assert_eq!(made["space"], "customer-globex");
+    assert_eq!(made["tools"].as_array().unwrap().len(), 10, "{}", made);
+    // the note: customer-globex builds on customer-base, which this key can't open
+    let w = made["warnings"].as_array().unwrap();
+    assert!(w.iter().any(|w| w["kind"] == "reads_base" && w["base"] == "customer-base" && w["says"].as_str().unwrap().contains("mark customer-base internal")), "{}", made);
+    // a name used, a typo'd space, the internal space and a space built on it
+    let again = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex" })));
+    assert_eq!((again.status, again.json()["error"].as_str().unwrap()), (409, "a key named globex exists"));
+    let typo = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "x", "space": "customer-globx" })));
+    assert_eq!((typo.status, typo.json()["error"].as_str().unwrap()), (404, "no space named 'customer-globx'"));
+    let internal = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "acme-key", "space": "acme" })));
+    assert_eq!((internal.status, internal.json()["error"].as_str().unwrap()), (409, "acme is internal: a customer key can't read it"));
+    // the list: no key in it
+    let list = with(addr, &maker, "GET", "/api/keys", None);
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains(&key) && !list.body.contains("sha256"), "{}", list.body);
+    let rows = list.json()["keys"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0]["name"].as_str(), rows[0]["space"].as_str(), rows[0]["made_by"].as_str()), (Some("globex"), Some("customer-globex"), Some("acme-onboarding")));
+    // what it sees now, and what a key would see
+    let sees = with(addr, &maker, "GET", "/api/keys/globex", None);
+    assert_eq!(sees.status, 200, "{}", sees.body);
+    assert!(sees.json()["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap().contains("customer-globex")), "{}", sees.body);
+    let would = with(addr, &maker, "POST", "/api/keys/preview", Some(json!({ "space": "customer-northwind" })));
+    assert_eq!(would.status, 200, "{}", would.body);
+    assert_eq!(would.json()["space"], "customer-northwind");
+    // the key answers
+    let r = call(addr, &key, "summary", json!({}));
+    assert_eq!(r.status, 200, "{}", r.body);
+    // revoking the key-making key leaves the key it made working
+    Tokens::open(&f.0).unwrap().revoke("acme-onboarding").unwrap();
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
+    assert_eq!(with(addr, &maker, "GET", "/api/keys", None).status, 401);
+    // a key-making key with a list of its own reaches those spaces only
+    let narrow = Tokens::open(&f.0).unwrap().add("northwind-only", &TokenSpec::makes_keys().spaces(["customer-northwind"])).unwrap();
+    assert_eq!(with(addr, &narrow, "GET", "/api/keys/globex", None).status, 404);
+    assert_eq!(with(addr, &narrow, "POST", "/api/keys/globex/revoke", None).status, 404);
+    let other = with(addr, &narrow, "POST", "/api/keys", Some(json!({ "name": "g2", "space": "customer-globex" })));
+    assert_eq!((other.status, other.json()["error"].as_str().unwrap()), (404, "no space named 'customer-globex'"));
+    // revoke: the next call is 401
+    let maker2 = Tokens::open(&f.0).unwrap().add("acme-onboarding-2", &TokenSpec::makes_keys()).unwrap();
+    let gone = with(addr, &maker2, "POST", "/api/keys/globex/revoke", None);
+    assert_eq!(gone.status, 200, "{}", gone.body);
+    let after = call(addr, &key, "summary", json!({}));
+    assert_eq!(after.status, 401);
+    // the 401 a revoked key reads names no product, no file and no setting (the 0.4.29 security review, S5)
+    assert!(!after.body.to_ascii_lowercase().contains("lorefile") && !after.body.contains("auth.toml") && after.body.contains("revoked, or never made"), "{}", after.body);
+    // a name another token holds: refused without saying it is a token's (S4)
+    let taken = with(addr, &maker2, "POST", "/api/keys", Some(json!({ "name": "northwind-only", "space": "customer-globex" })));
+    assert_eq!((taken.status, taken.json()["error"].as_str().unwrap()), (409, "the name northwind-only can't be used: pick another"), "{}", taken.body);
+    // each make and revoke is a line in the team's log
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(log.contains("made the customer key globex for customer-globex") && log.contains("revoked the customer key globex of customer-globex"), "{}", log);
+}
+
+/// Test 2: the key-making key does nothing else, and nothing but it is taken on `/api/keys`.
+#[test]
+fn a_key_making_key_does_nothing_else() {
+    let f = acme("only");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let key = make_globex(addr, &maker)["key"].as_str().unwrap().to_string();
+    let on_mcp = mcp(addr, &maker, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
+    assert_eq!(on_mcp.status, 403, "{}", on_mcp.body);
+    assert!(on_mcp.body.contains("send it to /api/keys only"), "{}", on_mcp.body);
+    for (method, path, body) in [("GET", "/api/spaces", None), ("POST", "/api/tokens", Some(json!({ "app": "Claude" }))), ("GET", "/api/team", None), ("POST", "/s/customer-globex/api/patch", Some(json!({ "op": "add_term", "term": "x", "means": "Order" })))] {
+        let r = with(addr, &maker, method, path, body);
+        assert!(r.status == 401 || r.status == 403, "{} {}: {} {}", method, path, r.status, r.body);
+    }
+    // the agent token, a customer key, and a made-up bearer are no key-making key
+    for bearer in [AGENT, key.as_str(), "lft_not-a-key"] {
+        let r = with(addr, bearer, "GET", "/api/keys", None);
+        assert_eq!(r.status, 401, "{}: {}", bearer, r.body);
+    }
+}
+
+/// Test 3: a customer key can't be widened, by API or by hand.
+#[test]
+fn a_customer_key_cant_be_widened() {
+    let f = acme("wide");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    for tool in ["query", "needs_you", "propose_patch", "instances", "tables"] {
+        let r = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "wide", "space": "customer-globex", "tools": [tool] })));
+        assert_eq!(r.status, 400, "{}: {}", tool, r.body);
+    }
+    // narrowed: offered what it was given, in the ten's order
+    let r = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "small", "space": "customer-globex", "tools": ["validate", "summary"] })));
+    assert_eq!(r.status, 200, "{}", r.body);
+    let small = r.json()["key"].as_str().unwrap().to_string();
+    let listed = mcp(addr, &small, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).json();
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["summary", "validate"]);
+    // a hand-made file that widens a customer key turns every named token off
+    let file = f.0.join(".lorefile/tokens.json");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"version\": 4"), "{}", text);
+    fs::write(&file, text.replacen("\"customer\": true", "\"customer\": true, \"private\": true", 1)).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(call(addr, &small, "summary", json!({})).status, 401);
+    fs::write(&file, &text).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    assert_eq!(call(addr, &small, "summary", json!({})).status, 200);
+}
+
+/// Test 4: an internal space, and a space built on it, are never given to a key; a key whose space comes to build on
+/// one is paused, and answers again once that changes.
+#[test]
+fn an_internal_space_is_never_read_and_a_key_built_on_one_is_paused() {
+    let f = acme("internal");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let key = make_globex(addr, &maker)["key"].as_str().unwrap().to_string();
+    // a space that builds on acme through another base: refused, saying through which
+    put(&f.0, "customer-initech/ontology.yaml", "name: customer-initech\nformat: 5\ndescription: Initech's numbers.\nuses:\n  - { space: customer-mid }\n");
+    put(&f.0, "customer-mid/ontology.yaml", "name: customer-mid\nformat: 5\ndescription: A base on a base.\nuses:\n  - { space: acme }\n");
+    let r = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "initech", "space": "customer-initech" })));
+    // a key-making key is told it builds on an internal space, never which (the 0.4.29 security review, S4); the owner is
+    assert_eq!((r.status, r.json()["error"].as_str().unwrap()), (409, "customer-initech builds on a space marked internal: a customer key can't read it"), "{}", r.body);
+    let owner = Tokens::open(&f.0).unwrap().add("initech", &TokenSpec::customer("customer-initech"));
+    assert!(owner.as_ref().is_err_and(|e| e.to_string().contains("customer-initech builds on acme (through customer-mid), which is internal")), "{:?}", owner);
+    // Globex's space comes to build on acme: its key is paused, with why
+    let manifest = f.0.join("customer-globex/ontology.yaml");
+    let was = fs::read_to_string(&manifest).unwrap();
+    fs::write(&manifest, was.replace("  - { space: customer-base }\n", "  - { space: customer-base }\n  - { space: acme }\n")).unwrap();
+    let paused = call(addr, &key, "summary", json!({}));
+    assert_eq!(paused.status, 403, "{}", paused.body);
+    assert!(paused.json()["error"].as_str().unwrap().starts_with("This key is paused: customer-globex builds on a space marked internal"), "{}", paused.body);
+    assert!(!paused.body.to_ascii_lowercase().contains("lorefile") && !paused.body.contains("acme"), "{}", paused.body);
+    // the preview says so too, and a key-making key that reaches Globex alone reads nothing of acme: not its name, its
+    // areas, its counts or its private ones
+    let narrow = Tokens::open(&f.0).unwrap().add("globex-only", &TokenSpec::makes_keys().spaces(["customer-globex"])).unwrap();
+    for bearer in [maker.as_str(), narrow.as_str()] {
+        let sees = with(addr, bearer, "GET", "/api/keys/globex", None);
+        assert!(sees.json()["paused"].as_str().is_some(), "{}", sees.body);
+        assert!(!sees.body.contains("\"acme\"") && !sees.body.contains("on acme") && !sees.body.contains(ACME_WORD) && !sees.body.contains("Retainer") && sees.body.contains("\"lines\""), "{}", sees.body);
+        assert!(sees.json().get("opens").is_none() && sees.json().get("sources").is_none() && sees.json().get("names").is_none(), "{}", sees.body);
+    }
+    // taken out again: it answers
+    fs::write(&manifest, &was).unwrap();
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 200);
+    // the mark taken off acme: a key may be made for it
+    Workspace::open(&f.0).unwrap().set_internal("acme", false, "Dana").unwrap();
+    assert_eq!(with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "acme-key", "space": "acme" }))).status, 200);
+}
+
+/// Every tool a customer key is offered, called the way an AI calls it, and the messages around them: every answer.
+fn everything(addr: SocketAddr, key: &str) -> Vec<Resp> {
+    let mut out = vec![
+        mcp(addr, key, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "Acme's server" } } })),
+        mcp(addr, key, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })),
+        mcp(addr, key, json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })),
+    ];
+    let calls = [
+        ("summary", json!({})),
+        ("summary", json!({ "include_private": true })),
+        ("can_answer", json!({ "question": "What did Globex's orders total last week?" })),
+        ("describe", json!({ "name": "Order" })),
+        ("describe", json!({ "name": "Campaign" })),
+        ("describe", json!({ "name": "Retainer" })),
+        ("describe", json!({ "name": "Grudge", "include_private": true })),
+        ("describe", json!({ "name": "Hoard", "include_private": true })),
+        ("describe", json!({ "name": "Shipment" })),
+        // each canary's first letters only: an answer says back what it was asked
+        ("search", json!({ "q": &NORTHWIND_WORD[..6] })),
+        ("search", json!({ "q": &ACME_WORD[..8] })),
+        ("search", json!({ "q": &PRIVATE_HERE[..6], "include_private": true })),
+        ("search", json!({ "q": &PRIVATE_BASE[..8], "include_private": true })),
+        ("list", json!({ "kind": "entity", "include_private": true })),
+        ("list", json!({ "kind": "source" })),
+        ("where_is", json!({ "type": "Order" })),
+        ("constraints_for", json!({ "type": "Order" })),
+        ("validate", json!({})),
+        ("neighbors", json!({ "name": "Order" })),
+        ("releases", json!({})),
+        ("query", json!({ "sql": "select 1" })),
+        ("propose_patch", json!({ "op": "add_term", "term": "x", "means": "Order" })),
+        ("describe", json!({ "name": "Shipment", "space": "customer-northwind" })),
+        ("describe", json!({ "name": "Retainer", "space": "acme" })),
+    ];
+    for (tool, args) in calls {
+        out.push(call(addr, key, tool, args));
+    }
+    out
+}
+
+/// Test 5 and 6: the canary, and no name.
+#[test]
+fn a_customer_key_reads_its_space_only_and_never_reads_lorefile() {
+    let f = acme("canary");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let made = make_globex(addr, &maker);
+    let key = made["key"].as_str().unwrap().to_string();
+    let answers = everything(addr, &key);
+    // it answers: the customer's own definitions, and what it reads from the base
+    let all: String = answers.iter().map(|r| r.body.clone()).collect::<Vec<_>>().join("\n");
+    assert!(all.contains("One Globex order") && all.contains("One paid push for a brand"), "{}", all);
+    for r in &answers {
+        assert_eq!(r.status, 200, "{}", r.body);
+        for word in [NORTHWIND_WORD, ACME_WORD, PRIVATE_HERE, PRIVATE_BASE] {
+            assert!(!r.body.contains(word), "{} in {}", word, r.body);
+        }
+        assert!(!r.body.to_ascii_lowercase().contains("lorefile"), "the name in {}", r.body);
+    }
+    // the instructions are the customer key's own
+    let init = answers[0].json();
+    assert!(init["result"]["instructions"].as_str().unwrap().starts_with("These are the definitions for customer-globex"), "{}", init);
+    assert_eq!(init["result"]["serverInfo"]["name"], "definitions");
+    assert_eq!(init["result"]["serverInfo"]["version"], "1", "no release number of the product's: {}", init);
+    // offered the ten, no more
+    let tools: Vec<String> = answers[1].json()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(tools, TEN.map(String::from));
+    // the preview never names a private definition, nor another space's words; it counts them
+    let preview = made["sees"].to_string();
+    for word in [NORTHWIND_WORD, ACME_WORD, PRIVATE_HERE, PRIVATE_BASE, "Grudge", "Hoard"] {
+        assert!(!preview.contains(word), "{} in {}", word, preview);
+    }
+    assert_eq!(made["sees"]["left_out"]["private"], 2, "{}", preview);
+}
+
+/// Test 7: the preview is the truth: what it counts is what `list` gives the key.
+#[test]
+fn the_preview_counts_what_the_key_lists() {
+    let f = acme("truth");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let made = make_globex(addr, &maker);
+    let key = made["key"].as_str().unwrap().to_string();
+    for (kind, counted) in [("entity", "entities"), ("source", "sources"), ("word", "words"), ("metric", "metrics"), ("guardrail", "guardrails")] {
+        let r = call(addr, &key, "list", json!({ "kind": kind }));
+        let text = r.json()["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        let listed = if text.starts_with("No ") { 0 } else { text.split(" in all").next().and_then(|h| h.rsplit(' ').next()).and_then(|n| n.replace(',', "").parse::<u64>().ok()).unwrap_or_else(|| panic!("{}", text)) };
+        assert_eq!(made["sees"]["opens"][counted].as_u64(), Some(listed), "{}: {} / {}", kind, made["sees"], text);
+    }
+    assert_eq!(made["sees"]["opens"]["entities"], 2, "Order and Campaign: {}", made["sees"]);
+    let sources = made["sees"]["sources"].as_array().unwrap();
+    assert!(sources.iter().any(|s| s["name"] == "globex_share" && s["kind"] == "snowflake" && s["where"] == "ACME_DB.GLOBEX_SHARE"), "{}", made["sees"]);
+}
+
+/// Part 4.2: a person given a space without the base it builds on is told what they read through it, on Settings › Team.
+#[test]
+fn a_person_given_a_space_without_its_base_is_told_what_they_read_from_it() {
+    let f = acme("team");
+    let server = start(&f);
+    let addr = server.addr();
+    let path = server.login_url().splitn(4, '/').nth(3).map(|p| format!("/{}", p)).unwrap();
+    let head_cookie = {
+        // the login link's cookie
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(format!("GET {} HTTP/1.1\r\nConnection: close\r\nHost: 127.0.0.1:{}\r\n\r\n", path, addr.port()).as_bytes()).unwrap();
+        let mut b = String::new();
+        let _ = s.read_to_string(&mut b);
+        b.lines().find_map(|l| l.strip_prefix("Set-Cookie: ").or_else(|| l.strip_prefix("set-cookie: "))).unwrap().split(';').next().unwrap().to_string()
+    };
+    let body = json!({ "name": "Priya", "access": { "spaces": { "customer-globex": { "role": "reader" } } }, "by": "Dana" }).to_string();
+    let added = http(addr, "POST", "/api/team", &[("Cookie", head_cookie.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "page")], &body);
+    assert_eq!(added.status, 200, "{}", added.body);
+    let notes = added.json()["notes"].clone();
+    assert!(notes.as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("Priya will also read") && n.as_str().unwrap().ends_with("from customer-base, through customer-globex.")), "{}", added.body);
+    // the owner marks a space internal on Settings › Workspace › Spaces, and takes the mark off
+    let on = http(addr, "POST", "/api/workspace/spaces/customer-northwind/internal", &[("Cookie", head_cookie.as_str()), ("Content-Type", "application/json"), ("X-Lorefile", "page")], &json!({ "on": true, "by": "Dana" }).to_string());
+    assert_eq!(on.status, 200, "{}", on.body);
+    assert!(on.json()["spaces"].as_array().unwrap().iter().any(|s| s["id"] == "customer-northwind" && s["internal"] == true), "{}", on.body);
+    assert_eq!(Workspace::open(&f.0).unwrap().internal().unwrap(), ["acme", "customer-northwind"]);
+}
+
+/// Test 10, in part: an app that runs Lorefile with its own sign-in (`ServeOptions::identify`) lets a customer key
+/// through its door; when its sign-in names nobody, Lorefile takes the key from the workspace's own list, and the key
+/// answers as on any server. A key-making key reaches `/api/keys` the same way.
+#[test]
+fn a_customer_key_answers_through_an_app_that_signs_people_in() {
+    let f = acme("host");
+    let options = ServeOptions::new().login_token(LOGIN).agent_token(AGENT).identify(|_req| None);
+    let server = Server::start(&f.0, &options).unwrap();
+    let addr = server.addr();
+    let maker = maker(&f);
+    let key = make_globex(addr, &maker)["key"].as_str().unwrap().to_string();
+    let r = call(addr, &key, "describe", json!({ "name": "Order" }));
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("One Globex order") && !r.body.to_ascii_lowercase().contains("lorefile"), "{}", r.body);
+    assert_eq!(with(addr, &maker, "POST", "/api/keys/globex/revoke", None).status, 200);
+    assert_eq!(call(addr, &key, "summary", json!({})).status, 401);
+}
+
+/// The 0.4.29 security review, B1: a `uses:` entry spelled so this computer's own files take it for an internal space's
+/// folder (another case, another Unicode form of the same letter, a letter that folds to another, a slash) never reads
+/// that space. On macOS and Windows the folder opens by any such spelling; the space is read only by the exact name every
+/// check reads it by, so the key is refused, or reads nothing of it.
+#[test]
+fn a_spelling_the_disk_takes_for_an_internal_folder_never_reaches_it() {
+    for (internal, spelt) in [
+        ("acm\u{e9}", "ACM\u{c9}"),
+        ("acm\u{e9}", "acme\u{301}"),
+        ("acme-staff", "acme-\u{17f}taff"),
+        ("kpi", "\u{212a}pi"),
+        ("acme", "ACME"),
+        ("acme", "acme/"),
+        ("acme", "./acme"),
+    ] {
+        let f = acme("spelt");
+        if internal != "acme" {
+            put(&f.0, &format!("{}/ontology.yaml", internal), &format!("name: {}\nformat: 5\ndescription: Kept to the operator.\n", internal));
+            put(&f.0, &format!("{}/types/retainer.yaml", internal), &format!("entity: Retainer\ndescription: What a customer pays every month, the {} included.\nproperties:\n  retainer_id: {{ type: string, key: true, description: Its id. }}\n", ACME_WORD));
+            Workspace::open(&f.0).unwrap().set_internal(internal, true, "Dana").unwrap();
+        }
+        put(&f.0, "customer-globex/ontology.yaml", &format!("name: customer-globex\nformat: 5\ndescription: Globex's numbers.\nuses:\n  - {{ space: customer-base }}\n  - {{ space: {} }}\n", serde_json::to_string(spelt).unwrap()));
+        let server = start(&f);
+        let addr = server.addr();
+        let maker = maker(&f);
+        let made = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex" })));
+        // refused (it builds on the internal space), or made for a space that reads nothing of it
+        assert!(made.status == 409 || made.status == 200, "{:?}: {} {}", spelt, made.status, made.body);
+        assert!(!made.body.contains(ACME_WORD), "{:?}: {}", spelt, made.body);
+        if made.status == 409 {
+            continue;
+        }
+        let key = made.json()["key"].as_str().unwrap().to_string();
+        let described = call(addr, &key, "describe", json!({ "name": "Retainer" }));
+        assert!(described.body.contains("Nothing named 'Retainer'"), "{:?} reached {}: {}", spelt, internal, described.body);
+        for r in [described, call(addr, &key, "search", json!({ "q": &ACME_WORD[..8] })), call(addr, &key, "list", json!({ "kind": "entity" })), call(addr, &key, "summary", json!({}))] {
+            assert!(!r.body.contains(ACME_WORD) && !r.body.contains("\"Retainer\"") && !r.body.contains("- Retainer"), "{:?} reached {}: {}", spelt, internal, r.body);
+        }
+        let sees = with(addr, &maker, "GET", "/api/keys/globex", None);
+        assert!(!sees.body.contains(ACME_WORD) && !sees.body.contains(&format!("\"space\":\"{}\"", internal)), "{:?}: {}", spelt, sees.body);
+    }
+}

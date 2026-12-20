@@ -25,8 +25,11 @@ use std::time::SystemTime;
 
 /// What every named token starts with: the server takes no other bearer as one.
 pub const PREFIX: &str = "lft_";
-/// The most named tokens a folder keeps.
+/// The most named tokens a folder keeps, customer keys left out.
 pub const MAX: usize = 100;
+/// The most customer keys a folder keeps (one per customer, made by an operator's own code): their own count, so an
+/// operator is never stopped at 100 customers, and they never use up the room of the folder's other tokens.
+pub const MAX_CUSTOMER: usize = 1000;
 /// The words a check ends with for a token made without `--as` (#42): its `caller` is never taken.
 pub const UNNAMED: &str = "This token acts as no caller: a person makes it again with --as (lorefile token add <name> --as <caller>).";
 /// What a read-only token is told when it calls a propose tool.
@@ -42,6 +45,11 @@ const VERSION_SPACES: u32 = 2;
 /// The file's version once a token belongs to a person (#108), for the same reason: read without its
 /// owner it would outlive them.
 const VERSION_PEOPLE: u32 = 3;
+/// The file's version once it holds a customer key or a key-making key (customer keys, specs/2026-12-19-client-data-with-context.md,
+/// Part 3): an older Lorefile turns every named token off, rather than reading a customer key without its limits.
+const VERSION_KEYS: u32 = 4;
+/// The tools a customer key may be offered, at most (Part 3.1): it reads definitions, and nothing else.
+pub const CUSTOMER_TOOLS: [&str; 10] = ["summary", "can_answer", "describe", "search", "list", "where_is", "constraints_for", "validate", "neighbors", "releases"];
 /// The most tokens one person keeps for their AI apps, so nobody uses up the folder's.
 pub const MAX_THEIRS: usize = 20;
 
@@ -96,6 +104,11 @@ pub struct Grant {
     pub spaces: Option<Vec<String>>,
     /// Whose AI app it is, and what they call the app (#108); `None`: the owner's, made on the command line.
     pub person: Option<(Person, String)>,
+    /// A customer key (Part 3.1): read only, one space, never private, the customer tools at most, answers that
+    /// never name Lorefile. Its limits are fixed: the file that says otherwise turns every named token off.
+    pub customer: bool,
+    /// A key-making key (Part 3.2): it makes, lists, shows and revokes customer keys on `/api/keys`, and reads no space.
+    pub makes_keys: bool,
 }
 
 impl Grant {
@@ -133,6 +146,15 @@ struct Stored {
     person: Option<Person>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+    /// A customer key (Part 3.1). A file that holds one is written as version 4.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    customer: bool,
+    /// A key-making key (Part 3.2). A file that holds one is written as version 4.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    makes_keys: bool,
+    /// Who made a customer key: the key-making key's name, or the person who made it on the page or the command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    made_by: Option<String>,
 }
 
 impl Stored {
@@ -147,14 +169,21 @@ impl Stored {
             Some(t) => Some(ToolSet::parse(t)?),
             None => None,
         };
-        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone(), person: self.person.clone().map(|p| (p, self.app.clone().unwrap_or_else(|| self.name.clone()))) })
+        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone(), person: self.person.clone().map(|p| (p, self.app.clone().unwrap_or_else(|| self.name.clone()))), customer: self.customer, makes_keys: self.makes_keys })
     }
 
     /// The fields a list shows: never the hash. `here`: the spaces the folder holds now, so a
     /// space of its list that is gone is marked (#78, decision 3).
     fn listed(&self, last_used: Option<&String>, here: &[String]) -> Row {
         let gone = self.spaces.iter().flatten().filter(|s| !here.contains(s)).cloned().collect();
-        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, person: self.person.as_ref().map(|p| p.name.clone()), app: self.app.clone(), created: self.created.clone(), last_used: last_used.cloned() }
+        let kind = if self.customer {
+            Some("customer")
+        } else if self.makes_keys {
+            Some("makes_keys")
+        } else {
+            None
+        };
+        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, person: self.person.as_ref().map(|p| p.name.clone()), app: self.app.clone(), kind, made_by: self.made_by.clone(), created: self.created.clone(), last_used: last_used.cloned() }
     }
 }
 
@@ -181,6 +210,12 @@ pub struct Row {
     pub person: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// `customer` for a customer key, `makes_keys` for a key-making key (Part 3); `None` for every other token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    /// Who made a customer key: the key-making key's name, or a person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<String>,
     /// When it was made, RFC 3339.
     pub created: String,
     /// When it was last used, RFC 3339, from `tokens-used.json`.
@@ -246,8 +281,8 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
         Err(e) => return Err(e.to_string()),
     };
     let f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if !(VERSION..=VERSION_PEOPLE).contains(&f.version) {
-        return Err(format!("it is version {}, and this Lorefile reads versions {} to {}", f.version, VERSION, VERSION_PEOPLE));
+    if !(VERSION..=VERSION_KEYS).contains(&f.version) {
+        return Err(format!("it is version {}, and this Lorefile reads versions {} to {}", f.version, VERSION, VERSION_KEYS));
     }
     if let Some(t) = f.tokens.iter().find(|t| name_ok(&t.name).is_err() || !hash_ok(&t.hash)) {
         return Err(format!("the entry `{}` has a name or a hash Lorefile doesn't write", t.name.chars().take(40).collect::<String>()));
@@ -256,7 +291,23 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
     if let Some(t) = f.tokens.iter().find(|t| t.person.is_some() && (t.level == Level::Direct || t.private)) {
         return Err(format!("the entry `{}` belongs to a person and may do more than suggest, which Lorefile doesn't write", t.name));
     }
+    // a customer key's limits, and a key-making key's, are fixed (Part 3): an entry that widens one is no file of Lorefile's
+    if let Some(t) = f.tokens.iter().find(|t| (t.customer || t.makes_keys) && !fixed_ok(t)) {
+        return Err(format!("the entry `{}` is a customer key or a key-making key with more rights than Lorefile writes", t.name));
+    }
     Ok(f.tokens)
+}
+
+/// A customer key reads one space, never private, acts as no caller, belongs to nobody, and is offered the customer tools
+/// at most; a key-making key reads nothing, so it has no tools, no private and no caller either (Part 3).
+fn fixed_ok(t: &Stored) -> bool {
+    let plain = t.level == Level::Read && !t.private && t.acts_as.is_none() && t.person.is_none() && t.app.is_none() && !(t.customer && t.makes_keys);
+    if t.makes_keys {
+        return plain && t.tools.is_none() && t.made_by.is_none();
+    }
+    let one = t.spaces.as_ref().is_some_and(|s| s.len() == 1);
+    let tools = t.tools.as_deref().and_then(|x| ToolSet::parse(x).ok()).is_some_and(|set| matches!(&set, ToolSet::Only(n) if !n.is_empty() && n.iter().all(|n| CUSTOMER_TOOLS.contains(&n.as_str()))));
+    plain && one && tools
 }
 
 fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
@@ -264,7 +315,9 @@ fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
     // version 2 once a token names its spaces (#78), 3 once one is a person's (#108), so an older
     // Lorefile turns them all off
-    let version = if tokens.iter().any(|t| t.person.is_some()) {
+    let version = if tokens.iter().any(|t| t.customer || t.makes_keys) {
+        VERSION_KEYS
+    } else if tokens.iter().any(|t| t.person.is_some()) {
         VERSION_PEOPLE
     } else if tokens.iter().any(|t| t.spaces.is_some()) {
         VERSION_SPACES
@@ -357,11 +410,11 @@ pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Opt
         if tokens.iter().any(|t| t.name == name) {
             return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));
         }
-        if tokens.len() >= MAX {
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces, person: None, app: None });
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces, person: None, app: None, customer: false, makes_keys: false, made_by: None });
         Ok(token)
     })
 }
@@ -378,7 +431,7 @@ pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Resu
         if tokens.iter().filter(|t| t.person.as_ref().is_some_and(|p| p.id == person.id)).count() >= MAX_THEIRS {
             return Err(Fail::Refused(format!("{} AI apps is the most for one person. Remove one first.", MAX_THEIRS)));
         }
-        if tokens.len() >= MAX {
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let base: String = format!("{}-{}", crate::branch::draft_id(&person.name), crate::spaces::slug(&app)).chars().take(34).collect();
@@ -386,9 +439,92 @@ pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Resu
         let name = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{}-{}", base, n))).find(|n| !tokens.iter().any(|t| &t.name == n)).unwrap_or_default();
         name_ok(&name).map_err(Fail::Refused)?;
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.clone(), hash: hash(&token), level, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces: None, person: Some(person.clone()), app: Some(app) });
+        tokens.push(Stored { name: name.clone(), hash: hash(&token), level, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces: None, person: Some(person.clone()), app: Some(app), customer: false, makes_keys: false, made_by: None });
         Ok((name, token))
     })
+}
+
+/// The tools a customer key is offered: `tools` narrowed to the customer tools (Part 3.1), in their order; every one of
+/// them when `tools` names none. A tool outside them is refused, never dropped: a key never gets less than was asked
+/// for without saying so.
+pub fn customer_tools(tools: &[String]) -> Result<ToolSet, String> {
+    let asked: Vec<String> = tools.iter().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    if let Some(no) = asked.iter().find(|t| !CUSTOMER_TOOLS.contains(&t.as_str())) {
+        return Err(format!("a customer key may be offered {} only, not `{}`: it reads definitions, and never rows, a to-do list or a save", CUSTOMER_TOOLS.join(", "), no));
+    }
+    let names: Vec<String> = CUSTOMER_TOOLS.iter().filter(|t| asked.is_empty() || asked.iter().any(|a| a == *t)).map(|t| t.to_string()).collect();
+    Ok(ToolSet::Only(names))
+}
+
+/// Make a customer key (Part 3.1) for the one space `space`, offered `tools` (the customer tools, or fewer), made by
+/// `made_by` (a key-making key's name, or a person): the token, to be shown once. A space marked internal, or one that
+/// builds on one, is refused with the sentence `/api/keys` says (Part 4.1); so is a space the folder doesn't hold.
+pub fn add_customer(root: &Path, name: &str, space: &str, tools: &[String], made_by: Option<&str>) -> Result<String, Fail> {
+    name_ok(name).map_err(Fail::Refused)?;
+    let set = customer_tools(tools).map_err(Fail::Refused)?;
+    let spaces = known_spaces(root, &[space.to_string()]).map_err(Fail::Refused)?.unwrap_or_default();
+    let Some(id) = spaces.first().cloned() else { return Err(Fail::Refused("a customer key reads one space: name it, like customer-globex".into())) };
+    if let Some(why) = crate::keys::refusal(root, &id, crate::keys::Asker::Owner) {
+        return Err(Fail::Refused(why));
+    }
+    let made_by = made_by.map(|m| m.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect::<String>()).filter(|m| !m.is_empty());
+    change(root, |tokens| {
+        if tokens.iter().any(|t| t.name == name) {
+            return Err(Fail::Refused(format!("a key named {} exists", name)));
+        }
+        if tokens.iter().filter(|t| t.customer).count() >= MAX_CUSTOMER {
+            return Err(Fail::Refused(format!("{} customer keys is the most. Revoke one first.", MAX_CUSTOMER)));
+        }
+        let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level: Level::Read, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: Some(set.flag()), spaces: Some(vec![id.clone()]), person: None, app: None, customer: true, makes_keys: false, made_by });
+        Ok(token)
+    })
+}
+
+/// Make a key-making key (Part 3.2): it makes, lists, shows and revokes customer keys, for `spaces` only when it names
+/// some, else for every space that isn't internal. It reads no space. The token, to be shown once.
+pub fn add_key_maker(root: &Path, name: &str, spaces: &[String]) -> Result<String, Fail> {
+    name_ok(name).map_err(Fail::Refused)?;
+    let spaces = known_spaces(root, spaces).map_err(Fail::Refused)?;
+    change(root, |tokens| {
+        if tokens.iter().any(|t| t.name == name) {
+            return Err(Fail::Refused(format!("a token named {} exists. Revoke it first: lorefile token revoke {}", name, name)));
+        }
+        if tokens.iter().filter(|t| !t.customer).count() >= MAX {
+            return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
+        }
+        let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
+        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level: Level::Read, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces, person: None, app: None, customer: false, makes_keys: true, made_by: None });
+        Ok(token)
+    })
+}
+
+/// Revoke the customer key `name` (Part 3.2): any other token is one that isn't there, to `/api/keys`. Its space, for
+/// the log line and the event.
+pub fn revoke_customer(root: &Path, name: &str) -> Result<String, Fail> {
+    change(root, |tokens| {
+        let Some(at) = tokens.iter().position(|t| t.name == name && t.customer) else {
+            return Err(Fail::Refused(format!("no customer key named {}", name)));
+        };
+        let gone = tokens.remove(at);
+        Ok(gone.spaces.and_then(|s| s.into_iter().next()).unwrap_or_default())
+    })
+}
+
+/// The customer keys whose space is `id`, by name (Part 4.1: a change that would pause them says so first).
+pub fn customer_keys_of(root: &Path, id: &str) -> Vec<String> {
+    read(root).map(|t| t.iter().filter(|t| t.customer && t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
+/// How many customer keys read each space, by its id, from one read of the file (Settings › Workspace › Spaces).
+pub fn customer_key_counts(root: &Path) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    for t in read(root).unwrap_or_default().iter().filter(|t| t.customer) {
+        if let Some(s) = t.spaces.as_ref().and_then(|l| l.first()) {
+            *out.entry(s.clone()).or_default() += 1;
+        }
+    }
+    out
 }
 
 /// The named tokens whose own list names the space `id`, by name (access per space, Part 10: a new space that
@@ -444,14 +580,20 @@ pub fn list(root: &Path) -> Result<Vec<Row>, String> {
 }
 
 /// Take a token out of the file: the server refuses it from its next request.
+#[cfg(test)]
 pub fn revoke(root: &Path, name: &str) -> Result<(), Fail> {
+    revoke_said(root, name).map(|_| ())
+}
+
+/// `revoke`, and the space of the token taken out when it was a customer key: whoever revoked it writes the line in the
+/// team's log and the event (`keys::told`), as a revoke through `/api/keys` does.
+pub fn revoke_said(root: &Path, name: &str) -> Result<Option<String>, Fail> {
     change(root, |tokens| {
-        let before = tokens.len();
-        tokens.retain(|t| t.name != name);
-        if tokens.len() == before {
+        let Some(at) = tokens.iter().position(|t| t.name == name) else {
             return Err(Fail::Refused(format!("no token named {}. lorefile token list shows them.", name)));
-        }
-        Ok(())
+        };
+        let gone = tokens.remove(at);
+        Ok(gone.customer.then(|| gone.spaces.and_then(|s| s.into_iter().next()).unwrap_or_default()))
     })
 }
 
@@ -619,15 +761,16 @@ impl Live {
 
     /// The page's Revoke: the file read fresh, the name taken out, written. `of`: a person takes out
     /// only their own, and another's is one that isn't there.
-    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<(), String> {
+    /// Take a token out; the space of a customer key taken out, for the team's log.
+    pub fn revoke(&self, name: &str, of: Option<&str>) -> Result<Option<String>, String> {
         let mut st = self.lock();
         self.reload(&mut st);
         if of.is_some_and(|id| !st.tokens.iter().any(|t| t.name == name && t.person.as_ref().is_some_and(|p| p.id == id))) {
             return Err(format!("you have no AI app named {}", name));
         }
-        revoke(&self.root, name).map_err(|f| f.to_string())?;
+        let customer = revoke_said(&self.root, name).map_err(|f| f.to_string())?;
         self.reload(&mut st);
-        Ok(())
+        Ok(customer)
     }
 }
 
@@ -779,7 +922,7 @@ mod tests {
         assert!(tokens.check(&t).is_some());
         let no_hash = good.replace(&format!("\"hash\": \"{}\",", hash(&t)), "");
         let empty_hash = good.replace(&hash(&t), "");
-        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 4, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
+        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 5, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
             // a different size each time, so the server sees the change
             std::fs::write(d.join(".lorefile/tokens.json"), broken).unwrap();
             assert!(tokens.check(&t).is_none(), "{:?}", broken);
@@ -909,9 +1052,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Customer keys, Part 3: a customer key's limits and a key-making key's are fixed, the file that holds either is
+    /// version 4, and a file that widens one turns every named token off.
+    #[test]
+    fn a_customer_key_and_a_key_making_key_have_fixed_limits() {
+        let d = folder("customer");
+        for id in ["customer-globex", "customer-northwind"] {
+            std::fs::create_dir_all(d.join(id)).unwrap();
+            std::fs::write(d.join(id).join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)).unwrap();
+        }
+        let version = || serde_json::from_str::<Json>(&std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap()).unwrap()["version"].clone();
+        let plain = add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        assert_eq!(version(), 1);
+        assert!(matches!(add_customer(&d, "wide", "customer-globex", &["query".into()], None), Err(Fail::Refused(_))));
+        assert_eq!(add_customer(&d, "typo", "customer-globx", &[], None), Err(Fail::Refused("no space named 'customer-globx'. Spaces here: customer-globex, customer-northwind".into())));
+        let key = add_customer(&d, "globex", "customer-globex", &[], Some("acme-onboarding")).unwrap();
+        assert_eq!(version(), 4);
+        let maker = add_key_maker(&d, "onboarding", &[]).unwrap();
+        let tokens = live(&d);
+        let g = tokens.check(&key).unwrap();
+        assert!(g.customer && !g.makes_keys && g.level == Level::Read && !g.private && g.acts_as.is_none() && g.person.is_none());
+        assert_eq!(g.spaces, Some(vec!["customer-globex".to_string()]));
+        assert_eq!(g.tools.as_ref().map(|t| t.names()), Some(CUSTOMER_TOOLS.iter().map(|t| t.to_string()).collect::<Vec<_>>()));
+        let m = tokens.check(&maker).unwrap();
+        assert!(m.makes_keys && !m.customer && m.tools.is_none() && m.spaces.is_none());
+        let rows = list(&d).unwrap();
+        assert_eq!(rows.iter().map(|r| r.kind).collect::<Vec<_>>(), [None, Some("customer"), Some("makes_keys")]);
+        assert_eq!(rows[1].made_by.as_deref(), Some("acme-onboarding"));
+        assert_eq!(customer_keys_of(&d, "customer-globex"), ["globex"]);
+        // revoke_customer takes customer keys only
+        assert!(revoke_customer(&d, "nightly").is_err() && revoke_customer(&d, "onboarding").is_err());
+        // a hand-made file that widens either kind is no file of Lorefile's: every named token is off
+        let good = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
+        for widened in [good.replacen("\"customer\": true", "\"customer\": true, \"private\": true", 1), good.replace("\"makes_keys\": true", "\"makes_keys\": true, \"tools\": \"summary\""), good.replacen("\"customer-globex\"\n", "\"customer-globex\", \"customer-northwind\"\n", 1)] {
+            assert_ne!(widened, good);
+            std::fs::write(d.join(".lorefile/tokens.json"), &widened).unwrap();
+            assert!(tokens.check(&plain).is_none() && tokens.check(&key).is_none(), "{}", widened);
+        }
+        std::fs::write(d.join(".lorefile/tokens.json"), &good).unwrap();
+        assert!(tokens.check(&key).is_some());
+        assert_eq!(revoke_customer(&d, "globex").unwrap(), "customer-globex");
+        revoke(&d, "onboarding").unwrap();
+        assert_eq!(version(), 1, "neither kind left: an older Lorefile reads the file again");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn the_label_names_the_token_and_its_day() {
-        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None, person: None };
+        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None, person: None, customer: false, makes_keys: false };
         assert_eq!(g.label(), "agent via MCP (token \"nightly\", made 5 Dec)");
     }
 }

@@ -228,6 +228,25 @@ impl Home {
         run(seen)
     }
 
+    /// `read_in` for somebody who may have saved a moment ago through another server (0.4.29): the first space
+    /// (the lists, the list of spaces) and the space the request names, with its bases, ask the bucket now
+    /// (`Book::look_now`). A request that names no space asks the others at `LOOK`'s pace, as before: asking every
+    /// space now, one after another, would make one read wait on each of them.
+    pub fn read_in_now<T>(&self, space: Option<&str>, moved: &dyn Fn(Moved), run: impl FnOnce(Moved) -> T) -> T {
+        if self.alone {
+            return self.first.read_now(moved, run);
+        }
+        let mut seen = self.first.look_now(moved);
+        if self.new_on_the_list() {
+            seen |= self.learn_now(moved);
+        }
+        for b in self.books_for(space) {
+            seen |= if space.is_some() { b.look_now(moved) } else { b.look(LOOK, moved) };
+        }
+        let _shared = self.gate.read().unwrap_or_else(|e| e.into_inner());
+        run(seen)
+    }
+
     /// Somebody shows a sign-in this server doesn't know: it may be one that another server made a moment ago.
     pub fn look_soon(&self, moved: &dyn Fn(Moved)) -> Moved {
         self.first.look_soon(moved)
