@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.30 (2026-12-20)
 
 **A key-making key from the page** (experimental). The owner can now make and revoke the key that a business's own server uses to make customer keys, over HTTP, as the spec's Part 3.2 says ("or on the page: Settings › Connections, the owner only"). Until now it was made only from the command line or the library, so the owner of a workspace on a host with no command line (an app that runs Lorefile on a serverless platform) could make customer keys by hand but never let their own server make them. The file format is still 5, and no check's verdict changes.
 
