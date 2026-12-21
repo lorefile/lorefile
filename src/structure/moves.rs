@@ -1107,9 +1107,25 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
                     base_needs.push(u.clone());
                 }
             }
-            // two bases that each bring what is needed: neither alone is, so both are kept
-            if !new_errors(&full, &errors(&vt.dir, &vt.with(&laid(&to_files, &base_needs)))?).is_empty() {
-                base_needs = all.clone();
+            // two bases that each bring what is needed: neither alone is needed. They are added in their listed order,
+            // each only if it resolves something, so a base that brings nothing needed (a customer's own) never comes
+            // along (reviews of 0.4.32)
+            let mut left = new_errors(&full, &errors(&vt.dir, &vt.with(&laid(&to_files, &base_needs)))?).len();
+            for u in &all {
+                if left == 0 {
+                    break;
+                }
+                if base_needs.contains(u) {
+                    continue;
+                }
+                let mut trial = base_needs.clone();
+                trial.push(u.clone());
+                trial.sort_by_key(|x| all.iter().position(|y| y == x));
+                let now = new_errors(&full, &errors(&vt.dir, &vt.with(&laid(&to_files, &trial)))?).len();
+                if now < left {
+                    base_needs = trial;
+                    left = now;
+                }
             }
         }
         let internal = crate::workspace::internal(ws.root).unwrap_or_default();

@@ -1610,3 +1610,30 @@ fn a_new_space_builds_on_the_spaces_named() {
     assert!(page.contains("internal: no customer key is made for a space that builds on it") && page.contains("Make it a shared base that"), "the page has Builds on and the split's checkbox");
     a.server.stop().unwrap();
 }
+
+/// 0.4.32 (reviews): when two of the old space's bases both bring what moves needs, neither alone is needed; the new
+/// base takes the first listed that helps, and never a base that brings nothing it needs (the customer's own).
+#[test]
+fn a_shared_base_takes_only_the_bases_that_help() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("base-two");
+    let market = "entity: Market\ndescription: A country.\nproperties:\n  market_id: { type: string, key: true, description: Its code. }\n";
+    space(&f.0, "own-x", &[("types/brand.yaml", "entity: XBrand\ndescription: One of X's brands.\nproperties:\n  brand_id: { type: string, key: true, description: Its id. }\n")]);
+    space(&f.0, "pack-a", &[("types/market.yaml", market)]);
+    space(&f.0, "pack-b", &[("types/market.yaml", market)]);
+    space(&f.0, "client-x", &[
+        ("ontology.yaml", "name: client-x\nformat: 5\ndescription: X's numbers.\nuses:\n  - { space: own-x }\n  - { space: pack-a }\n  - { space: pack-b }\n"),
+        ("types/daily_spend.yaml", "entity: DailySpend\ndescription: Spend per day and market.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\n  market_id: { type: string, description: The market. }\nrelationships:\n  in_market: { to: Market, cardinality: many-to-one, via: market_id, description: Where it was spent. }\n"),
+        ("types/x_spend.yaml", "entity: XSpend\nextends: DailySpend\ndescription: X's spend table.\n"),
+    ]);
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    a.priya.ok("/api/structure/split", json!({ "space": "client-x", "name": "x-base", "names": names(&[("entity", "DailySpend")]), "as_base": true }));
+    let base = show(&top.join("x-base"), "drafts/priya:ontology.yaml");
+    assert!(base.contains("space: pack-a") && !base.contains("own-x") && !base.contains("pack-b"), "{}", base);
+    let man = show(&top.join("client-x"), "drafts/priya:ontology.yaml");
+    assert!(man.contains("space: x-base") && man.contains("space: own-x") && man.contains("space: pack-b") && !man.contains("space: pack-a"), "{}", man);
+    a.server.stop().unwrap();
+}
