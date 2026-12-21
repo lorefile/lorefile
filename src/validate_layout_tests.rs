@@ -436,6 +436,13 @@ fn a_shared_shape_that_names_one_customer_is_said() {
     assert!(w(&space("Shopify spend per day.", "Spend.", false)).is_empty());
     assert!(w(&space("Agency's reusable spend shape.", "Spend.", false)).is_empty());
     assert!(w(&space("Globex's spend tables.", "Spend.", true)).is_empty(), "a private kind is never named");
+    // a system or a plain word in the space's own name stays plain (the 0.4.33 re-check): `globex-shopify`'s Shopify kinds
+    let mut shop = vec![("ontology.yaml".to_string(), "name: globex-shopify\nformat: 5\n".to_string()), ("sources/ops_wh.yaml".into(), "connection: ops_wh\nkind: bigquery\ndataset: ops\n".into())];
+    shop.push(("types/order.yaml".into(), "entity: Order\ndescription: \"Shopify orders, one row per order.\"\nproperties:\n  id: { type: string, key: true, description: Its id. }\n".into()));
+    for n in ["ShopifyOrders", "ShopifyRefunds"] {
+        shop.push((format!("types/{}.yaml", n.to_lowercase()), format!("entity: {}\nextends: Order\ndescription: One of the store's tables, from Shopify.\n", n)));
+    }
+    assert!(w(&shop).is_empty(), "{:?}", w(&shop));
     let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W197", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
     assert!(fix.starts_with("If you wrote it in this save, fix it now") && fix.contains("space: <that base>"), "{}", fix);
 }

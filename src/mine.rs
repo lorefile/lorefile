@@ -660,6 +660,16 @@ pub fn bases_view(main: &std::sync::Arc<crate::spaces::Loaded>, id: &str) -> Opt
     Some(v)
 }
 
+/// What an answer marks as not yet published in a view of a space that reads a person's branch of its bases, with no
+/// branch here (0.4.33 review): each definition that differs from main, as their branch's.
+pub fn base_marks(main: &crate::ontology::Ontology, view: &crate::ontology::Ontology) -> HashMap<String, Json> {
+    crate::review::compare_whole(main, view)
+        .into_iter()
+        .filter(|c| c["op"] != "remove")
+        .filter_map(|c| c["name"].as_str().filter(|n| !n.is_empty()).map(|n| (n.to_string(), json!({ "words": WORDS, "base": true }))))
+        .collect()
+}
+
 /// The most changes one save's card lists in each group, as the Review board caps its cards (`review/big.rs`).
 const SAVE_CHANGES: usize = 50;
 

@@ -2510,7 +2510,7 @@ impl Ontology {
                     format!("{} read this ({}){}. Write here only what is true of all of them; what is true of only one goes on that kind.", if ks.len() == 1 { "1 kind".to_string() } else { format!("{} kinds", ks.len()) }, list, also)
                 }
                 // in a base, the kinds are in the spaces built on it, never named here: it is still read by all of them
-                _ if built && self.layer_of(&t.file).is_none() => format!("Every space built on {} reads this. Write here only what is true of all of them; what is true of only one goes on its own kinds there.", self.manifest.name),
+                _ if built && self.layer_of(&t.file).is_none() => format!("Every space built on {} reads this. Write here only what is true of all of them; what is true of only one space goes on its own kinds there.", self.manifest.name),
                 _ => continue,
             };
             out.insert(t.name.clone(), words);

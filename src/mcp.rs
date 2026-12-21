@@ -69,7 +69,12 @@ fn shared_note(ont: &Ontology, args: &Json) -> Option<String> {
     };
     let mut said: Vec<String> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
-    for t in ops.iter().filter(|o| o.get("op").and_then(|v| v.as_str()).is_some_and(|op| SHAPE_OPS.contains(&op))).filter_map(|o| o.get("type").or_else(|| o.get("entity")).and_then(|v| v.as_str())) {
+    // `type` or `entity`; a decision names its target `{kind, name}`
+    let target = |o: &&Json| -> Option<String> {
+        o.get("type").or_else(|| o.get("entity")).and_then(|v| v.as_str()).map(str::to_string).or_else(|| o.get("kind").and_then(|k| k.as_str()).filter(|k| matches!(*k, "entity" | "type")).and(o.get("name").and_then(|v| v.as_str()).map(str::to_string)))
+    };
+    let targets: Vec<String> = ops.iter().filter(|o| o.get("op").and_then(|v| v.as_str()).is_some_and(|op| SHAPE_OPS.contains(&op))).filter_map(target).collect();
+    for t in targets.iter().map(String::as_str) {
         let t = t.trim();
         if seen.contains(&t) {
             continue;
@@ -5425,7 +5430,12 @@ impl Hub<'_> {
             // same private guard as a branch here
             None => match crate::mine::bases_view(main, &m.id) {
                 Some(v) if !self.may_private && v.public().is_some() => return Ok(None),
-                v => (v, Arc::new(HashMap::new())),
+                // what comes from their unpublished branch of a base is marked so, as a branch here is
+                Some(v) => {
+                    let mk = Arc::new(crate::mine::base_marks(&main.ont, &v.ont));
+                    (Some(v), mk)
+                }
+                None => (None, Arc::new(HashMap::new())),
             },
         };
         // checks answer from main when the view reads an unpublished base branch too (decision 8, the 0.4.33 review)

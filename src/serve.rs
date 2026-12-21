@@ -2277,7 +2277,7 @@ fn waits_on_bases(w: &Loaded, id: &str, d: &crate::branch::Draft) -> Option<Stri
     let errors = |r: &crate::validate::Report| r.diags.iter().filter(|x| x.level == crate::validate::Level::Error).count();
     let live = edit::check_many(&w.dir, &d.overrides()).ok().map(|(_, r)| errors(&r))?;
     let mine = crate::compose::on_branch(id, || edit::check_many(&w.dir, &d.overrides())).ok().map(|(_, r)| errors(&r))?;
-    (live > mine).then(|| format!("This reads your unpublished changes in {}: publish {} first, or both, and this one then publishes as it is. (nothing was published)", bases.join(" and "), if bases.len() == 1 { "that" } else { "those" }))
+    (live > mine).then(|| format!("This reads your unpublished changes in {}: publish {} first, then this one. (nothing was published)", bases.join(" and "), bases.join(" and ")))
 }
 
 /// Keep a person's draft view (after their save, so the next page load needs no compile).
@@ -2736,6 +2736,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             return no;
         }
     }
+    // what this branch reads from the person's unpublished branch of a base fails live (0.4.33): worked out once
+    let waits = if path == "/api/draft/publish" { waits_on_bases(&w, &id, &d) } else { None };
     let resp = match path {
         // Ask for review (#108): the draft waits in everybody else's Needs you, on its own branch
         "/api/draft/ask" => {
@@ -2772,8 +2774,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             }
         }
         // what this branch reads from the person's unpublished branch of a base fails live (0.4.33): said before anything
-        "/api/draft/publish" if waits_on_bases(&w, &id, &d).is_some() => json_response_private(409, &json!({
-            "error": waits_on_bases(&w, &id, &d).unwrap_or_default(),
+        "/api/draft/publish" if waits.is_some() => json_response_private(409, &json!({
+            "error": waits.clone().unwrap_or_default(),
             "draft": crate::branch::draft_json(&repo, &d),
         })),
         "/api/draft/publish" if branch_has_ai(&repo, &d) && str_field(body, "tip") != d.tip => json_response_private(409, &json!({
