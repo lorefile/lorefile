@@ -7,6 +7,55 @@ use crate::structure::{self, moves::Who, records::Folder, Viewer, Ws};
 
 /// The workspace's records of branches' structure: its own files beside `team.json` (`workspace-*.json`), which a
 /// workspace kept in a bucket saves with its lists. Another store fills the same interface (`structure::records::Records`).
+/// The most spaces the switcher counts what waits in (0.4.31): past it, "+ N more spaces".
+const PENDING_SPACES: usize = 50;
+
+/// `GET /api/spaces/pending` (0.4.31): what waits for this person in each space they open, for the space switcher,
+/// worked out when it opens, never on a page load. Short counts, left out when zero: `to_publish` (saves on their own
+/// branch there, not published), `suggestions` (waiting for a person, only where they may accept: Editor or better),
+/// `questions` (open questions) and `space_change` (a suggested move, split or merge touching it, or their branch's
+/// change of structure). Only spaces they open; the first `PENDING_SPACES`, then how many more.
+pub(super) fn spaces_pending(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> Json {
+    let reach = req.reach(ctx);
+    let by = usable_name(&Json::Null, req);
+    let draft = by.as_deref().map(|b| draft_key(req, b));
+    let listed: Vec<(String, std::path::PathBuf)> = lock(reg).user_spaces().iter().filter(|s| reach.lists(&s.id) && reach.open_as(&s.id).is_some()).map(|s| (s.id.clone(), s.dir.clone())).collect();
+    let recs = records(ctx);
+    let suggested = crate::structure::suggest::all(&recs);
+    let touched: Vec<String> = draft.as_deref().and_then(|d| structure::load(&recs, d).ok().flatten()).map(|(r, _)| r.touched()).unwrap_or_default();
+    let mut out: Vec<Json> = Vec::new();
+    for (id, dir) in listed.iter().take(PENDING_SPACES) {
+        let role = reach.open_as(id);
+        let mut j = json!({ "id": id });
+        if let Some(d) = &draft {
+            let saves = crate::branch::Repo::of(dir, &ctx.root).ok().flatten().and_then(|repo| crate::branch::draft(&repo, d).ok().flatten().and_then(|dr| crate::mine::saves(&repo, &dr).ok()));
+            let n = saves.map(|s| crate::mine::unpublished(&s)).unwrap_or(0);
+            if n > 0 {
+                j["to_publish"] = json!(n);
+            }
+        }
+        if role.is_some_and(|r| r >= Role::Editor) {
+            let n = crate::proposals::waiting_count(dir);
+            if n > 0 {
+                j["suggestions"] = json!(n);
+            }
+        }
+        let slot = lock(reg).slot(id);
+        if let Some(l) = slot.ok().and_then(|s| s.read().ok().map(|(l, _)| l)) {
+            let n = crate::decisions::to_settle(&l.ont).len();
+            if n > 0 {
+                j["questions"] = json!(n);
+            }
+        }
+        let changes = touched.iter().any(|t| t == id) || by.as_deref().is_some_and(|b| suggested.iter().any(|s| (s.space == *id || s.to == *id) && may_see(s, b, &|x: &str| reach.open_as(x))));
+        if changes {
+            j["space_change"] = json!(true);
+        }
+        out.push(j);
+    }
+    json!({ "spaces": out, "more": listed.len().saturating_sub(PENDING_SPACES) })
+}
+
 pub(super) fn records(ctx: &Ctx) -> Folder {
     Folder::new(&ctx.root)
 }

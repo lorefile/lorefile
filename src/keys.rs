@@ -225,6 +225,35 @@ fn notes_of(root: &Path, id: &str, reader: &str, opens: &dyn Fn(&str) -> bool, m
         .collect()
 }
 
+/// What a customer key for `id` would read beside its customer's own definitions (0.4.31), said and never refused:
+/// a space W195 says holds definitions named after a customer beside the rest, and a workspace's only space, which
+/// holds the business's own side too. A key reads all of a space, so a space for each customer is what keeps them apart.
+fn mixes(reg: &mut crate::spaces::Registry, id: &str) -> Vec<Json> {
+    let mut out = Vec::new();
+    if reg.user_spaces().len() == 1 {
+        out.push(json!({ "kind": "only_space", "says": format!("{} is this workspace's only space: a customer key for it reads everything in it, the business's own side too. Keep the business's own side in a space marked internal, and each customer's definitions in a space of its own.", id) }));
+    }
+    if let Ok(l) = reg.get(id) {
+        let mut named: Vec<String> = Vec::new();
+        for d in crate::validate::validate(&l.ont).diags.iter().filter(|d| d.code == "W195") {
+            if let Some(w) = d.message.split("start with `").nth(1).and_then(|r| r.split('`').next()) {
+                if !named.iter().any(|n| n == w) {
+                    named.push(w.to_string());
+                }
+            }
+        }
+        if !named.is_empty() {
+            let who = match named.as_slice() {
+                [one] => one.clone(),
+                [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+                [] => String::new(),
+            };
+            out.push(json!({ "kind": "mixes_customers", "says": format!("{} holds definitions named after {} beside the rest of the space (W195): a customer key here reads all of them. A space for each customer, built on a shared base, keeps them apart (`split_space`).", id, who) }));
+        }
+    }
+    out
+}
+
 /// The note Settings › Team shows when a person is given a space without a base it builds on (Part 4.2): "Priya will
 /// also read 36 definitions from customer-base, through customer-globex."
 pub fn person_notes(root: &Path, person: &str, spaces: &[String], opens: &dyn Fn(&str) -> bool) -> Vec<String> {
@@ -246,7 +275,7 @@ pub fn person_notes(root: &Path, person: &str, spaces: &[String], opens: &dyn Fn
 /// by a key-making key (`Asker::Maker`), a paused key is shown paused, and nothing of what it would read is counted.
 pub fn preview(root: &Path, space: &str, tools: &[String], name: Option<&str>, made_by: Option<&str>, who: Asker) -> Result<Json, String> {
     let set = crate::tokens::customer_tools(tools)?;
-    let reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
+    let mut reg = crate::spaces::Registry::discover(root, false, false).map_err(|e| format!("{:#}", e))?;
     let id = reg.resolve(Some(space))?;
     let tool_names = set.names();
     let paused = paused(root, &id, who);
@@ -270,7 +299,8 @@ pub fn preview(root: &Path, space: &str, tools: &[String], name: Option<&str>, m
     let marked = workspace::internal(root).unwrap_or_default();
     let elsewhere: Vec<String> = marked.iter().chain(shown.iter().map(|(b, _)| b)).map(|b| format!("space {}", b)).collect();
     let here: usize = me.layers.iter().filter(|(label, _)| !elsewhere.contains(label)).map(|(_, l)| l.private).sum();
-    let warnings = notes_of(root, &id, "this key", &|_| false, &me);
+    let mut warnings = notes_of(root, &id, "this key", &|_| false, &me);
+    warnings.extend(mixes(&mut reg, &id));
     let mut j = json!({
         "name": name,
         "made_by": made_by,

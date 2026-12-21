@@ -615,6 +615,46 @@ fn a_split_points_retired_names_moves_unread_sources_and_describes_its_space() {
     a.server.stop().unwrap();
 }
 
+/// 0.4.31, the space switcher: the workspace's name heads its spaces, a space that builds on another says so, the
+/// owner alone reads which is internal, and what waits in each space for this person is counted on request only.
+#[test]
+fn the_switcher_shows_the_workspace_what_builds_on_what_and_what_waits() {
+    if !has_git() {
+        return;
+    }
+    let a = start("switcher", false);
+    let top = a.f.0.clone();
+    space(&top, "globex-eu", &[("ontology.yaml", "name: globex-eu\nformat: 5\ndescription: Globex in Europe.\nuses:\n  - { space: acme-base }\n"), ("types/depot.yaml", "entity: Depot\ndescription: A Globex depot.\nproperties:\n  depot_id: { type: string, key: true, description: Its id. }\n")]);
+    lorefile::Workspace::open(&top).unwrap().set_internal("acme-base", true, "Dana").unwrap();
+    // the server finds the space made on disk since it started when a change of structure looks
+    let _ = a.priya.post("/api/structure/preview", json!({ "space": "globex-eu", "to": "acme-base", "names": [] }));
+    // a save on Priya's branch in client-globex
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Customer", "text": "A shopper with an account, anywhere." }));
+    let spaces = |b: &Browser| -> Json { b.get("/api/spaces") };
+    let row = |j: &Json, id: &str| -> Json { j["spaces"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap_or(Json::Null) };
+    let owner = spaces(&a.dana);
+    assert!(owner["workspace"].as_str().is_some_and(|w| !w.is_empty()), "{}", owner);
+    assert_eq!(row(&owner, "globex-eu")["builds_on"], json!(["acme-base"]), "{}", owner);
+    assert_eq!(row(&owner, "acme-base")["internal"], true, "the owner reads which is internal: {}", owner);
+    let priya = spaces(&a.priya);
+    assert!(row(&priya, "acme-base").get("internal").is_none(), "nobody else does: {}", priya);
+    // what waits, on request: one save to publish in client-globex, for Priya only
+    let pending = a.priya.get("/api/spaces/pending");
+    let p = |j: &Json, id: &str| -> Json { j["spaces"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap_or(Json::Null) };
+    assert_eq!(p(&pending, "client-globex")["to_publish"], 1, "{}", pending);
+    assert!(p(&pending, "acme-base").get("to_publish").is_none() && pending["more"] == 0, "{}", pending);
+    assert!(p(&a.lee.get("/api/spaces/pending"), "client-globex").get("to_publish").is_none(), "Lee has no save there");
+    // a Reader is told no publish or suggestion counts, and only the spaces they open
+    let kit = a.kit.get("/api/spaces/pending");
+    assert!(kit["spaces"].as_array().unwrap().iter().all(|s| s.get("to_publish").is_none() && s.get("suggestions").is_none()), "{}", kit);
+    let mo = a.mo.get("/api/spaces/pending");
+    assert!(mo["spaces"].as_array().unwrap().iter().all(|s| s["id"] == "client-northwind"), "{}", mo);
+    // never fetched on a page load: the page asks only when the switcher is pointed at or focused
+    let page = include_str!("../src/ui/index.html");
+    assert!(page.contains("onmouseenter=\"spacesPending()\" onfocus=\"spacesPending()\"") && page.matches("/api/spaces/pending").count() == 1, "the page fetches the counts in one place");
+    a.server.stop().unwrap();
+}
+
 #[test]
 fn a_space_that_gains_and_loses_on_one_branch_publishes_what_comes_in_before_what_leaves() {
     if !has_git() {

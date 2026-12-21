@@ -173,3 +173,14 @@ fn validate_given_an_op_says_to_send_it_with_propose_patch() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 0.4.31 (L4): the instructions say what Lorefile keeps is what things mean, not the work itself, so an AI never
+/// makes it a task tracker, and an open question is never how the work stands.
+#[test]
+fn the_instructions_say_the_work_itself_stays_in_the_tool_that_runs_it() {
+    let dir = space("work", &[]);
+    let replies = talk(&dir, &[]);
+    let said = replies[0]["result"]["instructions"].as_str().unwrap_or("").to_string();
+    assert!(said.contains("Lorefile keeps what things mean and where they live, not the work itself: tasks, deadlines, who owes what and whether an invoice is paid stay in the tool that runs the work") && said.contains("An open question asks what a definition should say, never how the work stands."), "{}", said);
+    let _ = fs::remove_dir_all(&dir);
+}

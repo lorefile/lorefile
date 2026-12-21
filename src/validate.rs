@@ -1572,6 +1572,61 @@ fn modelling_checks(ont: &Ontology, r: &mut Report) {
         link_model(ont, rel, r);
     }
     space_layout(ont, r);
+    catalog_repeats(ont, r);
+}
+
+/// How many entities' tables one entity's rows must name before W196 says they repeat the bindings.
+const CATALOG_TABLES: usize = 3;
+
+/// W196 (0.4.31): an entity whose inline rows name the tables that other entities of this space are bound to (a row
+/// whose value is `spend_meta_state` beside `RedvanlySpendMetaState` bound to `marginos.spend_meta_state`): a catalog of
+/// where rows live, kept twice, once as rows and once as bindings, so the two can drift apart. Lorefile only says so:
+/// what the rows add (grain, coverage, whether it was checked) belongs on those entities, beside their binding. Only
+/// the space's own entities in use, never a private one, whether it holds the rows or is named by them. Linear in the
+/// space and in the rows read (the first `NAME_ROWS` of each).
+fn catalog_repeats(ont: &Ontology, r: &mut Report) {
+    let set = crate::private::PrivateSet::of(ont);
+    let shown = |t: &&crate::schema::TypeDef| live(t) && !t.file.starts_with("uses/") && !set.is_private(crate::private::Kind::Entity, &t.name);
+    // each table a shown entity is bound to, by its whole name and its last part, lower-cased
+    let mut bound: HashMap<String, &str> = HashMap::new();
+    for t in ont.types.values().filter(shown) {
+        if let Some(s) = t.source.as_ref().filter(|s| !s.table.trim().is_empty()) {
+            let whole = s.table.trim().to_lowercase();
+            let last = whole.rsplit(['.', '/']).next().unwrap_or(&whole).to_string();
+            bound.insert(last, &t.name);
+            bound.insert(whole, &t.name);
+        }
+    }
+    if bound.len() < CATALOG_TABLES {
+        return;
+    }
+    for t in ont.types.values().filter(shown).filter(|t| !t.instances.is_empty()) {
+        let mut named: Vec<&str> = Vec::new();
+        for row in t.instances.iter().take(NAME_ROWS) {
+            for v in row.values() {
+                let Some(text) = v.as_str() else { continue };
+                if let Some(e) = bound.get(&text.trim().to_lowercase()) {
+                    if *e != t.name && !named.contains(e) {
+                        named.push(e);
+                    }
+                }
+            }
+        }
+        if named.len() < CATALOG_TABLES {
+            continue;
+        }
+        let mut shown_names: Vec<String> = named.iter().take(3).map(|n| format!("`{}`", n)).collect();
+        if named.len() > 3 {
+            shown_names.push(format!("{} more", named.len() - 3));
+        }
+        let list: Vec<&str> = shown_names.iter().map(String::as_str).collect();
+        r.warn_on(
+            "W196",
+            &t.file,
+            ("entity", &t.name),
+            format!("{}'s rows name the tables {} entities of this space are bound to ({}): they repeat where those entities' rows live, so the two can drift apart. Keep what the rows add (grain, coverage, whether it was checked) on those entities, beside their binding", t.name, named.len(), and_words(&list)),
+        );
+    }
 }
 
 /// How many of a space's own entities may start with one name before W195 asks whether they are one
@@ -2455,6 +2510,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
+        "W196" => "Ask the user first. Put what each row adds on the entity whose table it names (set_type_description, add_decision, record_check for a check that was run); then, when nothing else reads it, retire the catalog entity (set_retired) or take it out. Never delete the rows before what they add is kept somewhere".to_string(),
         "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). When they are kinds already, ask the user whether that customer will read its own definitions: if so, the split; if not, leave them. If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),

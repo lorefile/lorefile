@@ -981,7 +981,7 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
   <header>
     <button type="button" class="hbtn phone-only" id="h-menubtn" aria-controls="nav" aria-expanded="false" onclick="setPanel('nav', DRAWER === 'nav')"><svg class="ic" aria-hidden="true"><use href="#g-menu"/></svg>Menu</button>
     <a class="brand" href="#home" onclick="event.preventDefault();go('home')" aria-label="Lorefile: Home" title="Home"><svg class="ic" aria-hidden="true"><use href="#g-book"/></svg><span class="wordmark">Lorefile</span></a>
-    <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)"></select></label>
+    <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)" onmouseenter="spacesPending()" onfocus="spacesPending()"></select></label>
     <div id="jump" class="jump" role="search">
       <div class="jump-top">
         <div class="jump-box"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg><input id="jump-q" type="text" role="combobox" aria-expanded="false" aria-controls="jump-opts" aria-autocomplete="list" aria-label="Find or jump to" placeholder="Find or jump to…" autocomplete="off" spellcheck="false" onfocus="jumpOpen()" oninput="jumpInput(this.value)" onkeydown="jumpKeys(event)"><button type="button" class="jump-clear" aria-label="Clear the search" onclick="jumpClear()"><svg class="ic sm" aria-hidden="true"><use href="#g-close"/></svg></button><kbd class="jump-key" id="jump-key">Ctrl K</kbd></div>
@@ -1560,13 +1560,31 @@ async function boot(){
   await loadSummary(); onHash();
   try { const n = sessionStorage.getItem('lorefile-note'); if (n) { sessionStorage.removeItem('lorefile-note'); note(n); } } catch (e) {}
 }
+// what waits in each space for this person (0.4.31): fetched when the switcher is first pointed at or focused, once
+// per load of the page's data, never on a page load
+let PENDING = null, PENDING_AT = -1;
+async function spacesPending(){
+  if (!SPACES || SPACES.single || PENDING_AT === LOADED_AT) return;
+  PENDING_AT = LOADED_AT;
+  try { const r = await api(B + '/api/spaces/pending'); if (r && r.spaces) { PENDING = { by: Object.fromEntries(r.spaces.map(s => [s.id, s])), more: r.more || 0 }; renderSpacePicker(); } } catch (e) {}
+}
 function renderSpacePicker(){
   const sel = $('h-space'); if (!sel || !SPACES) return;
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
-  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}</option>`;
-  const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
+  // what waits there, left out when nothing does
+  const waits = (s) => { const p = PENDING && PENDING.by[s.id]; if (!p) return ''; const w = [p.to_publish && p.to_publish + ' to publish', p.suggestions && plural(p.suggestions, 'suggestion'), p.questions && plural(p.questions, 'question'), p.space_change && 'space change waiting'].filter(Boolean); return w.length ? ' — ' + w.join(' · ') : ''; };
+  const opt = (s, depth, base) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${depth ? '\u00a0\u00a0\u00a0└\u00a0' : ''}${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}${s.internal ? ' · internal' : ''}${base ? ' · builds on ' + esc(base) : ''}${esc(waits(s))}</option>`;
+  const grp = (label, list) => list.length ? `<optgroup label="${esc(label)}">${list.map(s => opt(s)).join('')}</optgroup>` : '';
   const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
+  // the workspace's spaces side by side under its name; one that builds on another, indented under it (never under the
+  // workspace's first space for being first: only `uses: [{ space: … }]` nests one)
+  const ids = new Set(mine.map(s => s.id)), baseOf = (s) => (s.builds_on || []).find(b => b !== s.id && ids.has(b));
+  const kids = {}; mine.forEach(s => { const b = baseOf(s); if (b) (kids[b] = kids[b] || []).push(s); });
+  const shown = new Set(), tree = (s, depth) => { if (shown.has(s.id) || depth > 3) return ''; shown.add(s.id); return opt(s, depth, depth ? baseOf(s) : null) + (kids[s.id] || []).map(k => tree(k, depth + 1)).join(''); };
+  let ours = mine.filter(s => !baseOf(s)).map(s => tree(s, 0)).join('') + mine.filter(s => !shown.has(s.id)).map(s => opt(s, 0, baseOf(s))).join('');
+  if (PENDING && PENDING.more) ours += `<option disabled>+ ${esc(plural(PENDING.more, 'more space', 'more spaces'))}</option>`;
+  const heading = SPACES.single || !SPACES.workspace ? 'Your spaces' : SPACES.workspace + ' workspace';
+  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + (mine.length ? `<optgroup label="${esc(heading)}">${ours}</optgroup>` : '') + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }

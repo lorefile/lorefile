@@ -361,3 +361,31 @@ fn no_shipped_example_or_pack_has_it() {
     }
     assert!(seen >= 15, "{}", seen);
 }
+
+/// W196 (0.4.31): a catalog entity whose rows name the tables three or more of the space's entities are bound to is
+/// said once; two are quiet, and so is a private catalog.
+#[test]
+fn a_catalog_that_repeats_three_bindings_is_said_once() {
+    let mut files = internal();
+    for t in ["AcmeOrders", "AcmeRefunds", "AcmeSessions"] {
+        files.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("acme_data.{}", t.to_lowercase()))));
+    }
+    let catalog = |rows: &[&str], private: bool| -> (String, String) {
+        let rows: String = rows.iter().enumerate().map(|(i, r)| format!("  - {{ id: \"t{}\", table_name: {}, grain: day }}\n", i, r)).collect();
+        ("types/table_profile.yaml".into(), format!("entity: TableProfile\ndescription: What each table holds.\n{}properties: {{ id: {{ type: string, key: true }}, table_name: string, grain: string }}\ninstances:\n{}", if private { "private: true\n" } else { "" }, rows))
+    };
+    let w = |files: &[(String, String)]| -> Vec<String> {
+        let d = folder(&borrowed(files));
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        let out = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W196").map(|d| d.message).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        out
+    };
+    let said = w(&with(files.clone(), [catalog(&["acmeorders", "acmerefunds", "acmesessions"], false)]));
+    assert_eq!(said.len(), 1, "{:?}", said);
+    assert!(said[0].starts_with("TableProfile's rows name the tables 3 entities of this space are bound to (`AcmeOrders`, `AcmeRefunds` and `AcmeSessions`)"), "{:?}", said);
+    assert!(w(&with(files.clone(), [catalog(&["acmeorders", "acmerefunds"], false)])).is_empty());
+    assert!(w(&with(files, [catalog(&["acmeorders", "acmerefunds", "acmesessions"], true)])).is_empty());
+    let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W196", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
+    assert!(fix.starts_with("Ask the user first."), "{}", fix);
+}

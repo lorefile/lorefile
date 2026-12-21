@@ -2,7 +2,7 @@
 
 ## 0.4.31 (2026-12-21)
 
-**W195 sees a customer's tables made into kinds.** When an AI makes one customer's tables into kinds of a shared entity (the 0.4.14 way: `GlobexSpendMetaState` extends `DailySpend`, each on its own table), W195 now counts them, and asks the user who reads them. Until now it skipped every kind, so a space that mixed the business's own records with one customer's twelve tables showed 0 warnings, and an AI advised keeping one space, even where that customer was to read its own definitions through a customer key. Two more things that the same AI tripped on: `validate` asked about `split_space` answered "unknown action", and a split was checked only when a person accepted it. And **Look first**: an AI's suggested move, split or merge can be looked at before it is accepted, as an ordinary suggestion can. A real split also showed three things a person had to tidy by hand afterwards; a move and a split now do them. And an AI tidying a space after it can now do the four things it had to refuse. Also four small fixes that 0.4.30's reviews found. The file format is still 5, no check's verdict changes, and no warning is added.
+**W195 sees a customer's tables made into kinds.** When an AI makes one customer's tables into kinds of a shared entity (the 0.4.14 way: `GlobexSpendMetaState` extends `DailySpend`, each on its own table), W195 now counts them, and asks the user who reads them. Until now it skipped every kind, so a space that mixed the business's own records with one customer's twelve tables showed 0 warnings, and an AI advised keeping one space, even where that customer was to read its own definitions through a customer key. Two more things that the same AI tripped on: `validate` asked about `split_space` answered "unknown action", and a split was checked only when a person accepted it. And **Look first**: an AI's suggested move, split or merge can be looked at before it is accepted, as an ordinary suggestion can. A real split also showed three things a person had to tidy by hand afterwards; a move and a split now do them. And an AI tidying a space after it can now do the four things it had to refuse. And **the space switcher** shows the workspace, how its spaces relate, and what waits in each. Also four small fixes that 0.4.30's reviews found. The file format is still 5, no check's verdict changes, and one warning is added (W196).
 
 ```
 BEFORE (0.4.30)                                       AFTER
@@ -71,6 +71,32 @@ a customer key's summary: "History: off, no repository   "History: off, no repos
   "set the new space's description" → no op          describe_space {text: "…"}
   edit a file it didn't write → rewrites blind        describe {name: Order, yaml: true} → its text and `seen`;
                                                       propose_change {…, seen} refused if it changed since
+  ```
+- **`summary` says who reads the space**, to an AI that may suggest there: "Who reads this space: it is this workspace's only space, not marked internal; no customer key reads it." It names how many spaces the workspace has, the internal mark, how many customer keys read it, and whether a key-making key may make more. So an AI reasons from what the workspace is before it advises how to lay it out. A Reader, a connection that only reads and a customer key never hear it.
+- **The instructions say what stays out of Lorefile:** "Lorefile keeps what things mean and where they live, not the work itself: tasks, deadlines, who owes what and whether an invoice is paid stay in the tool that runs the work (a task tracker, a CRM); define such an entity once and bind it there as a source. An open question asks what a definition should say, never how the work stands."
+- **A customer key's preview notes what it would read beside its customer's own definitions.** It is never a refusal. The make's `warnings` and the preview's "Note" lines gain:
+  - "… is this workspace's only space: a customer key for it reads everything in it, the business's own side too";
+  - "… holds definitions named after Globex beside the rest of the space (W195): a customer key here reads all of them".
+
+  This is on the page, `POST /api/keys`, `/api/keys/preview` and `lorefile token add --customer` / `token preview`.
+- **W196**, a new warning: an entity whose inline rows name the tables that three or more other entities of the space are bound to. That is a catalog of where rows live, kept twice, as rows and as bindings, so the two can drift apart. Its fix: put what the rows add (grain, coverage, whether it was checked) on those entities, then retire the catalog. Like W195 it is a question for the person, never in `still_open`. A private catalog, or one naming private entities, stays quiet. `stability/codes.txt` gains it.
+- **The space switcher shows the workspace and what waits in each space.** It used to list "Your spaces" flat, so a workspace and its first space, which share a name, read as unrelated, and an unpublished save was found only by opening its space.
+  - The workspace's name heads its spaces: its first space's name, else its folder's ("Your spaces" for one folder served alone).
+  - A space that builds on another (`uses: [{ space: … }]`) is indented under it, with "builds on …". Spaces never nest under the first space just for being first.
+  - "internal" shows for the workspace's owner only, as everywhere.
+  - What waits for this person, left out when zero:
+    - "N to publish" (saves on their own branch there);
+    - "N suggestions" (only where they may accept: Editor or better);
+    - "N questions" (open questions);
+    - "space change waiting" (an AI's suggested move, split or merge touching it, or their branch's change of structure).
+  - The counts come from one request, `GET /api/spaces/pending`, made when the switcher is first pointed at or focused, never on a page load. It covers only the spaces the person opens, the first 50, then "+ N more spaces".
+  - `GET /api/spaces` gains `workspace`, each space's `builds_on`, and `internal` for the owner.
+
+  ```
+  BEFORE (0.4.30)                         AFTER
+  Your spaces                             acme workspace
+    ✓ client-globex · 15 entities           acme-base · 4 entities · internal
+      acme-base · 4 entities                   └ client-globex · 15 entities · builds on acme-base — 1 to publish · 1 question
   ```
 - **Areas are folders.** The instructions an AI reads when it connects, and `propose_patch`'s `add_area`, now say that areas never limit who reads what; only a space does (roles, customer keys, the internal mark). So a new space is suggested only where who reads it differs, never for a department or a topic.
 - **A key-making key reads who made only its own customer keys.** On `GET /api/keys` and `GET /api/keys/<name>`, the `made_by` of a key that another key-making key made, or that the owner made on the page, reads `"someone else"` to it, and the preview's line "(made by someone else)". It still lists every customer key of its spaces, and its own keys carry its own name. The owner reads every name, as before. This was 0.4.30's known issue "One key-making key reads another's name".

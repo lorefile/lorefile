@@ -3376,8 +3376,12 @@ fn spaces_json(reg: &Mutex<Registry>, ctx: &Ctx) -> Json {
     let edit = ctx.edit;
     let spaces = crate::spaces::summaries(reg);
     let r = lock(reg);
+    // what the switcher heads its list with (0.4.31): the workspace's first space's name, which is the workspace's,
+    // else its folder's
+    let workspace = crate::space_list::read(&r.root).ok().and_then(|l| l.first).and_then(|id| spaces.iter().find(|s| s["id"] == id.as_str()).and_then(|s| s["name"].as_str().map(str::to_string)).or(Some(id))).or_else(|| r.root.file_name().and_then(|n| n.to_str()).map(str::to_string));
     json!({
         "spaces": spaces,
+        "workspace": workspace,
         "default": r.default_id(),
         "root": r.root.display().to_string(),
         "single": r.single,
@@ -6626,9 +6630,25 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     }
 
     // the list of spaces, and creating one
+    // what waits in each space for this person, worked out when the switcher opens, never on a page load (0.4.31)
+    if path == "/api/spaces/pending" && method == Method::Get {
+        return json_response_private(200, &structure_routes::spaces_pending(req, reg, ctx));
+    }
     if path == "/api/spaces" {
         let resp = match method {
-            Method::Get => json_response(200, &reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me)),
+            Method::Get => {
+                let mut j = reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me);
+                // which space is internal: told to the workspace's owner only (0.4.29), now in the switcher too
+                if matches!(req.me, Me::Owner | Me::Nobody) {
+                    let marked = crate::workspace::internal(&ctx.root).unwrap_or_default();
+                    for s in j["spaces"].as_array_mut().into_iter().flatten() {
+                        if s["id"].as_str().is_some_and(|id| marked.iter().any(|m| m == id)) {
+                            s["internal"] = json!(true);
+                        }
+                    }
+                }
+                json_response(200, &j)
+            }
             Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),

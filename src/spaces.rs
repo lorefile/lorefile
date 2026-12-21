@@ -1175,6 +1175,12 @@ fn picker_lines(todo: Vec<(Space, Option<Arc<Slot>>)>) -> (Vec<Json>, Vec<(Strin
         // a space of yours goes by one name everywhere (`manifest_name`): the one its manifest loaded with, else
         // what its manifest says when the rest didn't load, else its id
         if !s.builtin {
+            // the spaces beside it that it builds on (`uses: [{ space: … }]`), for the switcher (0.4.31)
+            let beside = s.dir.parent().map(Path::to_path_buf);
+            let on: Vec<String> = crate::compose::base_dirs(&s.dir).iter().filter(|b| b.parent().map(Path::to_path_buf) == beside).filter_map(|b| b.file_name().and_then(|n| n.to_str()).map(str::to_string)).collect();
+            if !on.is_empty() {
+                j["builds_on"] = json!(on);
+            }
             let loaded = if j.get("error").is_some() { None } else { j["title"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string) };
             let shown = loaded.or_else(|| manifest_name(&s.dir)).unwrap_or_else(|| s.id.clone());
             j["name"] = json!(shown);

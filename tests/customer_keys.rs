@@ -1002,11 +1002,21 @@ fn kinds_named_after_one_customer_ask_until_the_workspace_shows_customers_read_t
     let said = summary();
     assert!(said.contains("A layout of spaces to suggest (W195): 5 entities start with `Globex`") && said.contains("Each is a kind of `DailySpend`, reading a table of its own") && said.contains("If Globex will read its own definitions (a customer key)") && said.contains("Ask the user which."), "{}", said);
     assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
+    // and who reads the space, so the AI reasons from what the workspace is (L2)
+    assert!(said.contains("Who reads this space: it is this workspace's only space, not marked internal; no customer key reads it."), "{}", said);
     // a key-making key in the workspace: customers read their own
     let tokens = Tokens::open(&top).unwrap();
-    tokens.add("onboarding", &TokenSpec::makes_keys()).unwrap();
+    let maker = tokens.add("onboarding", &TokenSpec::makes_keys()).unwrap();
     let said = summary();
     assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
+    assert!(said.contains("no customer key reads it, and a key-making key may make more."), "{}", said);
+    // a key for this space is never refused, and its preview says what it would read beside the customer's (L5)
+    let pv = with(addr, &maker, "POST", "/api/keys/preview", Some(json!({ "space": "agency-ops" })));
+    assert_eq!(pv.status, 200, "{}", pv.body);
+    let notes: Vec<String> = pv.json()["warnings"].as_array().unwrap().iter().filter_map(|w| w["says"].as_str().map(str::to_string)).collect();
+    assert!(notes.iter().any(|n| n.starts_with("agency-ops is this workspace's only space: a customer key for it reads everything in it")), "{:?}", notes);
+    assert!(notes.iter().any(|n| n.starts_with("agency-ops holds definitions named after Globex beside the rest of the space (W195)")), "{:?}", notes);
+    assert!(pv.json()["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap_or("").contains("Note         agency-ops holds definitions named after Globex")), "{}", pv.body);
     // one kept to other spaces says nothing of this one
     tokens.revoke("onboarding").unwrap();
     put(&top, "client-initech/ontology.yaml", "name: client-initech\nformat: 5\n");
