@@ -509,7 +509,7 @@ fn an_ai_suggests_a_split_and_a_person_accepts_it_onto_their_branch() {
     assert!(!a.f.0.join("globex-refunds").exists() && a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty(), "nothing made, nothing kept");
     // a new space's name that is taken is said too
     let (text, err) = call(&token, json!({ "op": "split_space", "space": "client-globex", "new_space": "acme-base", "names": names(&[("entity", "Region")]) }));
-    assert!(err && text.contains("a space called 'acme-base' already exists"), "{}", text);
+    assert!(err && text.contains("`acme-base` can't be the new space's name: pick another") && !text.contains("Send the split again"), "{}", text);
     let (text, err) = call(&token, json!({ "op": "split_space", "space": "client-globex", "new_space": "globex-eu", "names": names(&[("entity", "Region")]), "reason": "Europe has its own regions." }));
     assert!(!err && text.contains("It waits for Priya on the page; nothing changed"), "{}", text);
     assert!(!a.f.0.join("globex-eu").exists(), "no space is made until a person accepts");
@@ -649,9 +649,64 @@ fn the_switcher_shows_the_workspace_what_builds_on_what_and_what_waits() {
     assert!(kit["spaces"].as_array().unwrap().iter().all(|s| s.get("to_publish").is_none() && s.get("suggestions").is_none()), "{}", kit);
     let mo = a.mo.get("/api/spaces/pending");
     assert!(mo["spaces"].as_array().unwrap().iter().all(|s| s["id"] == "client-northwind"), "{}", mo);
+    // someone who opens globex-eu but not acme-base is told no base (0.4.31 reviews)
+    let ana = Team::open(&top).unwrap().add_with("Ana", &Access::only([("globex-eu", Role::Editor)])).unwrap();
+    let ana = Browser::open(a.server.addr(), &ana);
+    let hers = spaces(&ana);
+    assert_eq!(row(&hers, "globex-eu")["builds_on"], json!([]), "{}", hers);
     // never fetched on a page load: the page asks only when the switcher is pointed at or focused
     let page = include_str!("../src/ui/index.html");
     assert!(page.contains("onmouseenter=\"spacesPending()\" onfocus=\"spacesPending()\"") && page.matches("/api/spaces/pending").count() == 1, "the page fetches the counts in one place");
+    a.server.stop().unwrap();
+}
+
+/// The 0.4.31 reviews: a retired name in a file kept in private/ is never written by a move (that file never leaves the
+/// computer), nor pointed at a new home that someone who opens the old one can't open (Sam opens client-globex only).
+/// Look first on a merge lists each entity once. A split's check names a private entity `(private)` to an AI that may
+/// not read it. And the switcher names no base a person can't open.
+#[test]
+fn moves_keep_private_files_and_hidden_homes_unnamed() {
+    if !has_git() {
+        return;
+    }
+    let a = start("reviews", false);
+    let top = a.f.0.clone();
+    let globex = top.join("client-globex");
+    // a retired name in private/ and one in a plain file, both pointing at Region
+    put(&globex, "private/types/old_private_region.yaml", "entity: OldPrivateRegion\ndescription: Kept here only.\nproperties:\n  r_id: { type: string, key: true, description: Its id. }\nretired: { since: 2026-11-01, use: Region }\n");
+    put(&globex, "types/old_region.yaml", "entity: OldRegion\ndescription: What a region was called before.\nproperties:\n  r_id: { type: string, key: true, description: Its id. }\nretired: { since: 2026-11-01, use: Region }\n");
+    git(&globex, &["add", "-A"]);
+    git(&globex, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "retired names"]);
+    // Region moves to client-northwind, which Sam (who opens client-globex) can't open
+    a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "client-northwind", "names": names(&[("entity", "Region")]) }));
+    let old = show(&globex, "drafts/priya:types/old_region.yaml");
+    assert!(old.contains("use: Region") && !old.contains("client-northwind"), "the new home is not named to Sam: {}", old);
+    let touched = git(&globex, &["show", "--stat", "--format=", "drafts/priya"]);
+    assert!(!touched.contains("private/"), "no file in private/ is written: {}", touched);
+    assert!(fs::read_to_string(globex.join("private/types/old_private_region.yaml")).unwrap().contains("use: Region"));
+    // Look first on a merge: each entity once
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let addr = a.server.addr();
+    let send = |args: Json| -> Json {
+        let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": args } });
+        http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json()
+    };
+    let sent = send(json!({ "op": "merge_space", "space": "client-northwind", "into": "acme-base", "reason": "One space." }));
+    assert!(sent["result"]["isError"] != true, "{}", sent);
+    let id = a.priya.get("/api/structure")["suggested"].as_array().unwrap().iter().find(|s| s["op"] == "merge_space").unwrap()["id"].as_str().unwrap().to_string();
+    let look = a.priya.ok("/api/structure/suggested/look", json!({ "id": id }));
+    let from = look["spaces"].as_array().unwrap().iter().find(|s| s["id"] == "client-northwind").cloned().unwrap();
+    let listed: Vec<&str> = from["entities"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+    let mut once = listed.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(listed.len(), once.len(), "{}", look);
+    // a split's check, to an AI that may not read private definitions, names a private entity `(private)`
+    space(&top, "d", &[("types/visible.yaml", "entity: Visible\ndescription: Shown.\nproperties:\n  v_id: { type: string, key: true, description: Its id. }\n  h_id: { type: string, description: Its hidden one. }\nrelationships:\n  of_hidden: { to: Hidden, cardinality: many-to-one, via: h_id, description: The hidden one. }\n"), ("types/other.yaml", "entity: Other\ndescription: Stays.\nproperties:\n  o_id: { type: string, key: true, description: Its id. }\n"), ("private/types/hidden.yaml", "entity: Hidden\ndescription: Not shown.\nproperties:\n  h_id: { type: string, key: true, description: Its id. }\n")]);
+    let _ = a.priya.post("/api/structure/preview", json!({ "space": "d", "to": "acme-base", "names": [] }));
+    let refused = send(json!({ "op": "split_space", "space": "d", "new_space": "d-two", "names": names(&[("entity", "Visible")]) }));
+    let said = refused["result"]["content"][0]["text"].as_str().unwrap_or("").to_string();
+    assert!(said.starts_with("This split can't go as it is") && !said.contains("Hidden"), "{}", said);
     a.server.stop().unwrap();
 }
 

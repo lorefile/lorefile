@@ -2033,7 +2033,8 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
     OpWalk { ont, set, scrub: Scrub::new(ont, set) }.walk(op, &Heads::default(), 0)
 }
 
-/// The decision a `set_decision_status` op names, when that decision says `private: true` (0.4.21 review): the op
+/// The decision a `set_decision_status` or `remove_question` op names, when that decision says `private: true` (0.4.21
+/// review; 0.4.31 reviews for `remove_question`): the op
 /// answers with the entry's words, so one a caller may not see is refused as private, named as the op named it.
 /// Any entry on the definition the op names that its `decision` could mean counts (by id, or with no id by the day
 /// it was made and its words when given), so the answer never says how many private ones were made that day. A
@@ -2041,7 +2042,7 @@ pub fn touched_by_op(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -
 fn decision_op_private(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value) -> Option<String> {
     let s = |k: &str| op.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
     let op_name = s("op").to_ascii_lowercase();
-    if !matches!(op_name.as_str(), "set_decision_status" | "add_decision") {
+    if !matches!(op_name.as_str(), "set_decision_status" | "add_decision" | "remove_question") {
         return None;
     }
     let name = s("name");
@@ -2054,7 +2055,8 @@ fn decision_op_private(ont: &Ontology, set: &PrivateSet, op: &serde_json::Value)
     if binding && set.binding_hidden(&ent) {
         return Some(format!("{}'s binding", name));
     }
-    if op_name != "set_decision_status" {
+    // remove_question answers with the entry's words too (0.4.31 reviews): the same guard, the same refusal
+    if !matches!(op_name.as_str(), "set_decision_status" | "remove_question") {
         return None;
     }
     let (which, words) = (s("decision"), s("statement"));

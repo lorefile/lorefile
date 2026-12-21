@@ -5,8 +5,6 @@
 use super::*;
 use crate::structure::{self, moves::Who, records::Folder, Viewer, Ws};
 
-/// The workspace's records of branches' structure: its own files beside `team.json` (`workspace-*.json`), which a
-/// workspace kept in a bucket saves with its lists. Another store fills the same interface (`structure::records::Records`).
 /// The most spaces the switcher counts what waits in (0.4.31): past it, "+ N more spaces".
 const PENDING_SPACES: usize = 50;
 
@@ -56,6 +54,8 @@ pub(super) fn spaces_pending(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> J
     json!({ "spaces": out, "more": listed.len().saturating_sub(PENDING_SPACES) })
 }
 
+/// The workspace's records of branches' structure: its own files beside `team.json` (`workspace-*.json`), which a
+/// workspace kept in a bucket saves with its lists. Another store fills the same interface (`structure::records::Records`).
 pub(super) fn records(ctx: &Ctx) -> Folder {
     Folder::new(&ctx.root)
 }

@@ -2406,6 +2406,19 @@ fn plan_remove_source(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     if !readers.is_empty() {
         return Err(format!("the source {} is still read: {}. Point those at another source first, or retire it (set_retired kind source).", conn, readers.join("; ")));
     }
+    // nor by a space built on this one (a shared base's source, read by each customer's space): checked as it would load
+    // without it, and never named, since this caller may not open it (0.4.31 reviews)
+    for dir in crate::compose::built_on(&ws.ont.named) {
+        let errors_naming = |o: &Ontology| -> std::collections::HashSet<String> { crate::validate::validate(o).diags.into_iter().filter(|d| d.level == crate::validate::Level::Error && d.message.contains(&named)).map(|d| d.message).collect() };
+        let was = edit::compile_many(&dir, &Overrides::new()).map(|o| errors_naming(&o)).unwrap_or_default();
+        let still = match crate::compose::as_if(&ws.ont.root, &ov, || edit::compile_many(&dir, &Overrides::new())) {
+            Ok(now) => errors_naming(&now).iter().any(|m| !was.contains(m)),
+            Err(_) => true,
+        };
+        if still {
+            return Err(format!("the source {} is still read by a space built on this one: it would stop loading there. Leave it, or have that space read another source first.", conn));
+        }
+    }
     let asked = if questions.is_empty() { String::new() } else { format!("; its open question{} went with it: {}", if questions.len() == 1 { "" } else { "s" }, questions.iter().map(|q| format!("“{}”", q.trim())).collect::<Vec<_>>().join(", ")) };
     Ok(Patch { file, text: out, kind: "source".into(), name: conn.clone(), summary: format!("removed the source {}, which nothing reads{}", conn, asked) })
 }

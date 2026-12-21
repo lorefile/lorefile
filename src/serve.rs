@@ -699,8 +699,28 @@ fn reached_spaces(mut j: Json, reach: &Reach, me: &Me) -> Json {
         let gone: Vec<Json> = j["spaces"].as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| reach.is_archived(id) && reach.open_as(id).is_some())).cloned().collect();
         j["archived"] = json!(gone);
     }
+    // the switcher's heading is the workspace's first space's name only to whoever that space is listed for, and a space
+    // a person can't open is no base of one they can (0.4.31 reviews)
+    if !owner && j["workspace_space"].as_str().is_some_and(|id| !reach.lists(id)) {
+        j["workspace"] = j["workspace_folder"].clone();
+    }
+    let main = j["workspace_space"].as_str().map(str::to_string);
+    if let Some(o) = j.as_object_mut() {
+        o.remove("workspace_space");
+        o.remove("workspace_folder");
+    }
     if let Some(list) = j.get_mut("spaces").and_then(|s| s.as_array_mut()) {
         list.retain(|s| s.get("id").and_then(|id| id.as_str()).is_some_and(|id| reach.lists(id)));
+        for s in list.iter_mut() {
+            // the workspace's first space, which keeps its people and lists in a bucket: its main space, beside the others,
+            // never their parent, and no secret (0.4.31)
+            if main.as_deref().is_some_and(|m| s["id"] == m) {
+                s["main"] = json!(true);
+            }
+            if let Some(on) = s.get_mut("builds_on").and_then(|b| b.as_array_mut()) {
+                on.retain(|b| b.as_str().is_some_and(|b| reach.lists(b)));
+            }
+        }
         if !owner {
             for s in list.iter_mut() {
                 if let Some(r) = s.get("id").and_then(|id| id.as_str()).and_then(|id| reach.open_as(id)) {
@@ -3378,10 +3398,15 @@ fn spaces_json(reg: &Mutex<Registry>, ctx: &Ctx) -> Json {
     let r = lock(reg);
     // what the switcher heads its list with (0.4.31): the workspace's first space's name, which is the workspace's,
     // else its folder's
-    let workspace = crate::space_list::read(&r.root).ok().and_then(|l| l.first).and_then(|id| spaces.iter().find(|s| s["id"] == id.as_str()).and_then(|s| s["name"].as_str().map(str::to_string)).or(Some(id))).or_else(|| r.root.file_name().and_then(|n| n.to_str()).map(str::to_string));
+    let first = crate::space_list::read(&r.root).ok().and_then(|l| l.first);
+    let folder = r.root.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    let workspace = first.as_ref().and_then(|id| spaces.iter().find(|s| s["id"] == id.as_str()).and_then(|s| s["name"].as_str().map(str::to_string)).or(Some(id.clone()))).or_else(|| folder.clone());
     json!({
         "spaces": spaces,
         "workspace": workspace,
+        // taken off before it is sent (`reached_spaces`): whose name the heading is, and the folder's for one who can't open it
+        "workspace_space": first,
+        "workspace_folder": folder,
         "default": r.default_id(),
         "root": r.root.display().to_string(),
         "single": r.single,

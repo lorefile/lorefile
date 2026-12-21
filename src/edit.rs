@@ -1964,6 +1964,12 @@ pub fn held_for_a_person(root: &Path, before: &Ontology, files: &[(String, Strin
 /// site), and what a blocking guardrail stops (`let_through`). Empty when none.
 pub fn person_only(before: &Ontology, after: &Ontology) -> Vec<String> {
     let mut out = Vec::new();
+    // a source taken out with a decided entry on it (`remove_source`, 0.4.31 reviews): a decision is the record of a
+    // choice, so only a person drops it
+    let decided = |d: &crate::schema::Decision| d.status.as_deref().is_none_or(|s| !matches!(s.trim(), "open" | "conflict"));
+    if before.sources.iter().any(|(c, s)| !after.sources.contains_key(c) && before.layer_of(&s.file).is_none() && s.decided.iter().any(decided)) {
+        out.push("it takes out a source that keeps a decision (only a person drops a decision)".into());
+    }
     // turning a preview on means older copies stop reading the space: a person's decision (3a)
     if before.previews_on != after.previews_on {
         out.push("it changes which previews the space turns on (only a person turns one on or off)".into());

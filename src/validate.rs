@@ -1579,7 +1579,7 @@ fn modelling_checks(ont: &Ontology, r: &mut Report) {
 const CATALOG_TABLES: usize = 3;
 
 /// W196 (0.4.31): an entity whose inline rows name the tables that other entities of this space are bound to (a row
-/// whose value is `spend_meta_state` beside `RedvanlySpendMetaState` bound to `marginos.spend_meta_state`): a catalog of
+/// whose value is `spend_meta_state` beside `GlobexSpendMetaState` bound to `globex_data.spend_meta_state`): a catalog of
 /// where rows live, kept twice, once as rows and once as bindings, so the two can drift apart. Lorefile only says so:
 /// what the rows add (grain, coverage, whether it was checked) belongs on those entities, beside their binding. Only
 /// the space's own entities in use, never a private one, whether it holds the rows or is named by them. Linear in the
@@ -1587,13 +1587,16 @@ const CATALOG_TABLES: usize = 3;
 fn catalog_repeats(ont: &Ontology, r: &mut Report) {
     let set = crate::private::PrivateSet::of(ont);
     let shown = |t: &&crate::schema::TypeDef| live(t) && !t.file.starts_with("uses/") && !set.is_private(crate::private::Kind::Entity, &t.name);
-    // each table a shown entity is bound to, by its whole name and its last part, lower-cased
+    // each table a shown entity is bound to, by its whole name, and by its last part when that reads as a table's name
+    // (`spend_meta_state`, `orders_2024`), never a plain word a row may hold for another reason (`orders`)
     let mut bound: HashMap<String, &str> = HashMap::new();
     for t in ont.types.values().filter(shown) {
         if let Some(s) = t.source.as_ref().filter(|s| !s.table.trim().is_empty()) {
             let whole = s.table.trim().to_lowercase();
             let last = whole.rsplit(['.', '/']).next().unwrap_or(&whole).to_string();
-            bound.insert(last, &t.name);
+            if last != whole && last.chars().any(|c| c == '_' || c.is_ascii_digit()) {
+                bound.insert(last, &t.name);
+            }
             bound.insert(whole, &t.name);
         }
     }
@@ -1805,7 +1808,8 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
         let mut shapes: Vec<&str> = members.iter().filter(|&&i| is_kind(own[i])).filter_map(|&i| own[i].parent.as_deref()).collect();
         shapes.sort_unstable();
         shapes.dedup();
-        let others = own.iter().enumerate().filter(|(i, t)| !hidden[*i] && !members.contains(i) && shapes.binary_search(&t.name.as_str()).is_err()).count();
+        let in_it: HashSet<usize> = members.iter().copied().collect();
+        let others = own.iter().enumerate().filter(|(i, t)| !hidden[*i] && !in_it.contains(i) && shapes.binary_search(&t.name.as_str()).is_err()).count();
         if others == 0 {
             continue;
         }
@@ -1832,7 +1836,9 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
                     format!("a kind of a shared entity ({})", and_words(&of))
                 }
             };
-            format!("{} entities start with `{}` ({}){}. Each is {}, reading a table of its own: they look like one customer's (or one brand's, store's or region's) own tables, beside the rest of this space. If {} will read its own definitions (a customer key), they need a space of their own built on a shared base (`split_space`); if only the business reads them side by side, kinds in one space are right. Ask the user which", members.len(), shown, and_words(&names), together, kind_of, shown)
+            let kinds = members.iter().filter(|&&i| is_kind(own[i])).count();
+            let are = if kinds == members.len() { format!("Each is {}", kind_of) } else { format!("{} of them are {}", kinds, kind_of.replacen("a kind of", "kinds of", 1)) };
+            format!("{} entities start with `{}` ({}){}. {}, reading a table of its own: they look like one customer's (or one brand's, store's or region's) own tables, beside the rest of this space. If {} will read its own definitions (a customer key), they need a space of their own built on a shared base (`split_space`); if only the business reads them side by side, kinds in one space are right. Ask the user which", members.len(), shown, and_words(&names), together, are, shown)
         };
         r.warn_on("W195", &first.file, ("entity", &first.name), said);
     }

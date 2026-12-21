@@ -163,9 +163,9 @@ fn validate_given_an_op_says_to_send_it_with_propose_patch() {
     let dir = space("op-names", &FOUR);
     let replies = talk(&dir, &[call(1, "validate", json!({ "action": "split_space", "inputs": {} })), call(2, "validate", json!({ "action": "merge_space", "inputs": {} })), call(3, "validate", json!({ "action": "add_type", "inputs": {} })), call(4, "validate", json!({ "action": "ship_it", "inputs": {} }))]);
     let said = |i: usize| text(&replies[i]);
-    assert_eq!(said(1), "`split_space` is a propose_patch op, not one of this space's actions: `validate` checks an action the business does. Send it with propose_patch, which checks it when you send it and keeps it for a person to accept.");
-    assert!(said(2).starts_with("`merge_space` is a propose_patch op") && said(2).ends_with("which keeps it for a person to accept."), "{}", said(2));
-    assert!(said(3).starts_with("`add_type` is a propose_patch op") && said(3).ends_with("which checks it."), "{}", said(3));
+    assert_eq!(said(1), "`split_space` is a change to the space, not one of its actions: a check (`validate`, `lorefile check`) runs an action the business does. An AI sends it with propose_patch, which checks it when it is sent and keeps it for a person to accept; on the command line, `lorefile space split`.");
+    assert!(said(2).starts_with("`merge_space` is a change to the space") && said(2).ends_with("which keeps it for a person to accept; on the command line, `lorefile space merge`."), "{}", said(2));
+    assert!(said(3).starts_with("`add_type` is a change to the space") && said(3).ends_with("which checks it."), "{}", said(3));
     // a name that is no op is still an unknown action
     assert!(said(4).contains("unknown action `ship_it`"), "{}", said(4));
     for i in 1..=3 {

@@ -29,7 +29,7 @@ fn space(tag: &str) -> PathBuf {
     );
     put(
         "types/order.yaml",
-        "entity: Order\ndescription: One basket a shopper paid for.\nproperties:\n  order_id: { type: string, key: true, description: The shop's order number. }\nsource:\n  connection: shop_wh\n  table: orders\ndecided:\n  - id: order-q\n    by: Sam Lee\n    statement: \"Is an order one basket or one parcel?\"\n    status: open\n  - id: order-d\n    by: Sam Lee\n    at: 2026-12-01\n    statement: An order is one basket.\n    status: decided\n",
+        "entity: Order\ndescription: One basket a shopper paid for.\nproperties:\n  order_id: { type: string, key: true, description: The shop's order number. }\nsource:\n  connection: shop_wh\n  table: orders\ndecided:\n  - id: order-q\n    by: Sam Lee\n    statement: \"Is an order one basket or one parcel?\"\n    status: open\n  - id: order-d\n    by: Sam Lee\n    at: 2026-12-01\n    statement: An order is one basket.\n    status: decided\n  - id: order-secret\n    by: Sam Lee\n    statement: \"Should the quiet discount end before the audit?\"\n    status: open\n    private: true\n",
     );
     put(
         "constraints/rules.yaml",
@@ -99,21 +99,77 @@ fn describe_space_sets_the_space_s_description_within_2000_characters() {
 #[test]
 fn an_ai_reads_a_file_before_it_changes_it_and_a_change_on_old_text_is_refused() {
     let dir = space("yaml");
-    let r = talk(&dir, &[call(1, "describe", json!({ "name": "Order", "yaml": true })), call(2, "describe", json!({ "name": "ORD-1", "yaml": true })), call(3, "describe", json!({ "name": "ORD-1", "yaml": true, "include_private": true }))]);
+    let p = json!(true);
+    let r = talk(&dir, &[call(1, "describe", json!({ "name": "Order", "yaml": true, "include_private": p })), call(2, "describe", json!({ "name": "ORD-1", "yaml": true })), call(3, "describe", json!({ "name": "ORD-1", "yaml": true, "include_private": p }))]);
     let read: Value = serde_json::from_str(&text(&r[1])).unwrap_or_else(|_| panic!("{}", text(&r[1])));
     assert_eq!(read["file"], "types/order.yaml", "{}", read);
     assert!(read["yaml"].as_str().unwrap().contains("entity: Order") && read["seen"].as_str().unwrap().len() == 16, "{}", read);
-    // a file that keeps a private guardrail beside the one asked for: only with include_private
-    assert!(failed(&r[2]) && text(&r[2]).contains("constraints/rules.yaml keeps a private definition") && !text(&r[2]).contains("A refund stays quiet"), "{}", text(&r[2]));
+    // a space that keeps private definitions: a file's text only with include_private (0.4.31 reviews)
+    assert!(failed(&r[2]) && text(&r[2]).contains("This space keeps private definitions, so a file's text is read only with include_private: true") && !text(&r[2]).contains("A refund stays quiet"), "{}", text(&r[2]));
     assert!(!failed(&r[3]) && text(&r[3]).contains("A refund stays quiet"), "{}", text(&r[3]));
-    // and one whose guardrail is on a private entity, which marks nothing itself
-    let r2 = talk(&dir, &[call(1, "describe", json!({ "name": "ORD-3", "yaml": true }))]);
-    assert!(failed(&r2[1]) && text(&r2[1]).contains("keeps a private definition") && !text(&r2[1]).contains("Every secret"), "{}", text(&r2[1]));
-    // the change made on that text goes; one made on text that is out of date is refused
+    // the change made on that text goes; one made on text that is out of date is refused, a real change in between
     let seen = read["seen"].as_str().unwrap().to_string();
     let new_text = read["yaml"].as_str().unwrap().replace("One basket a shopper paid for.", "One basket a shopper paid for, once it is paid.");
-    let r = talk(&dir, &[call(1, "propose_change", json!({ "file": "types/order.yaml", "content": new_text, "reason": "Say when it counts.", "seen": "0123456789abcdef" })), call(2, "propose_change", json!({ "file": "types/order.yaml", "content": new_text, "reason": "Say when it counts.", "seen": seen }))]);
+    let r = talk(&dir, &[call(1, "propose_change", json!({ "file": "types/order.yaml", "content": new_text, "reason": "Say when it counts.", "seen": seen, "include_private": p }))]);
+    assert!(!text(&r[1]).contains("changed since you read it"), "{}", text(&r[1]));
+    let now = fs::read_to_string(dir.join("types/order.yaml")).unwrap();
+    fs::write(dir.join("types/order.yaml"), now.replace("The shop's order number.", "The shop's order number, as printed.")).unwrap();
+    let r = talk(&dir, &[call(1, "propose_change", json!({ "file": "types/order.yaml", "content": new_text, "reason": "Say when it counts.", "seen": seen, "include_private": p }))]);
     assert!(failed(&r[1]) && text(&r[1]).contains("types/order.yaml changed since you read it") && text(&r[1]).contains("(nothing was written)"), "{}", text(&r[1]));
-    assert!(!text(&r[2]).contains("changed since you read it"), "{}", text(&r[2]));
+    // `seen` without include_private, on this space: refused, so no guess of the text is ever confirmed
+    let r = talk(&dir, &[call(1, "propose_change", json!({ "file": "types/order.yaml", "content": new_text, "reason": "guess", "seen": "0123456789abcdef" }))]);
+    assert!(failed(&r[1]) && text(&r[1]).contains("so `seen` is taken only with include_private"), "{}", text(&r[1]));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A source a space built on this one reads is never taken out here (a shared base's source), and that space is not
+/// named (0.4.31 reviews).
+#[test]
+fn a_source_a_space_built_on_this_one_reads_is_kept() {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-tidy-ops-base-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    let put = |rel: &str, text: &str| {
+        let p = top.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    put("base/ontology.yaml", "name: base\nformat: 5\ndescription: What every customer has.\n");
+    put("base/types/campaign.yaml", "entity: Campaign\ndescription: One paid push.\nproperties:\n  campaign_id: { type: string, key: true, description: Its id. }\n");
+    put("base/sources/shared.yaml", "sources:\n  - connection: shared_wh\n    kind: bigquery\n    description: The warehouse every customer's tables are in.\n");
+    put("client-globex/ontology.yaml", "name: client-globex\nformat: 5\ndescription: Globex.\nuses:\n  - { space: base }\n");
+    put("client-globex/types/spend.yaml", "entity: GlobexSpend\ndescription: Globex's spend.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\nsource:\n  connection: shared_wh\n  table: globex.spend\n");
+    let r = talk(&top.join("base"), &[call(1, "propose_patch", json!({ "op": "remove_source", "connection": "shared_wh", "reason": "Nothing here reads it." }))]);
+    assert!(failed(&r[1]) && text(&r[1]).contains("the source shared_wh is still read by a space built on this one") && !text(&r[1]).contains("client-globex"), "{}", text(&r[1]));
+    let _ = fs::remove_dir_all(&top);
+}
+
+/// Over HTTP, an AI that may not read private definitions: `remove_question` on a private open question is refused as
+/// private, its words never read back; `describe {yaml}` and `seen` are refused on a space that keeps private ones.
+#[test]
+fn an_ai_that_may_not_read_private_definitions_is_never_read_them_back() {
+    use lorefile::{ServeOptions, Server, TokenSpec, Tokens};
+    let dir = space("http");
+    let server = Server::start(&dir, &ServeOptions::new().login_token("tidy-ops-login-0123456789abcdefghijklm").agent_token("tidy-ops-agent-0123456789abcdefghijklm")).unwrap();
+    let token = Tokens::open(&dir).unwrap().add("nightly", &TokenSpec::propose()).unwrap();
+    let addr = server.addr();
+    let ask = |args: Value, tool: &str| -> Value {
+        use std::io::Read;
+        let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": tool, "arguments": args } }).to_string();
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        let req = format!("POST /mcp HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{}", addr, token, body.len(), body);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let json = out.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        serde_json::from_str(json.trim()).unwrap_or_else(|_| panic!("{}", out))
+    };
+    let r = ask(json!({ "op": "remove_question", "kind": "entity", "name": "Order", "decision": "order-secret", "reason": "tidy" }), "propose_patch");
+    assert!(failed(&r) && !text(&r).contains("quiet discount"), "{}", text(&r));
+    let r = ask(json!({ "name": "Order", "yaml": true }), "describe");
+    assert!(failed(&r) && text(&r).contains("This space keeps private definitions") && !text(&r).contains("quiet discount"), "{}", text(&r));
+    let r = ask(json!({ "file": "types/order.yaml", "content": "entity: Order\n", "reason": "guess", "seen": "0123456789abcdef" }), "propose_change");
+    assert!(failed(&r) && text(&r).contains("so `seen` is taken only with include_private"), "{}", text(&r));
+    server.stop().unwrap();
     let _ = fs::remove_dir_all(&dir);
 }

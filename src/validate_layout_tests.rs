@@ -355,6 +355,10 @@ fn no_shipped_example_or_pack_has_it() {
         for e in std::fs::read_dir(root.join(top)).into_iter().flatten().flatten() {
             if e.path().join("ontology.yaml").exists() {
                 assert!(said_in(&e.path()).is_empty(), "{}: {:?}", e.path().display(), said_in(&e.path()));
+                // nor W196 (0.4.31)
+                let ont = Ontology::from_raw(crate::loader::load(&e.path()).unwrap());
+                let w196: Vec<String> = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W196").map(|d| d.message).collect();
+                assert!(w196.is_empty(), "{}: {:?}", e.path().display(), w196);
                 seen += 1;
             }
         }
@@ -367,8 +371,8 @@ fn no_shipped_example_or_pack_has_it() {
 #[test]
 fn a_catalog_that_repeats_three_bindings_is_said_once() {
     let mut files = internal();
-    for t in ["AcmeOrders", "AcmeRefunds", "AcmeSessions"] {
-        files.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("acme_data.{}", t.to_lowercase()))));
+    for (t, table) in [("AcmeOrders", "acme_orders"), ("AcmeRefunds", "acme_refunds"), ("AcmeSessions", "acme_sessions")] {
+        files.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("acme_data.{}", table))));
     }
     let catalog = |rows: &[&str], private: bool| -> (String, String) {
         let rows: String = rows.iter().enumerate().map(|(i, r)| format!("  - {{ id: \"t{}\", table_name: {}, grain: day }}\n", i, r)).collect();
@@ -381,11 +385,19 @@ fn a_catalog_that_repeats_three_bindings_is_said_once() {
         let _ = std::fs::remove_dir_all(&d);
         out
     };
-    let said = w(&with(files.clone(), [catalog(&["acmeorders", "acmerefunds", "acmesessions"], false)]));
+    let said = w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds", "acme_sessions"], false)]));
     assert_eq!(said.len(), 1, "{:?}", said);
     assert!(said[0].starts_with("TableProfile's rows name the tables 3 entities of this space are bound to (`AcmeOrders`, `AcmeRefunds` and `AcmeSessions`)"), "{:?}", said);
-    assert!(w(&with(files.clone(), [catalog(&["acmeorders", "acmerefunds"], false)])).is_empty());
-    assert!(w(&with(files, [catalog(&["acmeorders", "acmerefunds", "acmesessions"], true)])).is_empty());
+    assert!(w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds"], false)])).is_empty());
+    assert!(w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds", "acme_sessions"], true)])).is_empty());
+    // the whole table's name counts too
+    assert_eq!(w(&with(files.clone(), [catalog(&["acme_data.acme_orders", "acme_data.acme_refunds", "acme_data.acme_sessions"], false)])).len(), 1);
+    // a plain word a row holds for another reason is no table's name (0.4.31 reviews): `orders` beside `public.orders`
+    let mut plain = internal();
+    for t in ["Orders", "Customers", "Invoices"] {
+        plain.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("public.{}", t.to_lowercase()))));
+    }
+    assert!(w(&with(plain, [catalog(&["orders", "customers", "invoices"], false)])).is_empty());
     let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W196", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
     assert!(fix.starts_with("Ask the user first."), "{}", fix);
 }

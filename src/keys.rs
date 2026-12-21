@@ -235,10 +235,16 @@ fn mixes(reg: &mut crate::spaces::Registry, id: &str) -> Vec<Json> {
     }
     if let Ok(l) = reg.get(id) {
         let mut named: Vec<String> = Vec::new();
+        // both of W195's forms: "N entities start with `Globex`", and "`Acme` and `Globex` look like two customers"
+        let ticked = |s: &str| -> Vec<String> { s.split('`').skip(1).step_by(2).map(str::to_string).collect() };
         for d in crate::validate::validate(&l.ont).diags.iter().filter(|d| d.code == "W195") {
-            if let Some(w) = d.message.split("start with `").nth(1).and_then(|r| r.split('`').next()) {
-                if !named.iter().any(|n| n == w) {
-                    named.push(w.to_string());
+            let words: Vec<String> = match d.message.split("start with `").nth(1).and_then(|r| r.split('`').next()) {
+                Some(w) => vec![w.to_string()],
+                None => d.message.rsplit_once(" look like ").map(|(head, _)| ticked(head.rsplit(": ").next().unwrap_or(""))).unwrap_or_default(),
+            };
+            for w in words {
+                if !named.contains(&w) {
+                    named.push(w);
                 }
             }
         }
@@ -248,7 +254,7 @@ fn mixes(reg: &mut crate::spaces::Registry, id: &str) -> Vec<Json> {
                 [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
                 [] => String::new(),
             };
-            out.push(json!({ "kind": "mixes_customers", "says": format!("{} holds definitions named after {} beside the rest of the space (W195): a customer key here reads all of them. A space for each customer, built on a shared base, keeps them apart (`split_space`).", id, who) }));
+            out.push(json!({ "kind": "mixes_customers", "says": format!("{} holds definitions named after {} beside the rest of the space (W195): a customer key here reads all of them. A space for each customer, built on a shared base, keeps them apart.", id, who) }));
         }
     }
     out

@@ -358,6 +358,7 @@ fn page_canary(who: &str, b: &Browser) {
     // every structure route (changing spaces on a branch): a hidden space named answers as one that isn't there,
     // and nothing of it shows
     clean(&format!("{} GET /api/structure", who), &b.send("GET", "/api/structure", &[], None));
+    clean(&format!("{} GET /api/spaces/pending", who), &b.send("GET", "/api/spaces/pending", &[], None));
     for path in ["preview", "move", "split", "merge", "choose", "people", "undo", "discard", "update", "settle", "ask", "publish", "accept", "finish", "cancel", "not_now", "take_out", "space", "suggested/accept", "suggested/not_now", "suggested/look"] {
         let body = json!({ "space": HIDDEN, "to": HIDDEN, "into": HIDDEN, "names": [{ "kind": "entity", "name": "Herd" }], "name": "x", "kind": "entity", "choice": "keep", "draft": "priya", "merge": HIDDEN, "new_space": HIDDEN, "id": "ai-x", "save": "s-x" });
         let other: Json = serde_json::from_str(&body.to_string().replace(HIDDEN, NOSUCH)).unwrap();

@@ -204,7 +204,7 @@ fn copy_source(vf: &View, vt: &View, to_files: &mut Files, conn: &str) -> Result
 /// A `use:` that names `wanted` pointed at `now` (`client-globex:entity:DailySpend`), in a file's text, its other text
 /// as written. `None` when the text holds no such `use:`.
 fn retarget_use(text: &str, wanted: &str, now: &str) -> Option<String> {
-    let pattern = String::from(r#"(?m)(\buse:[ \t]*)["']?"#) + &regex::escape(wanted) + r#"["']?([ \t]*(?:,|\}|#|$))"#;
+    let pattern = String::from(r#"(?m)(\buse:[ \t]*)["']?"#) + &regex::escape(wanted) + r#"["']?([ \t]*(?:,|\}|#|\r?$))"#;
     let re = regex::Regex::new(&pattern).ok()?;
     let out = re.replace_all(text, |c: &regex::Captures| format!("{}\"{}\"{}", &c[1], now, &c[2]));
     (out != text).then(|| out.into_owned())
@@ -619,7 +619,7 @@ pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, n
     {
         let r = ws.reg.lock().unwrap_or_else(|e| e.into_inner());
         if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
-            return Err(format!("a space called '{}' already exists (nothing was written)", id));
+            return Err(format!("`{}` can't be the new space's name: pick another (nothing was written)", id));
         }
     }
     let vf = View::of(ws, from, who.draft)?;
@@ -667,7 +667,7 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
             let id = crate::spaces::slug(new_space);
             let taken = id.is_empty() || ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(&id).is_some() || ws.root.join(&id).exists();
             if taken {
-                return failed(format!("a space called '{}' already exists (nothing was written)", id), items);
+                return failed(format!("`{}` can't be the new space's name: pick another (nothing was written)", id), items);
             }
             into_blank(&vf, &id, |vt| {
                 let p = plan_between(ws, who, items, from, &id, &vf, vt, &How::default())?;
@@ -744,7 +744,7 @@ fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &
             let t = v.ont.types.get(&m.name);
             add(&m.name, v.ont.domain_of(&m.name), "out", t.and_then(|t| t.parent.clone()));
         }
-        for t in after.types.values().filter(|t| mine(after, &t.file) && !coming.contains(&t.name)) {
+        for t in after.types.values().filter(|t| mine(after, &t.file) && !coming.contains(&t.name) && !leaving.iter().any(|m| !m.stub && m.name == t.name)) {
             add(&t.name, after.domain_of(&t.name), if stub(&t.name) { "stub" } else { "" }, t.parent.clone());
         }
         let drawn: std::collections::HashSet<String> = ents.iter().filter_map(|e| e["name"].as_str().map(str::to_string)).collect();
@@ -1021,6 +1021,11 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
                 What::Function => "function",
                 _ => continue,
             };
+            // never a file kept in private/ (it never leaves this computer) or a base's, and the new home named only to
+            // whoever opens it too (`to_named`, as a stub names it): otherwise it is left as written (0.4.31 reviews)
+            if !to_named || crate::private::under_private(&r.file) || vf.ont.layer_of(&r.file).is_some() {
+                continue;
+            }
             if found.iter().any(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(&r.name)) || from_files.iter().any(|(f, t)| *f == r.file && t.is_none()) {
                 continue;
             }
@@ -1041,6 +1046,10 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
         // with it; copied without them when both still read it, so each is asked once, here (0.4.31)
         for conn in copied.clone() {
             let Some((file, _)) = source_in(vf, &conn) else { continue };
+            // a source kept in private/ or a base's stays where it is, copied as before (0.4.31 reviews)
+            if crate::private::under_private(&file) || vf.ont.layer_of(&file).is_some() {
+                continue;
+            }
             let current = from_files.iter().find(|(f, _)| *f == file).and_then(|(_, t)| t.clone()).or_else(|| vf.text(&file)).unwrap_or_default();
             let mut trial = from_files.clone();
             trial.retain(|(f, _)| *f != file);

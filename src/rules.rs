@@ -3421,6 +3421,9 @@ fn when_holds(inputs: &[ResolvedInput], when: &str) -> Result<bool, Vec<String>>
     })
 }
 
+/// The first sentence of `patch_op_named`'s answer, the whole of it to a customer key (which sends no change).
+pub const OP_NOT_ACTION: &str = "is a change to the space, not one of its actions: a check (`validate`, `lorefile check`) runs an action the business does.";
+
 /// What a check says when the action it is asked about is one of `propose_patch`'s ops (`split_space`, `move`,
 /// `add_type`…) and no action of the space's: a change to send, never an action to check (0.4.31). An AI that
 /// checked a split this way was told "unknown action `split_space`", read it as "this can't be done", and sent nothing.
@@ -3429,11 +3432,17 @@ pub fn patch_op_named(name: &str) -> Option<String> {
     let op = name.trim();
     crate::patch::OPS.contains(&op).then(|| {
         let when = match op {
-            "move" | "split_space" => "checks it when you send it and keeps it for a person to accept",
+            "move" | "split_space" => "checks it when it is sent and keeps it for a person to accept",
             "merge_space" | "promote" => "keeps it for a person to accept",
             _ => "checks it",
         };
-        format!("`{}` is a propose_patch op, not one of this space's actions: `validate` checks an action the business does. Send it with propose_patch, which {}.", op, when)
+        let cli = match op {
+            "move" => "; on the command line, `lorefile space move`",
+            "split_space" => "; on the command line, `lorefile space split`",
+            "merge_space" => "; on the command line, `lorefile space merge`",
+            _ => "",
+        };
+        format!("`{}` {} An AI sends it with propose_patch, which {}{}.", op, OP_NOT_ACTION, when, cli)
     })
 }
 

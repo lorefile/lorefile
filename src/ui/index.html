@@ -1573,9 +1573,10 @@ function renderSpacePicker(){
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
   // what waits there, left out when nothing does
   const waits = (s) => { const p = PENDING && PENDING.by[s.id]; if (!p) return ''; const w = [p.to_publish && p.to_publish + ' to publish', p.suggestions && plural(p.suggestions, 'suggestion'), p.questions && plural(p.questions, 'question'), p.space_change && 'space change waiting'].filter(Boolean); return w.length ? ' — ' + w.join(' · ') : ''; };
-  const opt = (s, depth, base) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${depth ? '\u00a0\u00a0\u00a0└\u00a0' : ''}${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}${s.internal ? ' · internal' : ''}${base ? ' · builds on ' + esc(base) : ''}${esc(waits(s))}</option>`;
+  const opt = (s, depth, base) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${depth ? '\u00a0\u00a0\u00a0└\u00a0' : ''}${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}${s.main ? ' · main space' : ''}${s.internal ? ' · internal' : ''}${base ? ' · builds on ' + esc(base) : ''}${esc(waits(s))}</option>`;
   const grp = (label, list) => list.length ? `<optgroup label="${esc(label)}">${list.map(s => opt(s)).join('')}</optgroup>` : '';
-  const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
+  // the workspace's main space (its first, which keeps its people and lists) first, beside the others, never their parent
+  const mine = SPACES.spaces.filter(s => !s.builtin).sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0)), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
   // the workspace's spaces side by side under its name; one that builds on another, indented under it (never under the
   // workspace's first space for being first: only `uses: [{ space: … }]` nests one)
   const ids = new Set(mine.map(s => s.id)), baseOf = (s) => (s.builds_on || []).find(b => b !== s.id && ids.has(b));

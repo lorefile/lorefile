@@ -997,15 +997,20 @@ fn kinds_named_after_one_customer_ask_until_the_workspace_shows_customers_read_t
         r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n")
     };
     const EITHER: &str = "Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side);";
-    const OWN: &str = "This workspace's customers read their own definitions (it has customer keys, or this space is marked internal, so no key reads it): suggest to the user a space per customer on a shared base, never kinds in one space;";
+    const OWN: &str = "This workspace shows that its customers read their own definitions (a customer key or a key-making key, or this space marked internal so no key reads it): suggest to the user a space per customer on a shared base rather than kinds in one space, unless they say only the business reads them;";
     // nothing says who reads them: the AI asks the user
     let said = summary();
     assert!(said.contains("A layout of spaces to suggest (W195): 5 entities start with `Globex`") && said.contains("Each is a kind of `DailySpend`, reading a table of its own") && said.contains("If Globex will read its own definitions (a customer key)") && said.contains("Ask the user which."), "{}", said);
     assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
     // and who reads the space, so the AI reasons from what the workspace is (L2)
     assert!(said.contains("Who reads this space: it is this workspace's only space, not marked internal; no customer key reads it."), "{}", said);
-    // a key-making key in the workspace: customers read their own
+    // a token kept to some spaces is not told who reads them: that is the owner's (0.4.31 reviews)
     let tokens = Tokens::open(&top).unwrap();
+    let kept = tokens.add("kept", &TokenSpec::propose().spaces(["agency-ops"])).unwrap();
+    let theirs = call(addr, &kept, "summary", json!({ "space": "agency-ops" }));
+    assert_eq!(theirs.status, 200, "{}", theirs.body);
+    assert!(!theirs.body.contains("Who reads this space"), "{}", theirs.body);
+    // a key-making key in the workspace: customers read their own
     let maker = tokens.add("onboarding", &TokenSpec::makes_keys()).unwrap();
     let said = summary();
     assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
