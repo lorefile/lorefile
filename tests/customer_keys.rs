@@ -717,7 +717,13 @@ fn a_customer_key_asking_for_private_definitions_is_told_it_never_reads_them() {
     assert!(!tools.is_empty(), "{}", listed.body);
     for tool in &tools {
         assert!(tool["inputSchema"]["properties"].get("include_private").is_none(), "{} offers include_private", tool["name"]);
+        // nor a file's text (0.4.31)
+        assert!(tool["inputSchema"]["properties"].get("yaml").is_none(), "{} offers yaml", tool["name"]);
     }
+    // sent anyway, it is the answer without it
+    let read = call(addr, &key, "describe", json!({ "name": "Order", "yaml": true }));
+    assert_eq!(read.status, 200, "{}", read.body);
+    assert!(read.body.contains("Order") && !read.body.contains("\\\"seen\\\"") && !read.body.contains("propose_change {file, content, seen}"), "{}", read.body);
     // what it is told without one: the new words, never the product's name
     let unknown = call(addr, &key, "describe", json!({ "name": "Nothing" })).body;
     assert!(unknown.contains("It may be private: this connection reads no private definition."), "{}", unknown);
