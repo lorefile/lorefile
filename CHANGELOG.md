@@ -20,19 +20,21 @@ AI: propose_patch split_space {space: client-globex, new_space: acme-base,
   - The named definitions move to the new space, with their areas, sources and open questions, as a split does.
   - The old space's `ontology.yaml` gains `uses: [{ space: <new> }]`, first in its list, so what moved still wins over every other base, as it did when it was the space's own.
   - No retired stub is left for what moved: the old space still reads every moved name, through the base, and the move is checked that way, so its kinds still find their parents.
-  - The new base builds on what the old space built on, so what moved still reads an older base or a pack.
-  - It is refused when it is sent if a moved definition needs one that stays behind, since a base can't read a space built on it. The answer names what to move too, and nothing is kept.
-  - The new base isn't internal, even when the old space is.
+  - The new base builds only on those of the old space's bases that what moves needs, and says which ("acme-base builds on shared-pack, which what moves needs"). The old space reads those through it, once. A base the old space built on for its own definitions (a customer's own, or an internal one) never reaches every space built on the new base.
+  - Each `{{param}}` what moves names, such as `{{customer_tables}}`, is declared in the new base with a default that names nobody (`<customer_tables>`), so the base validates alone. The old space's value still fills it there.
+  - It is refused when it is sent if a moved definition needs one that stays behind, since a base can't read a space built on it. The answer names what to move too, and nothing is kept. It is refused too if the new base would have to build on an internal space, or on a base or pack whose params the old space sets (a base's own bases are read with its defaults, never the old space's values).
+  - The new base isn't internal, even when the old space is. So a split out of an internal space is accepted only by an owner of that space: what moves may then be read by a customer key.
   - A customer key for the old space reads exactly the same definitions before and after.
   - The AI's answer and Look first say it plainly: "client-globex will build on acme-base and read these through it. Every space built on acme-base reads what it holds, and so does each of their customer keys." The suggestion's card says "split a shared base acme-base out of client-globex with 3 definitions, which client-globex then builds on".
   - On a workspace kept in a bucket it is the same two spaces a split writes, one save each.
+  - A space whose manifest is `ontology.yml` keeps that one file.
 - **The page:**
   - Split… gains "Make it a shared base that <space> builds on".
   - New space gains "Builds on": the spaces you open, an internal one marked "internal: no customer key is made for a space that builds on it". So the next customer's space is one step: "client-initech, builds on acme-base".
-  - The New space on a branch has the same.
+  - The New space on a branch has the same, a template's too.
 - **The command line:** `lorefile space new --builds-on <space>` and `lorefile space split --as-base`.
-- **What an AI reads points to it:** W195's fix, the layout `summary` suggests, and the rules for spaces each say: when the shared shapes sit in a customer's space today, `split_space` with `as_base: true` moves them into a new base that space builds on, in one change.
-- **The space switcher's "internal" tag for an app's workspace owner.** 0.4.31 showed it to the workspace's owner on Lorefile's own login only. An app that runs Lorefile with its own sign-in (`ServeOptions::identify`) passes its workspace's owner as Owner of every space, and that owner never saw the tag. Now whoever owns every space, as the owner does, sees it.
+- **What an AI reads points to it:** W195's fix, the layout `summary` suggests, and the rules for spaces each say: if the user wants a space per customer and the shared shapes sit in that customer's own space today, `split_space` with `as_base: true` moves them into a new base that space builds on, in one change, once what moves (with its guardrails, words, sources and tables) names no customer.
+- **The space switcher's "internal" tag for an app's workspace owner.** 0.4.31 showed it to the workspace's owner on Lorefile's own login only. An app that runs Lorefile with its own sign-in (`ServeOptions::identify`) passes its workspace's owner as Owner of every space, and that owner never saw the tag. Now whoever owns every space, as the owner does, sees it; a viewer the app passes at Read or Propose still doesn't.
 
 ```
 BEFORE (0.4.31, a hosted workspace's owner)        AFTER
@@ -44,7 +46,7 @@ acme · 14 entities · main space                    acme · 14 entities · main
 - **`propose_patch` `split_space`** takes `as_base` (experimental, true or false; false when left out, as before).
 - **`POST /api/spaces`** and **`POST /api/structure/space`** take `builds_on`: a space's id, or a list of them. Each must be a space beside it that the caller opens; otherwise it is refused with "nothing to build on", and nothing is made. **`POST /api/structure/split`** takes `as_base`.
 - **`lorefile space new`** takes `--builds-on` (repeatable); **`lorefile space split`** takes `--as-base`.
-- **`GET /api/spaces`** gives each space's `internal` to the owner on the login, as before, and now also to a caller who is Owner of every space with no list of its own. That is an app's caller passed `Access::every(Role::Owner)`, or a person on the team set to every space as Owner. Nobody with less is told, as before.
+- **`GET /api/spaces`** gives each space's `internal` to the owner on the login, as before, and now also to a caller who is Owner of every space with no list of its own, at the Direct level. That is an app's caller passed `Access::every(Role::Owner)`, or a person on the team set to every space as Owner. Nobody with less is told, as before.
 - **W195's fix text** and the layout `summary` suggests have one more sentence, about `as_base`. An app that compares their text word for word sees it.
 
 ### Checks whose answer changes
@@ -54,7 +56,7 @@ None. Every pinned verdict holds.
 ### Known issues
 
 - The known issues of 0.4.31 still hold.
-- **Between a shared base split and Publish, the old space shows errors on your branch.** A branch reads the spaces a space builds on as they are live, never from your own branch. So until Publish, `client-globex` reads `acme-base` still empty, and its kinds can't find their parents: "invalid · 12 errors" on your branch, while main is untouched. Publish takes both live together and the errors are gone. The split's answer, Look first and the AI's answer say so ("Publish to finish"), and tell the AI not to fix those errors. A branch that reads your own branch of the spaces it builds on is planned for 0.4.33.
+- **Between a shared base split and Publish, the old space shows errors on your branch.** A branch reads the spaces a space builds on as they are live, never from your own branch. So until Publish, `client-globex` reads `acme-base` still empty, and its kinds can't find their parents: "invalid · 12 errors" on your branch, while main is untouched. Publish takes both live together and the errors are gone. The split's answer, Look first and the AI's answer say so ("Publish to finish"), and so does `summary` to the person's own AI while the split waits on their branch, telling it not to fix those errors or add the definitions back. A branch that reads your own branch of the spaces it builds on is planned for 0.4.33.
 - A shared base split out is checked, when an AI sends it, with copies of the spaces the old space builds on, set beside a blank one; when a person accepts it, it is checked against those spaces as they are.
 
 ## 0.4.31 (2026-12-21)

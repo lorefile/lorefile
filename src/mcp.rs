@@ -62,7 +62,7 @@ const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the bus
 const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
 const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
 /// How a shared base is split out of a customer's space, in one change (0.4.32).
-const LAYOUT_BASE: &str = "when the shared shapes sit in a customer's space today (that customer's tables are kinds of them), `split_space` with `as_base: true` moves them into a new base that space builds on, in one change, with no stubs left;";
+const LAYOUT_BASE: &str = "if the user wants a space per customer and the shared shapes sit in that customer's own space today (its tables are kinds of them), `split_space` with `as_base: true` moves them into a new base that space builds on, in one change, once what moves names no customer;";
 /// `describe {yaml}` and `propose_change {seen}` to a caller who may not read a space's private definitions (0.4.31
 /// reviews): a file's text, or a check of a guess of it, is all or nothing.
 const YAML_PRIVATE: &str = "This space keeps private definitions, so a file's text is read only with include_private: true, on a connection that may read them. Ask without `yaml` for the definition itself. (nothing was read)";
@@ -74,7 +74,7 @@ const LAYOUT_EITHER: &str = "Suggest a layout to the user (a space per customer 
 const LAYOUT_OWN: &str = "This workspace shows that its customers read their own definitions (a customer key or a key-making key, or this space marked internal so no key reads it): suggest to the user a space per customer on a shared base rather than kinds in one space, unless they say only the business reads them;";
 /// The layout of spaces an agent suggests (0.4.29, W195), after MODEL_RULES: the business's own side, a shared
 /// base, one space per customer built on it. Only suggested: the ops that do it wait for a person.
-const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. If the shared shapes sit in a customer's space today (that customer's tables are kinds of them), `split_space` with `as_base: true` moves them into a new base that space builds on, in one change, with no stubs left; a space made later builds on it too. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below. Areas are folders on the page and in `summary`: they don't decide which person or customer key reads a definition (marking one private only hides it from AIs). That is decided per space (roles, customer keys, the internal mark), so suggest a new space only where who reads it differs (a customer, or a team that must not read the rest), never just to group a department's or a topic's definitions.";
+const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. If the user wants a space per customer and the shared shapes sit in that customer's own space today (its tables are kinds of them), `split_space` with `as_base: true` moves them into a new base that space builds on, in one change; first check that what moves (with its guardrails, words, sources and tables) names no customer. The person then makes each next customer's space with Builds on: that base, and its own `params: { customer_tables: … }`. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below. Areas are folders on the page and in `summary`: they don't decide which person or customer key reads a definition (marking one private only hides it from AIs). That is decided per space (roles, customer keys, the internal mark), so suggest a new space only where who reads it differs (a customer, or a team that must not read the rest), never just to group a department's or a topic's definitions.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -5730,6 +5730,11 @@ impl Hub<'_> {
                 // who reads a space is the owner's to know (the internal mark, the keys): told to a connection that
                 // reaches every space as its owner does, never to one kept to some spaces (0.4.31 reviews)
                 let owner_level = self.only.is_none() && self.roles.is_none();
+                // a shared base split out of this space, waiting on the person's branch for Publish (0.4.32, reviews)
+                #[cfg(feature = "serve")]
+                let base_line = if name == "summary" { self.split_base_line(&root, &space) } else { None };
+                #[cfg(not(feature = "serve"))]
+                let base_line: Option<String> = None;
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
                     let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
@@ -5739,9 +5744,13 @@ impl Hub<'_> {
                     let r = if has_layout && customers_read_own(&root, &space) { Server::customers_read_own(r) } else { r };
                     // who reads this space, to an AI that may suggest here (0.4.31): so it reasons from what the
                     // workspace is before it advises how to lay it out
-                    match (name == "summary" && !layout_out && !single && owner_level, who_reads(&root, &space, &spaces_here)) {
+                    let r = match (name == "summary" && !layout_out && !single && owner_level, who_reads(&root, &space, &spaces_here)) {
                         (true, Some(line)) => Server::with_line(r, &line),
                         _ => r,
+                    };
+                    match &base_line {
+                        Some(line) => Server::with_line(r, line),
+                        None => r,
                     }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer

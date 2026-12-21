@@ -38,6 +38,10 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
         if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
             return Err(format!("a space called '{}' already exists", id));
         }
+        // what it builds on: spaces of this workspace (the page and the AI's routes check who opens them first)
+        if let Some(b) = builds_on.iter().find(|b| r.info(b.trim()).is_none() || crate::compose::beside(&ws.root.join(&id), b.trim()).is_none()) {
+            return Err(format!("nothing to build on: no space named '{}' beside it", b.trim()));
+        }
     }
     let made = NewSpace { id: id.clone(), name: name.trim().to_string(), open, live: false };
     ws.record(who.draft, who.person, |r| {
@@ -75,7 +79,15 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
         ws.reg.lock().unwrap_or_else(|e| e.into_inner()).add_space(space.clone());
         // a template's files: on the person's branch in the new space, one commit, in this same save (one space)
         if let Some(names) = &templates {
-            let files = template_files(&space.id, name.trim(), names)?;
+            let mut files = template_files(&space.id, name.trim(), names)?;
+            // a template writes its own ontology.yaml: it builds on what was asked too (reviews of 0.4.32)
+            if !builds_on.is_empty() {
+                for (f, t) in files.iter_mut() {
+                    if f == "ontology.yaml" {
+                        *t = t.as_deref().map(|t| crate::spaces::builds_on_first(t, builds_on));
+                    }
+                }
+            }
             let (_, repo) = ws.repo_of(&space.id)?;
             super::commit_in(&repo, who.draft, &files, who.by, &format!("Started from the templates {}", names.join(" and ")))?;
         }
@@ -165,6 +177,11 @@ pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items:
         return Err(no);
     }
     ws.dir_of(from)?;
+    // a shared base split out of an internal space makes what moves readable by a customer key: only an owner of that
+    // space accepts it (reviews of 0.4.32)
+    if as_base && (who.role)(from) != Some(crate::api::Role::Owner) && crate::workspace::internal(ws.root).unwrap_or_default().iter().any(|i| i == from) {
+        return Err(format!("Only an owner of {} accepts a shared base split out of it, since a customer key may read what moves into the base. (nothing was written)", from));
+    }
     let made = make_space(ws, who, name, open, may_make, "blank", &[])?;
     // what it holds, said in its description in place of a blank space's placeholder (0.4.31); a split that can't say
     // it still goes

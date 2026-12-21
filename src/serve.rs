@@ -1370,7 +1370,7 @@ pub(crate) fn bases_named(reg: &Mutex<Registry>, reach: &crate::access::Reach, b
     for b in asked.iter().map(|b| b.trim()).filter(|b| !b.is_empty()) {
         let r = lock(reg);
         let id = r.resolve(Some(b)).unwrap_or_else(|_| b.to_string());
-        if r.spaces.get(&id).is_none_or(|s| s.builtin) || reach.open_as(&id).is_none() {
+        if r.spaces.get(&id).is_none_or(|s| s.builtin) || reach.open_as(&id).is_none() || reach.is_archived(&id) {
             return Err(format!("nothing to build on: no space named '{}' beside it", b));
         }
         if !out.contains(&id) {

@@ -1046,6 +1046,9 @@ fn internal_shows_to_whoever_owns_every_space() {
             ("Maya", Access::every(Role::Owner))
         } else if c.contains("app_session=editor") {
             ("Lee", Access::every(Role::Editor))
+        } else if c.contains("app_session=viewer") {
+            // a viewer the app signs in at Read, with no access of its own (reviews of 0.4.32)
+            return Some(HostCaller::new(Verified::new("Vee", "app-sign-in").ok()?, TokenLevel::Read));
         } else {
             return None;
         };
@@ -1059,5 +1062,6 @@ fn internal_shows_to_whoever_owns_every_space() {
     };
     assert_eq!(internal_of("app_session=owner"), Some(true), "the app's workspace owner");
     assert_eq!(internal_of("app_session=editor"), Some(false), "an Editor of every space");
+    assert_eq!(internal_of("app_session=viewer"), Some(false), "a viewer at Read, whom the app passes no access");
     assert_eq!(internal_of(&owner_cookie(&server)), Some(true), "the owner on the login");
 }

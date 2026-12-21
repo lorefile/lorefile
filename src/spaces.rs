@@ -1110,6 +1110,15 @@ pub struct NewSpace {
     uses: Vec<String>,
 }
 
+/// A manifest's text that builds on these spaces first (`uses:`), then on what it built on already (0.4.32).
+pub fn builds_on_first(text: &str, on: &[String]) -> String {
+    let named = |s: &str| serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter([(serde_yaml::Value::String("space".into()), serde_yaml::Value::String(s.to_string()))]));
+    let mut list: Vec<serde_yaml::Value> = on.iter().map(|s| named(s)).collect();
+    let had = serde_yaml::from_str::<serde_yaml::Value>(text).ok().and_then(|d| d.get("uses").and_then(|u| u.as_sequence()).cloned()).unwrap_or_default();
+    list.extend(had.into_iter().filter(|u| !u.get("space").and_then(|x| x.as_str()).is_some_and(|s| on.iter().any(|b| b == s))));
+    crate::patch::with_top_key(text, "uses", Some(&serde_yaml::Value::Sequence(list)))
+}
+
 impl NewSpace {
     /// Write the files, compile them once, and start the space's history. On any failure the
     /// folder is removed again.
@@ -1120,8 +1129,12 @@ impl NewSpace {
     /// `make`, its first commit in the name of whoever made it ("Sam via page").
     /// It builds on these spaces beside it (New space's "Builds on", 0.4.32): `uses: [{space: …}]`, first in its list.
     pub fn building_on(mut self, on: &[String]) -> Self {
-        self.uses = on.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-        self.uses.dedup();
+        self.uses = Vec::new();
+        for s in on.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            if !self.uses.contains(&s) {
+                self.uses.push(s);
+            }
+        }
         self
     }
 
@@ -1145,11 +1158,7 @@ impl NewSpace {
         if !uses.is_empty() {
             let man = if dir.join("ontology.yaml").is_file() || !dir.join("ontology.yml").is_file() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
             let text = std::fs::read_to_string(&man).unwrap_or_default();
-            let named = |s: &str| serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter([(serde_yaml::Value::String("space".into()), serde_yaml::Value::String(s.to_string()))]));
-            let mut list: Vec<serde_yaml::Value> = uses.iter().map(|s| named(s)).collect();
-            let had = serde_yaml::from_str::<serde_yaml::Value>(&text).ok().and_then(|d| d.get("uses").and_then(|u| u.as_sequence()).cloned()).unwrap_or_default();
-            list.extend(had.into_iter().filter(|u| !u.get("space").and_then(|x| x.as_str()).is_some_and(|s| uses.iter().any(|b| b == s))));
-            if let Err(e) = std::fs::write(&man, crate::patch::with_top_key(&text, "uses", Some(&serde_yaml::Value::Sequence(list)))) {
+            if let Err(e) = std::fs::write(&man, builds_on_first(&text, &uses)) {
                 let _ = std::fs::remove_dir_all(&dir);
                 return Err(format!("writing what it builds on: {}", e));
             }
