@@ -2471,8 +2471,44 @@ impl Ontology {
             if !qs.is_empty() {
                 j["questions"] = json!(qs);
             }
+            // a shared shape says who reads it (0.4.33, experimental)
+            if let Some(s) = self.shared_words(j["name"].as_str().unwrap_or(name)) {
+                j["shared"] = json!(s);
+            }
         }
         Some(j)
+    }
+
+    /// What reads a shared shape, an entity other entities here are kinds of (0.4.33): "12 kinds read this
+    /// (GlobexSpendGoogle, GlobexSpendMeta, … 3 shown), and every space built on acme-base. Write here only what is true
+    /// for all of them; one customer's facts go on its own kinds." `None` for an entity no kind here reads. A private
+    /// kind is never counted or named; spaces built on its home are named only as "every space built on X".
+    pub fn shared_words(&self, name: &str) -> Option<String> {
+        let t = self.types.get(name)?;
+        let set = crate::private::PrivateSet::of(self);
+        let mut kinds: Vec<&str> = self
+            .types
+            .values()
+            .filter(|k| k.retired.is_none() && !k.file.starts_with("uses/") && (k.parent.as_deref() == Some(t.name.as_str()) || (k.parent.is_none() && k.extends_name().as_deref() == Some(t.name.as_str()))))
+            .filter(|k| !set.is_private(crate::private::Kind::Entity, &k.name))
+            .map(|k| k.name.as_str())
+            .collect();
+        if kinds.is_empty() {
+            // in a base, the kinds are in the spaces built on it, never named here: it is still read by all of them
+            if self.layer_of(&t.file).is_none() && !crate::compose::built_on(&self.root).is_empty() {
+                return Some(format!("Every space built on {} reads this. Write here only what is true for all of them; one customer's facts go on its own kinds there.", self.manifest.name));
+            }
+            return None;
+        }
+        kinds.sort_unstable();
+        let shown: Vec<&str> = kinds.iter().take(3).copied().collect();
+        let list = if kinds.len() > 3 { format!("{}, … {} shown", shown.join(", "), shown.len()) } else { shown.join(", ") };
+        let home = match self.layer_of(&t.file) {
+            Some(l) => Some(self.listed_base(&l).strip_prefix("space ").map(str::to_string).unwrap_or_else(|| self.listed_base(&l))),
+            None => (!crate::compose::built_on(&self.root).is_empty()).then(|| self.manifest.name.clone()),
+        };
+        let also = home.map(|h| format!(", and every space built on {}", h)).unwrap_or_default();
+        Some(format!("{} read this ({}){}. Write here only what is true for all of them; one customer's facts go on its own kinds.", if kinds.len() == 1 { "1 kind".to_string() } else { format!("{} kinds", kinds.len()) }, list, also))
     }
 
     fn describe_inner(&self, name: &str) -> Option<Json> {

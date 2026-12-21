@@ -39,7 +39,8 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
             return Err(format!("a space called '{}' already exists", id));
         }
         // what it builds on: spaces of this workspace (the page and the AI's routes check who opens them first)
-        if let Some(b) = builds_on.iter().find(|b| r.info(b.trim()).is_none() || crate::compose::beside(&ws.root.join(&id), b.trim()).is_none()) {
+        let archived = |b: &str| crate::workspace::is_archived(ws.root, b);
+        if let Some(b) = builds_on.iter().find(|b| r.info(b.trim()).is_none() || archived(b.trim()) || crate::compose::beside(&ws.root.join(&id), b.trim()).is_none()) {
             return Err(format!("nothing to build on: no space named '{}' beside it", b.trim()));
         }
     }

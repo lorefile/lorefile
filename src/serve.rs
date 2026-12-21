@@ -2270,13 +2270,15 @@ fn draft_fp(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fingerp
 /// Keep a person's draft view (after their save, so the next page load needs no compile).
 fn keep_view(ctx: &Ctx, space_id: &str, id: &str, draft: &crate::branch::Draft, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
     let (ont, report) = *kept.0;
-    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &draft.tip)));
+    // kept by the branch's tips in the bases it reads too (0.4.33)
+    let tips = format!("{}{}", draft.tip, crate::compose::branch_tips(&main.dir, id));
+    let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &tips)));
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(sd) = d.spaces.get_mut(space_id) {
         sd.tips.insert(id.to_string(), draft.tip.clone());
     }
     drop(d);
-    crate::mine::keep_page_view(&main.dir, &draft.branch, main.fp, &draft.tip, view.clone());
+    crate::mine::keep_page_view(&main.dir, &draft.branch, main.fp, &tips, view.clone());
     view
 }
 
@@ -2284,16 +2286,20 @@ fn keep_view(ctx: &Ctx, space_id: &str, id: &str, draft: &crate::branch::Draft, 
 fn view_for(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, main: Arc<Loaded>, draft: &str) -> Arc<Loaded> {
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
     let id = draft.to_string();
-    let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return main };
+    // none here: main, with each base read as their branch has it when they have one there (0.4.33)
+    let (Some(repo), Some(tip)) = (repo, tips.get(&id)) else { return crate::mine::bases_view(&main, &id).unwrap_or(main) };
     let branch = repo.refname(crate::branch::Kind::Draft, &id).map(|r| crate::branch::Repo::short(&r));
-    if let Some(v) = branch.as_ref().ok().and_then(|b| crate::mine::kept_view(&main.dir, b, main.fp, tip)) {
+    // kept by the branch's tips in the bases it reads too, and read with them (0.4.33)
+    let tips = format!("{}{}", tip, crate::compose::branch_tips(&main.dir, &id));
+    if let Some(v) = branch.as_ref().ok().and_then(|b| crate::mine::kept_view(&main.dir, b, main.fp, &tips)) {
         return v;
     }
-    let built = crate::branch::draft(&repo, &id).and_then(|d| d.ok_or_else(|| "the draft is gone".to_string())).and_then(|d| edit::check_many(&main.dir, &d.overrides()).map(|x| (d, x)).map_err(|e| format!("{:#}", e)));
+    let built = crate::branch::draft(&repo, &id).and_then(|d| d.ok_or_else(|| "the draft is gone".to_string())).and_then(|d| crate::compose::on_branch(&id, || edit::check_many(&main.dir, &d.overrides())).map(|x| (d, x)).map_err(|e| format!("{:#}", e)));
     match built {
         Ok((d, (ont, report))) => {
-            let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &d.tip)));
-            crate::mine::keep_page_view(&main.dir, &d.branch, main.fp, &d.tip, view.clone());
+            let tips = format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &id));
+            let view = Arc::new(main.overlay(ont, report, draft_fp(main.fp, &tips)));
+            crate::mine::keep_page_view(&main.dir, &d.branch, main.fp, &tips, view.clone());
             view
         }
         Err(e) => {
@@ -2672,8 +2678,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         };
     }
     // My branch (Part 4): the Publish screen's cards, the caller's own branch or (`draft=<id>`) one asked of them
-    if *method == Method::Get && path == "/api/draft/saves" {
-        return branch_saves(req, ctx, slot, space, spaces_root, name.as_deref(), on);
+    if *method == Method::Get && (path == "/api/draft/saves" || path == "/api/draft/save") {
+        return branch_saves(req, ctx, slot, space, spaces_root, name.as_deref(), on, path == "/api/draft/save");
     }
     if *method != Method::Post {
         return json_response(405, &json!({ "error": "method not allowed" }));
@@ -2904,7 +2910,8 @@ fn names_with(ont: &crate::ontology::Ontology, req: &Asked) -> Vec<String> {
 /// `GET /api/draft/saves`: a branch as the Publish screen shows it (My branch, Part 4): each save as a card,
 /// what the branch lets agents do that main doesn't ("Changes what agents may do"), and the warnings after it.
 /// `draft=<id>`: a branch whose person asked for a review, for the reviewer.
-fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, name: Option<&str>, on: bool) -> Resp {
+#[allow(clippy::too_many_arguments)]
+fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, name: Option<&str>, on: bool, one: bool) -> Resp {
     if !on {
         return json_response(200, &json!({ "on": false, "saves": [] }));
     }
@@ -2937,6 +2944,14 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         Ok((l, _)) => l,
         Err(e) => return json_response(500, &json!({ "error": format!("{:#}", e) })),
     };
+    // one save's changes (0.4.33): what changes a shared shape first, with before and after, then the rest
+    if one {
+        let sid = req.params.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
+        return match crate::mine::save_changes(&main, &repo, &d, &all, &sid) {
+            Ok(j) => json_response_private(200, &j),
+            Err(e) => json_response_private(404, &json!({ "error": e })),
+        };
+    }
     let mut cards = crate::mine::cards(&repo, &d, &all, &main.ont);
     // the person this page's caller says they are, too: a sign-in their full name spells is theirs (0.4.21), unless
     // another sign-in on this branch spells it as well
@@ -2960,7 +2975,18 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
             c["not_now"] = json!({ "by": crate::trust::who_said(&l.by), "at": l.at, "why": l.why });
         }
     }
-    let (lets, after) = match crate::mine::view(&main, &d, &all) {
+    let viewed = crate::mine::view(&main, &d, &all);
+    // how many shared shapes each save changes, from its files (0.4.33): light, the changes come with `/api/draft/save`
+    if let Ok((v, _)) = &viewed {
+        for c in cards.iter_mut() {
+            let files: Vec<&str> = c["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let n = v.ont.types.values().filter(|t| files.contains(&t.file.as_str()) && v.ont.shared_words(&t.name).is_some()).count();
+            if n > 0 {
+                c["shared"] = json!(n);
+            }
+        }
+    }
+    let (lets, after) = match viewed {
         Ok((v, _)) => (crate::review::lets_through(&main.ont, &v.ont, &crate::review::compare_whole(&main.ont, &v.ont)), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count())),
         Err(_) => (vec![], None),
     };

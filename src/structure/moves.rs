@@ -213,10 +213,10 @@ fn retarget_use(text: &str, wanted: &str, now: &str) -> Option<String> {
     (out != text).then(|| out.into_owned())
 }
 
-/// What a shared base split out says until Publish (0.4.32, a known gap): on the person's branch the old space reads
-/// the base as it is live, still without what moved, until both go live together.
+/// What a shared base split out says of the old space (0.4.32; since 0.4.33 a branch reads the person's own branch of
+/// each base, so the old space reads what moved on their branch at once).
 pub fn publish_to_finish(from: &str, base: &str) -> String {
-    format!("{} builds on {} now. Publish to finish: until you do, {} shows errors on your branch, since it reads {} as it is live, without them yet. Publish takes both live together.", from, base, from, base)
+    format!("{} builds on {} now on your branch, and reads them through it. Publish takes both live together.", from, base)
 }
 
 /// What a shared base split out builds on itself, said: " acme-base builds on shared-pack, which what moves needs."
@@ -224,12 +224,21 @@ fn base_builds_words(base: &str, needs: &[Yaml]) -> String {
     if needs.is_empty() {
         return String::new();
     }
-    format!(" {} builds on {}, which what moves needs.", base, needs.iter().map(use_label).collect::<Vec<_>>().join(" and "))
+    format!(" {} builds on {} too, since what moves needs it.", base, needs.iter().map(use_label).collect::<Vec<_>>().join(" and "))
 }
 
 /// The params a manifest declares or sets: their names.
 fn params_of(manifest: &str) -> Vec<String> {
     serde_yaml::from_str::<Yaml>(manifest).ok().and_then(|d| d.get("params").and_then(|p| p.as_mapping()).map(|m| m.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())).unwrap_or_default()
+}
+
+/// One `uses:` entry as a space's compiled ontology labels it: `space shared-pack`, `pack fivetran`.
+fn use_key(u: &Yaml) -> String {
+    match (u.get("space").and_then(|s| s.as_str()), u.get("pack").and_then(|s| s.as_str())) {
+        (Some(s), _) => format!("space {}", s.trim()),
+        (None, Some(p)) => format!("pack {}", p.trim()),
+        _ => String::new(),
+    }
 }
 
 /// One `uses:` entry, as people read it: `shared-pack`, `pack fivetran`.
@@ -796,7 +805,7 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
                 if as_base {
                     // what the base builds on itself, from what its save writes
                     let needs = p.steps.iter().filter(|s| s.space == id).flat_map(|s| s.files.iter()).find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.as_deref()).and_then(uses_of).unwrap_or_default();
-                    j["builds"] = json!(format!("{} will build on {} and read these through it. Every space built on {} reads what it holds, and so does each of their customer keys.{} After you accept, publish to finish: until then {} shows errors on your branch, since it reads {} as it is live.", from, id, id, base_builds_words(&id, &needs), from, id));
+                    j["builds"] = json!(format!("{} will build on {} and read these through it. Every space built on {} reads what it holds, and so does each of their customer keys.{}", from, id, id, base_builds_words(&id, &needs)));
                 }
                 Ok(j)
             })
@@ -905,6 +914,12 @@ fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &
 /// `plan_move` once both spaces are read: the old home `vf`, the new one `vt`.
 #[allow(clippy::too_many_arguments)]
 fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str, vf: &View, vt: &View, how: &How) -> Result<Planned, String> {
+    // each check of a space reads its bases as the person does: with their branch of each (0.4.33)
+    crate::compose::on_branch(who.draft, || plan_between_in(ws, who, items, from, to, vf, vt, how))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str, vf: &View, vt: &View, how: &How) -> Result<Planned, String> {
     if let Some(s) = vt.ont.newer_refusal().or_else(|| vf.ont.newer_refusal()) {
         return Err(s);
     }
@@ -1079,7 +1094,9 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
         let old_text = vf.text(manifest_rel(vf)).unwrap_or_default();
         let all = uses_of(&old_text).unwrap_or_default();
         let declared = params_of(&old_text);
-        let named: Vec<String> = declared.iter().filter(|p| to_files.iter().any(|(f, t)| f != "ontology.yaml" && t.as_deref().is_some_and(|t| t.contains(&format!("{{{{{}}}}}", p))))).cloned().collect();
+        // `{{p}}`, `{{ p }}` too (0.4.33)
+        let names_param = |t: &str, p: &str| t.match_indices("{{").any(|(i, _)| t[i + 2..].split("}}").next().is_some_and(|inner| inner.trim() == p));
+        let named: Vec<String> = declared.iter().filter(|p| to_files.iter().any(|(f, t)| f != "ontology.yaml" && t.as_deref().is_some_and(|t| names_param(t, p)))).cloned().collect();
         let laid = |files: &Files, uses: &[Yaml]| -> Files {
             let mut files = files.clone();
             let man = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(|| vt.text("ontology.yaml")).unwrap_or_default();
@@ -1131,7 +1148,9 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
         let internal = crate::workspace::internal(ws.root).unwrap_or_default();
         for u in &base_needs {
             let label = use_label(u);
-            if u.get("space").and_then(|s| s.as_str()).is_some_and(|s| internal.iter().any(|i| i == s.trim())) {
+            // internal itself, or through a space it builds on (0.4.33)
+            let reads_internal = |s: &str| internal.iter().any(|i| i == s) || crate::workspace::reads_internal(ws.root, s).ok().flatten().is_some();
+            if u.get("space").and_then(|s| s.as_str()).is_some_and(|s| reads_internal(s.trim())) {
                 return Err(format!("In {}, after the move: it would build on {}, which is internal, since what moves needs it, and no customer key reads a space built on an internal one. Leave what needs {} in {}, or split without it. (nothing was written)", to, label, label, from));
             }
             // a base's own bases are filled with its own params: one the old space gives a value would be read with
@@ -1140,6 +1159,18 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             let given: Vec<&String> = theirs.iter().filter(|p| declared.contains(p)).collect();
             if !given.is_empty() {
                 return Err(format!("In {}, after the move: it would build on {}, which what moves needs, and read it with {}'s own default for {}, not {}'s value. Leave what needs {} in {}, or split without it. (nothing was written)", to, label, label, given.iter().map(|p| format!("`{}`", p)).collect::<Vec<_>>().join(", "), from, label, from));
+            }
+        }
+        // a definition two bases bring, which a base the old space keeps wins today, would be read from the one that
+        // moves under the new base instead, since that base comes first: said, never done quietly (0.4.33)
+        for o in vf.ont.overrides.iter().filter(|o| o.between_bases) {
+            let winner = vf.ont.layer_of(&o.file).map(|l| vf.ont.listed_base(&l)).unwrap_or_default();
+            let shadowed = vf.ont.listed_base(&o.from);
+            let moves_under = base_needs.iter().any(|u| use_key(u) == shadowed);
+            let stays = all.iter().any(|u| use_key(u) == winner) && !base_needs.iter().any(|u| use_key(u) == winner);
+            if moves_under && stays {
+                let name = o.name.split('=').next().unwrap_or(&o.name);
+                return Err(format!("In {}, after the move: {} reads the {} {} from {} today, and would read {}'s instead, since {} would come first, through {}. Record the one to keep in {}'s `overrides:`, or split without what needs {}. (nothing was written)", to, from, o.kind, name, winner, shadowed, shadowed, to, from, shadowed));
             }
         }
         to_files = laid(&to_files, &base_needs);
@@ -1180,10 +1211,12 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             // an entity that leaves is taken off this space's area lists; one that stays as a stub keeps its place (S17)
             let gone: Vec<String> = found.iter().filter(|(k, n, _)| k == "entity" && !stub(k, n)).map(|(_, n, _)| n.clone()).collect();
             if !gone.is_empty() {
-                let man = out.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(|| vf.text("ontology.yaml")).unwrap_or_default();
+                // the space's manifest by its own name, `ontology.yml` too (0.4.33)
+                let rel = manifest_rel(vf);
+                let man = out.iter().find(|(f, _)| f == rel).and_then(|(_, t)| t.clone()).or_else(|| vf.text(rel)).unwrap_or_default();
                 if let Some(t) = crate::patch::unlisted(&vf.ont, &man, &gone) {
-                    out.retain(|(f, _)| f != "ontology.yaml");
-                    out.push(("ontology.yaml".into(), Some(t)));
+                    out.retain(|(f, _)| f != rel);
+                    out.push((rel.into(), Some(t)));
                 }
             }
             Ok(out)

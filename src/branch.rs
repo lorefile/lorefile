@@ -331,6 +331,8 @@ pub fn rebase_rest(repo: &Repo, kind: Kind, id: &str, old: &str, files: &[(Strin
 pub struct Draft {
     /// `drafts/vinay`
     pub branch: String,
+    /// The person's id it was asked by (`vinay`): the same in every space, so a base's branch of theirs is found by it.
+    pub id: String,
     pub refname: String,
     pub tip: String,
     /// Where the draft meets `main`: what its changes are measured from.
@@ -389,7 +391,7 @@ pub fn draft(repo: &Repo, id: &str) -> Result<Option<Draft>, String> {
     let rows = history::current().log(&repo.top, &history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, How::Plumb)?;
     let (last, author) = rows.first().map(|e| (e.at.clone(), e.author.clone())).unwrap_or_default();
     let since = rows.last().map(|e| e.at.clone()).unwrap_or_default();
-    Ok(Some(Draft { branch: Repo::short(&refname), refname, tip, base, head, files, changes: rows.len(), since, last, author }))
+    Ok(Some(Draft { branch: Repo::short(&refname), id: id.to_string(), refname, tip, base, head, files, changes: rows.len(), since, last, author }))
 }
 
 /// The spaces that hold a draft under this name: whoever is given the name is given the draft.

@@ -201,6 +201,54 @@ pub fn built_on(root: &Path) -> Vec<PathBuf> {
 }
 
 thread_local! {
+    /// A person's branch being read (its id, `drafts/<id>`), 0.4.33: a space beside this one that it builds on is read
+    /// with that person's branch of it laid over main, when it has one, as the space itself is. So what a person's
+    /// branch moved into a base (a shared base split out) is read where it went, before Publish too.
+    static BRANCH: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What `f` gives when a person's branch (`id`) is read: each base beside the space is read with their branch of it.
+pub fn on_branch<T>(id: &str, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<String>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            let was = self.0.take();
+            BRANCH.with(|b| *b.borrow_mut() = was);
+        }
+    }
+    let was = BRANCH.with(|b| b.borrow_mut().replace(id.to_string()));
+    let _back = Back(was);
+    f()
+}
+
+/// The tips of a person's branch (`id`) in each space beside `dir` it builds on, as one text (empty when none has one):
+/// a view of their branch kept by its own tip is kept by these too, so a save in a base reaches what builds on it.
+pub fn branch_tips(dir: &Path, id: &str) -> String {
+    let mut out = String::new();
+    for d in base_dirs(dir) {
+        let Some(top) = d.parent() else { continue };
+        let tip = crate::branch::Repo::of(&d, top).ok().flatten().and_then(|r| r.refname(crate::branch::Kind::Draft, id).ok().and_then(|n| r.tip(&n).ok().flatten()));
+        if let Some(t) = tip {
+            out.push(':');
+            out.push_str(&t);
+        }
+    }
+    out
+}
+
+/// A base's files with a person's branch of it laid over them, when one is being read (`on_branch`) and it has one.
+fn branch_of_base(dir: &Path, files: &mut Vec<(String, String)>) {
+    let Some(id) = BRANCH.with(|b| b.borrow().clone()) else { return };
+    let Some(top) = dir.parent() else { return };
+    let Ok(Some(repo)) = crate::branch::Repo::of(dir, top) else { return };
+    let Ok(Some(d)) = crate::branch::draft(&repo, &id) else { return };
+    let yaml = |rel: &str| (rel.ends_with(".yaml") || rel.ends_with(".yml")) && rel != "trust.yaml" && rel != "people.yaml" && !rel.split('/').any(|p| p == "data" || p == "target" || p.starts_with('.'));
+    files.retain(|(rel, _)| !d.files.iter().any(|(f, _)| f == rel));
+    files.extend(d.files.iter().filter(|(rel, _)| yaml(rel)).filter_map(|(rel, t)| t.clone().map(|t| (rel.clone(), t))));
+    files.sort_by(|x, y| Path::new(&x.0).cmp(Path::new(&y.0)));
+}
+
+thread_local! {
     /// The space a change is being tried on, and its files as the change leaves them (`as_if`).
     static AS_IF: std::cell::RefCell<Option<(PathBuf, crate::loader::Overrides)>> = const { std::cell::RefCell::new(None) };
 }
@@ -272,6 +320,8 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
                     files.push((rel, t));
                 }
             }
+            // a person's branch of the base, when theirs is being read (0.4.33); a change tried on it (`as_if`) over that
+            branch_of_base(&dir, &mut files);
             AS_IF.with(|a| {
                 let a = a.borrow();
                 let Some((_, over)) = a.as_ref().filter(|(root, _)| dir.canonicalize().is_ok_and(|d| d == *root)) else { return };
