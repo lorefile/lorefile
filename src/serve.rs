@@ -6663,8 +6663,9 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         let resp = match method {
             Method::Get => {
                 let mut j = reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me);
-                // which space is internal: told to the workspace's owner only (0.4.29), now in the switcher too
-                if matches!(req.me, Me::Owner | Me::Nobody) {
+                // which space is internal: told to the workspace's owner only (0.4.29), now in the switcher too, and to
+                // whoever owns every space as the owner does, as an app's own sign-in passes its workspace's owner (0.4.32)
+                if matches!(req.me, Me::Owner | Me::Nobody) || req.reach(ctx).owns_every_space() {
                     let marked = crate::workspace::internal(&ctx.root).unwrap_or_default();
                     for s in j["spaces"].as_array_mut().into_iter().flatten() {
                         if s["id"].as_str().is_some_and(|id| marked.iter().any(|m| m == id)) {

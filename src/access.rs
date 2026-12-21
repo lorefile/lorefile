@@ -115,6 +115,13 @@ impl Reach {
         self.open_as(id).is_some() && !self.is_archived(id)
     }
 
+    /// Whether it owns every space, as the workspace's owner does: Owner of every space, with no list of its own. An
+    /// app's own sign-in passes the workspace's owner so (0.4.32): what the owner alone is told on the page, such as
+    /// which space is internal, is told to it too.
+    pub fn owns_every_space(&self) -> bool {
+        self.list.is_none() && self.access.every_role() == Some(Role::Owner)
+    }
+
     /// Whether it may make a new space (decision 14): the workspace's owner, and a person set to every space as
     /// Editor or Owner; nobody limited to some spaces.
     pub fn may_make_space(&self) -> bool {

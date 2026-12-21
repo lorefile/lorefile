@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.32 (2026-12-21)
+
+**The space switcher's "internal" tag shows for an app's workspace owner too.** 0.4.31 showed it to the workspace's owner on Lorefile's own login only. An app that runs Lorefile with its own sign-in (`ServeOptions::identify`) passes its workspace's owner as Owner of every space, and that owner never saw the tag. Now whoever owns every space, as the owner does, sees it. The file format is still 5, no check's verdict changes, and no warning is added.
+
+```
+BEFORE (0.4.31, a hosted workspace's owner)        AFTER
+stellaheystella · 14 entities · main space         stellaheystella · 14 entities · main space · internal
+```
+
+### Upgrading from 0.4.31
+
+- **`GET /api/spaces`** gives each space's `internal` to the owner on the login, as before, and now also to a caller who is Owner of every space with no list of its own. That is an app's caller passed `Access::every(Role::Owner)`, or a person on the team set to every space as Owner. Nobody with less is told, as before.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The known issues of 0.4.31 still hold.
+
 ## 0.4.31 (2026-12-21)
 
 **W195 sees a customer's tables made into kinds.** When an AI makes one customer's tables into kinds of a shared entity (the 0.4.14 way: `GlobexSpendMetaState` extends `DailySpend`, each on its own table), W195 now counts them, and asks the user who reads them. Until now it skipped every kind, so a space that mixed the business's own records with one customer's twelve tables showed 0 warnings, and an AI advised keeping one space, even where that customer was to read its own definitions through a customer key. Two more things that the same AI tripped on: `validate` asked about `split_space` answered "unknown action", and a split was checked only when a person accepted it. And **Look first**: an AI's suggested move, split or merge can be looked at before it is accepted, as an ordinary suggestion can. A real split also showed three things a person had to tidy by hand afterwards; a move and a split now do them. And an AI tidying a space after it can now do the four things it had to refuse. And **the space switcher** shows the workspace, how its spaces relate, and what waits in each. Also four small fixes that 0.4.30's reviews found. The file format is still 5, no check's verdict changes, and one warning is added (W196).
