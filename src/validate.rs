@@ -1747,6 +1747,9 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
     space_layout_named(ont, r, &own, &named, by_word, &is_kind);
 }
 
+/// A word, folded → (as written, the kinds that start with it), for one shape (W197).
+type WordKinds = indexmap::IndexMap<String, (String, Vec<usize>)>;
+
 /// W197 (0.4.33): a shared shape, an entity other entities here are kinds of, whose text (its description, or a field's)
 /// names one customer: a word that starts the names of two or more of its kinds and that W195 counts as a name
 /// (`plain_words`, `NameUse`). Every kind reads that text, and once the shape is in a shared base every customer does.
@@ -1788,7 +1791,7 @@ fn shared_shape_names(ont: &Ontology, r: &mut Report) {
         let n = w.chars().count();
         (n >= 3 && w.chars().next().is_some_and(char::is_alphabetic)).then(|| (folded_name(w), name.chars().take(n).collect()))
     };
-    let mut per_shape: Vec<(String, indexmap::IndexMap<String, (String, Vec<usize>)>)> = Vec::new();
+    let mut per_shape: Vec<(String, WordKinds)> = Vec::new();
     let mut words: HashSet<String> = HashSet::new();
     for (shape, ks) in &kinds {
         let mut by: indexmap::IndexMap<String, (String, Vec<usize>)> = indexmap::IndexMap::new();
@@ -1847,7 +1850,18 @@ fn customer_space(ont: &Ontology) -> bool {
     let Some(top) = ont.root.parent() else { return false };
     let id = ont.root.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
     let others = std::fs::read_dir(top).map(|rd| rd.flatten().any(|e| e.file_name().to_str() != Some(id.as_str()) && crate::spaces::has_manifest(&e.path()))).unwrap_or(false);
-    others && !crate::space_list::read(top).map(|l| l.internal().any(|i| *i == id)).unwrap_or(false)
+    others && !marked_internal(top, &id)
+}
+
+/// Whether the workspace at `top` marks the space `id` internal (W197); a build without the server keeps no such list.
+#[cfg(feature = "serve")]
+fn marked_internal(top: &std::path::Path, id: &str) -> bool {
+    crate::space_list::read(top).map(|l| l.internal().any(|i| i == id)).unwrap_or(false)
+}
+
+#[cfg(not(feature = "serve"))]
+fn marked_internal(_top: &std::path::Path, _id: &str) -> bool {
+    false
 }
 
 /// Whether every other space beside this one has `word` in its folder's name (W197: the business's, never a customer's).
@@ -1979,7 +1993,7 @@ fn space_layout_named(ont: &Ontology, r: &mut Report, own: &[&crate::schema::Typ
     by_word.retain(|_, v| v.len() >= 2);
     // and written as a name somewhere in the space (`GateAssignment` beside "one gate assignment" is not a customer's)
     let words: HashSet<String> = by_word.keys().cloned().collect();
-    let used = NameUse::of(ont, &set, &own, &hidden, &words);
+    let used = NameUse::of(ont, &set, own, &hidden, &words);
     by_word.retain(|w, v| used.names_someone(w, v.iter().map(|&i| own[i]), ont));
     if by_word.is_empty() {
         return;
