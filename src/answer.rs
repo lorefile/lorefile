@@ -46,6 +46,14 @@ pub const MAX_QUESTION: usize = 1_000;
 pub const MAX_USES: usize = 50;
 pub const MAX_USE: usize = 200;
 
+/// The parts of a missing piece's `add` that tell an AI to save something or open the page. A customer key does neither:
+/// it is told the answer without them (`mcp::Server::for_customer`, the 0.4.30 ontology review).
+pub const SAVE_TERM: &str = ", then save it: add_term, or add_metric if it is a number.";
+pub const FIND_ROWS: &str = " Ask where its rows live, then set_source.";
+pub const FIND_COLUMN: &str = " Ask which column holds it, then set_source with `columns`.";
+pub const SAVE_METRIC: &str = " If people ask this often, save a metric (add_metric).";
+pub const SETTLED_ON_PAGE: &str = "A person settles this on the page, under Needs you.";
+
 // ---------------------------------------------------------------------------
 // Matching a known question
 // ---------------------------------------------------------------------------
@@ -446,7 +454,7 @@ fn cover(ont: &Ontology, question: &str, ask: &Ask) -> (Vec<Json>, Vec<Missing>,
                     [one] => format!("what {one} means"),
                     many => format!("what {} mean", and_words(many)),
                 };
-                missing.push(Missing { json: json!({ "what": "nothing_named", "words": unnamed, "add": format!("Ask the user {what} here, then save it: add_term, or add_metric if it is a number.") }), hard: true });
+                missing.push(Missing { json: json!({ "what": "nothing_named", "words": unnamed, "add": format!("Ask the user {what} here{SAVE_TERM}") }), hard: true });
             }
             "words"
         }
@@ -489,7 +497,7 @@ fn cover(ont: &Ontology, question: &str, ask: &Ask) -> (Vec<Json>, Vec<Missing>,
     for e in &entities {
         let Some(t) = ont.types.get(e) else { continue };
         match t.source.as_ref() {
-            None if t.instances.is_empty() && !t.is_where_kind() => missing.push(Missing { json: json!({ "what": "no_data", "on": e, "add": format!("No source feeds {e}. Ask where its rows live, then set_source.") }), hard: true }),
+            None if t.instances.is_empty() && !t.is_where_kind() => missing.push(Missing { json: json!({ "what": "no_data", "on": e, "add": format!("No source feeds {e}.{FIND_ROWS}") }), hard: true }),
             Some(b) => {
                 let status = ont.sources.get(b.connection.trim()).and_then(|s| s.status.as_deref()).unwrap_or("live").trim().to_lowercase();
                 if status == "proposed" || status == "planned" {
@@ -501,14 +509,14 @@ fn cover(ont: &Ontology, question: &str, ask: &Ask) -> (Vec<Json>, Vec<Missing>,
     }
     for (e, f) in ask.no_column.iter().filter(|(e, _)| entities.contains(e)) {
         if hits.iter().any(|(_, h)| *h == Hit::Field(e.clone(), f.clone())) {
-            missing.push(Missing { json: json!({ "what": "no_column", "on": format!("{e}.{f}"), "add": format!("No column feeds {e}.{f}: it reads as empty in every row. Ask which column holds it, then set_source with `columns`.") }), hard: true });
+            missing.push(Missing { json: json!({ "what": "no_column", "on": format!("{e}.{f}"), "add": format!("No column feeds {e}.{f}: it reads as empty in every row.{FIND_COLUMN}") }), hard: true });
         }
     }
     // a question that asks for a number, and no metric: said softly
     let words: Vec<String> = crate::task::task_words(question);
     let asks_number = words.iter().any(|w| NUMBER_WORDS.contains(&w.as_str())) || (question.to_lowercase().contains("how many") && entities.is_empty());
     if asks_number && metrics.is_empty() && by == "words" {
-        missing.push(Missing { json: json!({ "what": "no_metric", "add": "No metric matched. A count of rows may do. If people ask this often, save a metric (add_metric)." }), hard: false });
+        missing.push(Missing { json: json!({ "what": "no_metric", "add": format!("No metric matched. A count of rows may do.{SAVE_METRIC}") }), hard: false });
     }
     // open questions on what is reached
     for row in &settle {
@@ -521,7 +529,7 @@ fn cover(ont: &Ontology, question: &str, ask: &Ask) -> (Vec<Json>, Vec<Missing>,
             _ => false,
         });
         if (on_entity && field_ok) || on_metric {
-            missing.push(Missing { json: json!({ "what": "open_question", "on": row.name, "question": row.statement, "asked_of": crate::trust::who_said(&row.by), "add": "A person settles this on the page, under Needs you." }), hard: true });
+            missing.push(Missing { json: json!({ "what": "open_question", "on": row.name, "question": row.statement, "asked_of": crate::trust::who_said(&row.by), "add": SETTLED_ON_PAGE }), hard: true });
         }
     }
     // retired, then not reviewed and past review (soft)

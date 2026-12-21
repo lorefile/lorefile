@@ -333,7 +333,9 @@ pub(crate) fn same_token(given: &str, want: &str) -> bool {
 
 fn bearer(req: &Asked) -> Option<String> {
     let v = header_value(req, "Authorization")?;
-    let (scheme, rest) = v.trim().split_once(' ')?;
+    // the scheme ends at any white space, a tab as well as a space (the 0.4.30 security review, N5): `Bearer<TAB>key`
+    // is a bearer too, so a page write that carries one is refused as M5 says
+    let (scheme, rest) = v.trim().split_once(|c: char| c.is_ascii_whitespace())?;
     scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim().to_string())
 }
 
@@ -4936,7 +4938,15 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
     let no_space = |id: &str| json_response_private(404, &json!({ "error": format!("no space named '{}'", id) }));
     let tools_of = |b: &Json| -> Vec<String> { b.get("tools").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let rows = || -> Vec<tokens::Row> { tokens::list(&ctx.root).unwrap_or_default().into_iter().filter(|r| r.kind == Some("customer") && r.spaces.as_ref().and_then(|s| s.first()).is_some_and(|s| reaches(s))).collect() };
-    let row_json = |r: &tokens::Row| json!({ "name": r.name, "space": r.spaces.as_ref().and_then(|s| s.first()), "tools": r.tools.as_deref().map(|t| t.split(',').collect::<Vec<_>>()), "made_by": r.made_by, "made_at": r.created, "last_used": r.last_used });
+    // a key-making key is told which keys it made, never who made the others: another key-making key's name, or the
+    // owner's (the 0.4.30 security review, N4)
+    let made_by_of = |r: &tokens::Row| -> Option<String> {
+        match maker {
+            Some(g) if r.made_by.as_deref() != Some(g.name.as_str()) => r.made_by.as_ref().map(|_| crate::keys::SOMEONE_ELSE.to_string()),
+            _ => r.made_by.clone(),
+        }
+    };
+    let row_json = |r: &tokens::Row| json!({ "name": r.name, "space": r.spaces.as_ref().and_then(|s| s.first()), "tools": r.tools.as_deref().map(|t| t.split(',').collect::<Vec<_>>()), "made_by": made_by_of(r), "made_at": r.created, "last_used": r.last_used });
     let space_of = |asked: &str| -> Result<String, Resp> {
         // a space made since the server started: looked for again before giving up
         let found = lock(reg).resolve(Some(asked.trim()));
@@ -5013,7 +5023,7 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
             Some(r) => {
                 let space = r.spaces.as_ref().and_then(|s| s.first()).cloned().unwrap_or_default();
                 let tools: Vec<String> = r.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
-                match crate::keys::preview(&ctx.root, &space, &tools, Some(&r.name), r.made_by.as_deref(), asker) {
+                match crate::keys::preview(&ctx.root, &space, &tools, Some(&r.name), made_by_of(&r).as_deref(), asker) {
                     Ok(mut sees) => {
                         sees["made_at"] = json!(r.created);
                         sees["last_used"] = json!(r.last_used);

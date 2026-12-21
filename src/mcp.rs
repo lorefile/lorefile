@@ -2226,12 +2226,35 @@ impl<'a> Server<'a> {
     /// person could allow it or where to ask for one, as nothing anybody does changes that.
     fn for_customer(mut r: Json) -> Json {
         const ASK: &str = "Ask with include_private: true on a local connection.";
+        // what a person does on the page, or an AI saves, said to a key that does neither (the 0.4.30 ontology review):
+        // the History line, `releases` with no history, and `can_answer`'s missing pieces
+        let reworded: [(&str, &str); 8] = [
+            (crate::edit::UNDO_ON_PAGE, ""),
+            (crate::edit::START_ON_PAGE, ""),
+            (crate::releases::NO_HISTORY, crate::releases::NO_HISTORY_READER),
+            (crate::answer::SAVE_TERM, "."),
+            (crate::answer::FIND_ROWS, ""),
+            (crate::answer::FIND_COLUMN, ""),
+            (crate::answer::SAVE_METRIC, ""),
+            (crate::answer::SETTLED_ON_PAGE, "A person has yet to settle this."),
+        ];
         for c in r["content"].as_array_mut().into_iter().flatten() {
             let Some(t) = c["text"].as_str() else { continue };
             if t == PRIVATE_REFUSED {
                 c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
-            } else if t.contains(ASK) || t.contains(crate::private::MAYBE_PRIVATE) {
-                c["text"] = json!(t.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition."));
+                continue;
+            }
+            let mut said = t.to_string();
+            if said.contains(ASK) || said.contains(crate::private::MAYBE_PRIVATE) {
+                said = said.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition.");
+            }
+            for (from, to) in reworded {
+                if said.contains(from) {
+                    said = said.replace(from, to);
+                }
+            }
+            if said != t {
+                c["text"] = json!(said);
             }
         }
         r
@@ -5517,7 +5540,12 @@ impl Hub<'_> {
                         }
                         ok(r)
                     }
-                    Err(e) => ok(note(self, Server::text(e, true))),
+                    // an answer that never reached a tool (a release asked of a space with no history) is worded for a
+                    // customer key as the tool's own are
+                    Err(e) => {
+                        let r = Server::text(e, true);
+                        ok(note(self, if customer { Server::for_customer(r) } else { r }))
+                    }
                 }
             }
             "resources/list" => {

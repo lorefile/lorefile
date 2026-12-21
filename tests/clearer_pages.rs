@@ -111,19 +111,43 @@ impl Drop for Server {
     }
 }
 
+/// The program, serving `root` on a free port. A port picked here is free only for a moment: another test of this file
+/// can take it before the program does (0.4.29's CI run: "Connection refused" three seconds in). So the program counts
+/// as up only once it answers HTTP itself, and one that stops (its port was taken) starts again on another.
 fn serve(root: &Path) -> Server {
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-    let child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
-        .args(["serve", "--dir", root.to_str().unwrap(), "--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--allow-edit", "--no-auth"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while Instant::now() < deadline && TcpStream::connect(("127.0.0.1", port)).is_err() {
-        std::thread::sleep(Duration::from_millis(50));
+    for _ in 0..5 {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile"))
+            .args(["serve", "--dir", root.to_str().unwrap(), "--host", "127.0.0.1", "--port", &port.to_string(), "--no-examples", "--allow-edit", "--no-auth"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if answers(port) {
+                return Server { child, port };
+            }
+            assert!(Instant::now() < deadline, "the server never answered on port {}", port);
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
-    Server { child, port }
+    panic!("the server stopped five times: no free port");
+}
+
+/// Whether the program answers on `port`: an HTTP status line, not only a connection another test's listener took.
+fn answers(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect(("127.0.0.1", port)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let asked = format!("GET /api/auth HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", port);
+    if s.write_all(asked.as_bytes()).is_err() {
+        return false;
+    }
+    let mut first = [0u8; 12];
+    s.read_exact(&mut first).is_ok() && first.starts_with(b"HTTP/1.1 ")
 }
 
 fn http(port: u16, method: &str, path: &str, body: Option<&Json>) -> Json {

@@ -3333,6 +3333,11 @@ fn is_ssh_address(url: &str) -> bool {
     }
 }
 
+/// The History line's words about the page, which a customer key never reads: it is told the line without them
+/// (`mcp::Server::for_customer`, the 0.4.30 ontology review).
+pub const UNDO_ON_PAGE: &str = "; a person can see and undo them on the History page";
+pub const START_ON_PAGE: &str = " (a person can start it in the web page, Settings)";
+
 /// One line for an agent: "History: on, 14 changes, last: Described Order.basket (2 hours ago)."
 pub fn history_line(root: &Path, spaces_root: &Path) -> String {
     let unknown = || format!("History: unknown right now: git did not answer within {}, so Lorefile asks it again in {}. Until it answers, a change that would be committed is refused and nothing is written.", secs_words(git_wait()), secs_words(git_retry()));
@@ -3345,10 +3350,10 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
             if history::silent_about(&repo) {
                 return unknown();
             }
-            format!("History: on, {} change{}{}. Every accepted change is a commit; a person can see and undo them on the History page. Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) })
+            format!("History: on, {} change{}{}. Every accepted change is a commit{}. Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) }, UNDO_ON_PAGE)
         }
         Home::Other(repo) => format!("History: kept by the repository at {}, outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.", repo.display()),
-        Home::Nowhere => "History: off, no repository yet (a person can start it in the web page, Settings).".into(),
+        Home::Nowhere => format!("History: off, no repository yet{}.", START_ON_PAGE),
         Home::NoGit => "History: off (git not found on this machine).".into(),
         Home::Unknown => unknown(),
         Home::Unreadable(why) => why,

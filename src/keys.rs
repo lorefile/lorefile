@@ -13,6 +13,10 @@ use crate::workspace;
 use serde_json::{json, Value as Json};
 use std::path::Path;
 
+/// Who made a customer key, as a key-making key is told it for a key it did not make: never another key-making key's
+/// name, or the owner's (the 0.4.30 security review, N4).
+pub const SOMEONE_ELSE: &str = "someone else";
+
 /// Who asks about a key: the workspace's owner (the command line, the library, the page) is told which internal space a
 /// space builds on; a key-making key, and a key itself, never: to them it is "a space marked internal", and they read
 /// nothing else of it (the 0.4.29 security review, S4).

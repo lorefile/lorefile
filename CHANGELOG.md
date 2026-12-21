@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.4.31 (2026-12-21)
+
+Four small fixes that 0.4.30's three reviews found. The file format is still 5, and no check's verdict changes.
+
+```
+BEFORE (0.4.30)                                          AFTER
+a key-making key reads GET /api/keys:                    "made_by": "someone else"
+  "made_by": "partner-maker" (another key-making key's)    (its own keys still carry its own name)
+Authorization: Bearer<TAB>lft_… beside the owner's       a bearer: the page write is refused (403),
+  cookie: read as no bearer, the write went through        as with a space
+a customer key's summary: "History: off, no repository   "History: off, no repository yet."
+  yet (a person can start it in the web page, Settings)."
+```
+
+### Upgrading from 0.4.30
+
+- **A key-making key reads who made only its own customer keys.** On `GET /api/keys` and `GET /api/keys/<name>`, the `made_by` of a key that another key-making key made, or that the owner made on the page, reads `"someone else"` to it, and the preview's line "(made by someone else)". It still lists every customer key of its spaces, and its own keys carry its own name. The owner reads every name, as before. This was 0.4.30's known issue "One key-making key reads another's name".
+- **`Authorization: Bearer` followed by a tab** (or any white space) is a bearer. It is read as the key, as with a space, and a page write that carries one is refused, as every page write with a bearer has been since 0.3.6. In 0.4.30 it was read as no bearer at all, so the owner's cookie beside it went through. Nothing was let in that the cookie alone doesn't let in.
+- **A customer key is never told to save something or to open Settings.** It never writes and never opens the page. Every other caller is told as before.
+  - `summary`'s History line leaves out "(a person can start it in the web page, Settings)" and "a person can see and undo them on the History page".
+  - `releases` on a space with no history, and a read at a release there, say "This space has no history of its own, so it has no releases." in place of "Start history first (Settings › History)".
+  - `can_answer`'s missing pieces leave out "then save it: add_term, or add_metric", "then set_source", and "save a metric (add_metric)". An open question says "A person has yet to settle this." in place of "A person settles this on the page, under Needs you."
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The two bucket windows of 0.4.30 still hold: a key-making key made on one server of a bucket, and one revoked there.
+- The known issues of 0.4.29 still hold.
+
 ## 0.4.30 (2026-12-20)
 
 **A key-making key from the page** (experimental). The owner can now make and revoke the key that a business's own server uses to make customer keys, over HTTP, as the spec's Part 3.2 says ("or on the page: Settings › Connections, the owner only"). Until now it was made only from the command line or the library, so the owner of a workspace on a host with no command line (an app that runs Lorefile on a serverless platform) could make customer keys by hand but never let their own server make them. The file format is still 5, and no check's verdict changes.
