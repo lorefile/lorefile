@@ -114,7 +114,7 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys. ", s.space, s.new_space, s.new_space) } else { String::new() }),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys.", s.space, s.new_space, s.new_space) } else { String::new() }),
         });
         Server::text(Server::pretty(&answer), false)
     }

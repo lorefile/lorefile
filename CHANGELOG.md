@@ -14,32 +14,35 @@ Publish → 0 errors                                    Publish → 0 errors
   - On the page, through your AI (My branch), in a save's "After this", on the card of a branch that changes spaces, and when a move or a split is planned.
   - It applies even where you have no saves in the space itself, only in a base it builds on.
   - A view kept by your branch's tip is kept by your tips in its bases too, so a save in a base reaches what builds on it at once.
-  - Nobody else's view changes: they read main until you publish.
+  - Nobody else's view changes: they read main until you publish. A reviewer reads your branch of this space against each base as it is live, which is what Accept publishes.
+  - Checks still answer from main (decision 8): an AI's `validate`, `check` and `constraints_for` give main's verdict, with your branch's beside it, when its view reads your unpublished branch of a base, even with no saves in the space itself.
+  - Publishing one space alone is refused first, saying why, when it needs your unpublished change in a base: "This reads your unpublished changes in acme-base: publish that first, or both". Its Publish screen says so too.
   - 0.4.32's "Publish to finish: until then it shows errors" goes from the split's answer, Look first, the page and `summary`, since there are none now.
-- **W197: a shared shape names one customer** (a warning). A shared shape is an entity other entities here are kinds of. It fires when the shape's description, or a field's, names a word that two or more of its kinds start with, and that is a customer's name. That is the word a customer's space is named after (`client-globex` → Globex), or one W195 counts as a name. It stays quiet for:
+- **W197: a shared shape names one customer** (a warning). A shared shape is an entity other entities here are kinds of. It fires when the shape's description, or a field's, names a word that two or more of its kinds start with, and that is a customer's name. That is the word a customer's space is named after (`client-globex` → Globex, in a space that is one of several and not internal), or one W195 counts as a name. It stays quiet for:
   - plain words and systems ("Shopify spend");
+  - the business's own name ("our Lumen", "Lumen's own"), and a one-space workspace named after it;
   - a word in the shape's own name;
-  - a private kind, which it never names.
+  - a private kind, which it never names, and a private field, whose text it never quotes.
 
   It shows in Needs you, in a save's "After this", and in the AI's answer, so the AI fixes it in the same turn. A shape from a base says to fix it there.
 
   ```
   DailySpend is shared: 6 kinds of it start with Globex (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, …).
-  Its text names Globex: "Globex's spend tables, one row per day…". A shared shape says what is true for every
-  customer: put Globex's own on its kinds. It comes from acme-base: fix it there.
+  Its description names Globex: "Globex's spend tables, one row per day…". A shared shape says what is true of every
+  kind (every customer's, brand's or store's): put Globex's own on its kinds. It comes from acme-base: fix it there.
   ```
 - **An AI is told who reads a shared shape:**
-  - `describe` (and `describe {yaml: true}`) of a shared shape gains `shared` (experimental): "6 kinds read this (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, … 3 shown), and every space built on acme-base. Write here only what is true for all of them; one customer's facts go on its own kinds."
+  - `describe` (and `describe {yaml: true}`) of a shared shape gains `shared` (experimental): "6 kinds read this (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, … 3 shown), and every space built on acme-base. Write here only what is true of all of them; what is true of only one goes on that kind." A customer key is never told it.
   - In a base, where the kinds aren't visible, it says "Every space built on acme-base reads this."
-  - A `propose_patch` that changes a shared shape's description, fields or key carries the same sentence, once a save.
+  - A `propose_patch` that changes a shared shape's description, fields, key, rows, decisions or links carries the same sentence, once for each shape a save changes.
 - **A Publish screen you can scan:**
   - A save that changes a shared shape is tagged ("1 shared shape").
   - Its changes to shared shapes show at once, first, each with before and after, the new words marked, and W197 beside it.
   - The rest come one line each when you open the save, folded after five.
-  - Each group lists at most 50, and says how many more.
+  - Each group lists at most 50, and says how many more. The page asks for one save's changes at a time, and keeps them while the branch stays as it is.
   - The same on a reviewer's view of someone's branch.
 - **A shared base split out, from 0.4.32's reviews:**
-  - It is refused when it would change which of two bases wins for the old space (an order flip), or when a base it needs builds on an internal space through another.
+  - It is refused when it would change which of two bases wins for the old space (an order flip: write the definition in the old space itself, or split without it), or when a base it needs builds on an internal space through another.
   - `{{ customer_tables }}` written with spaces is declared in the base.
   - An `ontology.yml` space keeps its areas listed right.
   - `space new --builds-on` refuses an archived space.
@@ -63,6 +66,8 @@ None. Every pinned verdict holds.
 ### Known issues
 
 - The known issues of 0.4.31 still hold.
+- A base just split out on your branch is marked shared (`describe`'s `shared`, the Publish screen's tag) only once the split is published: until then no space built on it is live.
+- A save's "shared shape" tag counts the shared shapes in the files it changed, so a save that changes another entity in the same file is tagged too.
 
 ## 0.4.32 (2026-12-21)
 

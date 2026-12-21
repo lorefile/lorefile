@@ -607,9 +607,15 @@ const PER_CELL: usize = 165;
 /// the branch. Kept by the branch's tip, so a server that hasn't seen the tip compiles it once; the page's view
 /// of the same branch (`serve::view_for`, `keep_page_view`) is the same one, kept once (0.4.24).
 pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save]) -> Result<View, String> {
+    view_with(main, d, saves, true)
+}
+
+/// `view`, reading the person's branch of each base only when `bases` (their own view); a reviewer's view of the branch
+/// reads each base as it is live, what Accept publishes it against (the 0.4.33 security review).
+pub fn view_with(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save], bases: bool) -> Result<View, String> {
     let key = (main.dir.clone(), d.branch.clone());
     // kept by the branch's tips in the bases it reads too (0.4.33): a save there reaches this view
-    let tips = format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id));
+    let tips = if bases { format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id)) } else { format!("{}:live", d.tip) };
     let hit = {
         let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
         match v.get_mut(&key) {
@@ -626,7 +632,8 @@ pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Sa
     let l = match hit {
         Some(l) => l,
         None => {
-            let (ont, report) = crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, &d.overrides())).map_err(|e| format!("{:#}", e))?;
+            let compile = || crate::edit::check_many(&main.dir, &d.overrides());
+            let (ont, report) = if bases { crate::compose::on_branch(&d.id, compile) } else { compile() }.map_err(|e| format!("{:#}", e))?;
             std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &tips)))
         }
     };
@@ -660,7 +667,7 @@ const SAVE_CHANGES: usize = 50;
 /// the rest of the branch, compared as the Review board compares (`review::compare_whole`). What changes a shared
 /// shape (an entity other entities here are kinds of) comes first, whole, with before and after and its W197; the
 /// rest as one line each. Each group is capped at `SAVE_CHANGES`.
-pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str) -> Result<Json, String> {
+pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str, bases: bool) -> Result<Json, String> {
     let s = all.iter().find(|s| s.id == id).ok_or_else(|| format!("There is no save {} on this branch.", id))?;
     let last = s.commits.last().cloned().unwrap_or_else(|| d.tip.clone());
     let at = |rev: &str| -> Result<crate::loader::Overrides, String> {
@@ -672,17 +679,18 @@ pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &
         Ok(ov)
     };
     let (before, after) = (at(&s.before)?, at(&last)?);
-    let compile = |ov: &crate::loader::Overrides| crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, ov)).map_err(|e| format!("{:#}", e));
+    let compile = |ov: &crate::loader::Overrides| if bases { crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, ov)) } else { crate::edit::check_many(&main.dir, ov) }.map_err(|e| format!("{:#}", e));
     let ((b, _), (a, report)) = (compile(&before)?, compile(&after)?);
+    let (shared_a, shared_b) = (a.shared_all(), b.shared_all());
     let w197: HashMap<String, String> = report.diags.iter().filter(|x| x.code == "W197").filter_map(|x| x.subject.as_ref().map(|s| (s.name.clone(), x.message.clone()))).collect();
     let (mut shared, mut rest) = (Vec::new(), Vec::new());
     for mut c in crate::review::compare_whole(&b, &a) {
         let name = c["name"].as_str().unwrap_or("").to_string();
-        if c["kind"] == "entity" && (a.shared_words(&name).is_some() || b.shared_words(&name).is_some()) {
+        if c["kind"] == "entity" && (shared_a.contains_key(&name) || shared_b.contains_key(&name)) {
             if let Some(m) = w197.get(&name) {
                 c["w197"] = json!(m);
             }
-            c["shared"] = json!(a.shared_words(&name).or_else(|| b.shared_words(&name)));
+            c["shared"] = json!(shared_a.get(&name).or_else(|| shared_b.get(&name)));
             shared.push(c);
         } else {
             let words = c["summary"].as_str().or_else(|| c["op"].as_str()).unwrap_or("changed").to_string();

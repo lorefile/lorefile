@@ -331,7 +331,7 @@ pub fn rebase_rest(repo: &Repo, kind: Kind, id: &str, old: &str, files: &[(Strin
 pub struct Draft {
     /// `drafts/vinay`
     pub branch: String,
-    /// The person's id it was asked by (`vinay`): the same in every space, so a base's branch of theirs is found by it.
+    /// The person's id it was asked by (`dana`): the same in every space, so a base's branch of theirs is found by it.
     pub id: String,
     pub refname: String,
     pub tip: String,

@@ -1494,7 +1494,7 @@ fn a_shared_base_split_out_holds_the_shapes_and_the_old_space_builds_on_it() {
     let base_man = show(&b, "drafts/priya:ontology.yaml");
     assert!(base_man.contains("space: shared-pack") && !base_man.contains("own-brands") && !base_man.contains("params-pack") && base_man.contains("The shapes every customer space shares."), "{}", base_man);
     assert!(base_man.contains("customer_tables") && base_man.contains("<customer_tables>") && !base_man.contains("initech_ds"), "{}", base_man);
-    assert!(said.contains("agency-base builds on shared-pack too, since what moves needs it"), "{}", said);
+    assert!(said.contains("agency-base builds on shared-pack too, since what moved needs it"), "{}", said);
     // client-initech builds on the base, first, then on its own bases; shared-pack comes through the base, once
     let man = show(&c, "drafts/priya:ontology.yaml");
     let (at_base, at_own) = (man.find("space: agency-base"), man.find("space: own-brands"));
@@ -1522,7 +1522,22 @@ fn a_shared_base_split_out_holds_the_shapes_and_the_old_space_builds_on_it() {
     a.dana.ok("/s/agency-base/api/patch", json!({ "op": "set_type_description", "type": "DailySpend", "text": "Initech's spend tables, one row per day and market." }));
     let mine = a.dana.get("/s/client-initech/api/summary");
     let w197: Vec<&Json> = mine["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W197").collect();
-    assert!(w197.len() == 1 && w197[0]["message"].as_str().unwrap().contains("Its text names Initech") && w197[0]["message"].as_str().unwrap().ends_with("It comes from agency-base: fix it there."), "{:?}", w197);
+    assert!(w197.len() == 1 && w197[0]["message"].as_str().unwrap().contains("Its description names Initech") && w197[0]["message"].as_str().unwrap().ends_with("It comes from agency-base: fix it there."), "{:?}", w197);
+    // decision 8 (the 0.4.33 security review): Priya's AI, with no saves in client-initech, reads her unpublished
+    // guardrail in agency-base, but `constraints_for` answers from main: it decides nothing until she publishes
+    a.priya.ok("/s/agency-base/api/patch", json!({ "op": "add_constraint", "id": "SP-9", "applies_to": "DailySpend", "name": "Spend has an id", "rule": "spend_id != ''", "severity": "block", "rationale": "Every row is one day's spend." }));
+    let ai = a.priya.ok("/api/tokens", json!({ "app": "Claude", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let msg = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "constraints_for", "arguments": { "space": "client-initech", "name": "InitechSpend1" } } });
+    let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", ai)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json();
+    let first = r["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", r)).to_string();
+    let j: Json = serde_json::from_str(&first).unwrap_or_else(|_| panic!("{}", first));
+    assert!(j["constraints"].as_array().is_some_and(|c| c.is_empty()) && j["unpublished"]["words"].as_str().unwrap_or("").contains("SP-9"), "main's answer stands, the branch's beside it: {}", j);
+    // a first page save in client-initech reads Dana's branch of agency-base (a field only it has); publishing
+    // client-initech alone is refused first, saying why
+    a.dana.ok("/s/agency-base/api/patch", json!({ "op": "add_property", "type": "DailySpend", "property": "region_code", "datatype": "string", "description": "Where the spend went." }));
+    a.dana.ok("/s/client-initech/api/patch", json!({ "op": "add_relationship", "type": "InitechSpend1", "name": "in_region", "to": "Market", "cardinality": "many-to-one", "via": "region_code", "description": "Its market." }));
+    let (s, j) = a.dana.post("/s/client-initech/api/draft/publish", json!({}));
+    assert!(s == 409 && j["error"].as_str().unwrap_or("").starts_with("This reads your unpublished changes in agency-base"), "{} {}", s, j);
     // the Publish screen: that save changes a shared shape, and its changes show it first, with before and after
     let saves = a.dana.get("/s/agency-base/api/draft/saves");
     let card = saves["saves"].as_array().unwrap().iter().find(|c| c["summary"].as_str().unwrap_or("").contains("DailySpend")).unwrap_or_else(|| panic!("{}", saves)).clone();

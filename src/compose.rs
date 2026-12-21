@@ -236,6 +236,15 @@ pub fn branch_tips(dir: &Path, id: &str) -> String {
     out
 }
 
+/// The spaces beside `dir` it builds on where a person (`id`) has a branch, by folder name (0.4.33).
+pub fn branch_bases(dir: &Path, id: &str) -> Vec<String> {
+    base_dirs(dir)
+        .into_iter()
+        .filter(|d| d.parent().and_then(|top| crate::branch::Repo::of(d, top).ok().flatten()).is_some_and(|r| r.refname(crate::branch::Kind::Draft, id).ok().and_then(|n| r.tip(&n).ok().flatten()).is_some()))
+        .filter_map(|d| d.file_name().and_then(|f| f.to_str()).map(str::to_string))
+        .collect()
+}
+
 /// A base's files with a person's branch of it laid over them, when one is being read (`on_branch`) and it has one.
 fn branch_of_base(dir: &Path, files: &mut Vec<(String, String)>) {
     let Some(id) = BRANCH.with(|b| b.borrow().clone()) else { return };

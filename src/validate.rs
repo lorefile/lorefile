@@ -1768,9 +1768,14 @@ fn shared_shape_names(ont: &Ontology, r: &mut Report) {
     if kinds.is_empty() {
         return;
     }
-    // a customer's space names its customer: `client-globex` is never Globex's own word here (W197 counts only words two
-    // kinds start with, which the business's name is not)
-    let plain = plain_words(ont, false);
+    // a customer's space names its customer: `client-globex` is never Globex's own word here, nor made one by the
+    // customer's own base (`globex-own`), sources or areas (W197 counts only words two kinds start with)
+    let mut plain = plain_words(ont, false);
+    for text in [Some(ont.manifest.name.as_str()), ont.root.file_name().and_then(|f| f.to_str())].into_iter().flatten() {
+        for w in snake(text).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3) {
+            plain.remove(&folded_name(w));
+        }
+    }
     // a name's first word, folded and as written, when the name has two words or more
     let first = |name: &str| -> Option<(String, String)> {
         let snaked = snake(name);
@@ -1799,37 +1804,49 @@ fn shared_shape_names(ont: &Ontology, r: &mut Report) {
         return;
     }
     let used = NameUse::of(ont, &set, &own, &hidden, &words);
-    // the customer a customer's space is named after (`client-initech`): a name, when the space never writes it plain
+    // the customer a customer's space is named after (`client-initech`); never the business's own space, one marked
+    // internal or the only one of its workspace (`lumen`, whose kinds `LumenShopifyOrders` are the business's)
     let mut space_words: HashSet<String> = HashSet::new();
     for text in [Some(ont.manifest.name.as_str()), ont.root.file_name().and_then(|f| f.to_str())].into_iter().flatten() {
         space_words.extend(snake(text).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(folded_name));
     }
+    let customer_space = customer_space(ont);
     for (shape, by) in per_shape {
         let Some(t) = ont.types.get(&shape) else { continue };
         if set.is_private(crate::private::Kind::Entity, &t.name) {
             continue;
         }
         let in_name: HashSet<String> = snake(&t.name).split('_').filter(|w| !w.is_empty()).map(folded_name).collect();
-        let mut texts: Vec<String> = vec![t.description.clone()];
-        texts.extend(t.own_properties().map(|(_, p)| p.normalize().description));
+        // its description and its fields' (a private field's never: its text is never quoted to who may not see it)
+        let mut texts: Vec<(Option<String>, String)> = vec![(None, t.description.clone())];
+        texts.extend(t.own_properties().filter(|(f, _)| !set.is_private(crate::private::Kind::Field, &format!("{}.{}", t.name, f))).map(|(f, p)| (Some(f.clone()), p.normalize().description)));
         for (w, (shown, members)) in by {
             // the word a customer's space is named after, two or more kinds start with: that customer, however the space
             // writes it (its tables in lower case, `initech_marketing`; its description "Initech's numbers")
-            let a_name = space_words.contains(&w) || used.names_someone(&w, members.iter().map(|&i| own[i]), ont);
+            let a_name = (customer_space && space_words.contains(&w) && !used.ours_said.contains(&w)) || used.names_someone(&w, members.iter().map(|&i| own[i]), ont);
             if in_name.contains(&w) || !a_name {
                 continue;
             }
-            let Some(quote) = texts.iter().find_map(|tx| quote_naming(tx, &w)) else { continue };
+            let Some((field, quote)) = texts.iter().find_map(|(f, tx)| quote_naming(tx, &w).map(|q| (f.clone(), q))) else { continue };
+            let what = field.map(|f| format!("Its field `{}` names", f)).unwrap_or_else(|| "Its description names".into());
             let mut names: Vec<String> = members.iter().take(3).map(|&i| own[i].name.clone()).collect();
             if members.len() > 3 {
                 names.push("…".into());
             }
             let home = ont.layer_of(&t.file).map(|l| ont.listed_base(&l)).map(|l| l.strip_prefix("space ").unwrap_or(&l).to_string());
             let tail = home.map(|h| format!(" It comes from {}: fix it there.", h)).unwrap_or_default();
-            r.warn_on("W197", &t.file, ("entity", &t.name), format!("{} is shared: {} kinds of it start with {} ({}). Its text names {}: \"{}\". A shared shape says what is true for every customer: put {}'s own on its kinds.{}", t.name, members.len(), shown, names.join(", "), shown, quote, shown, tail));
+            r.warn_on("W197", &t.file, ("entity", &t.name), format!("{} is shared: {} kinds of it start with {} ({}). {} {}: \"{}\". A shared shape says what is true of every kind (every customer's, brand's or store's): put {}'s own on its kinds.{}", t.name, members.len(), shown, names.join(", "), what, shown, quote, shown, tail));
             break;
         }
     }
+}
+
+/// Whether the space is one customer's (W197): one of several spaces of its workspace, and not marked internal.
+fn customer_space(ont: &Ontology) -> bool {
+    let Some(top) = ont.root.parent() else { return false };
+    let id = ont.root.file_name().and_then(|f| f.to_str()).unwrap_or_default().to_string();
+    let others = std::fs::read_dir(top).map(|rd| rd.flatten().any(|e| e.file_name().to_str() != Some(id.as_str()) && crate::spaces::has_manifest(&e.path()))).unwrap_or(false);
+    others && !crate::space_list::read(top).map(|l| l.internal().any(|i| *i == id)).unwrap_or(false)
 }
 
 /// A short piece of `text` around the first whole word that folds to `word` (W197), or `None`.
@@ -2074,6 +2091,9 @@ struct NameUse {
     lower: HashMap<String, usize>,
     in_rows: HashSet<String>,
     ours: HashSet<String>,
+    /// Of `ours`, what a text says is the business's own in so many words ("our Lumen", "Lumen's own"), never only
+    /// the name the space's description opens with (W197: a customer's space opens "Initech's numbers").
+    ours_said: HashSet<String>,
 }
 
 /// How many rows W195 reads for a customer's name (a client's row `acme`), whatever the space's size.
@@ -2081,7 +2101,7 @@ const NAME_ROWS: usize = 2_000;
 
 impl NameUse {
     fn of(ont: &Ontology, set: &crate::private::PrivateSet, own: &[&crate::schema::TypeDef], hidden: &[bool], words: &HashSet<String>) -> NameUse {
-        let mut u = NameUse { capital: HashMap::new(), lower: HashMap::new(), in_rows: HashSet::new(), ours: HashSet::new() };
+        let mut u = NameUse { capital: HashMap::new(), lower: HashMap::new(), in_rows: HashSet::new(), ours: HashSet::new(), ours_said: HashSet::new() };
         use crate::private::Kind as P;
         // the space's own description names the business: a name it opens with as somebody's ("Lumen's analytics
         // workspace") is the business's. Never another name in it: "the tables Acme sends us" or "with Acme's tables
@@ -2131,6 +2151,9 @@ impl NameUse {
                     let own = prev.as_deref() == Some("our") || (tail.ends_with(',') && next.as_deref() == Some("our")) || (possessive && next.as_deref() == Some("own"));
                     if own || (space && possessive && !lower && k == 0) {
                         self.ours.insert(f.clone());
+                    }
+                    if own {
+                        self.ours_said.insert(f.clone());
                     }
                     if lower {
                         *self.lower.entry(f).or_default() += 1;
@@ -2644,7 +2667,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
-        "W197" => "Take the customer's name out of the shared shape: set_type_description or set_property_description with words true for every customer's kinds, and put what is that customer's own on its kinds (their descriptions, fields or decisions). When the shape comes from a base, change it there.".to_string(),
+        "W197" => "If you wrote it in this save, fix it now; if a person wrote it, tell the user first. Take the name out of the shared shape (set_type_description, or set_property_description on the shape's own field) with words true of every kind, and put what is that one's own in its kinds' own descriptions (set_type_description on a kind) or a decision on them (add_decision). When the shape comes from a base, send the change with `space: <that base>`. If the word is the business's own, a brand's or a product's, leave it.".to_string(),
         "W196" => "Ask the user first. Put what each row adds on the entity whose table it names (set_type_description, add_decision, record_check for a check that was run); then, when nothing else reads it, retire the catalog entity (set_retired) or take it out. Never delete the rows before what they add is kept somewhere".to_string(),
         "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). When they are kinds already, ask the user whether that customer will read its own definitions: if so, `split_space` with `as_base: true` moves the shared entities into a new base that customer's space builds on, in one change, once what moves (with its guardrails, words, sources and tables) names no customer; if not, leave them. If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),

@@ -220,11 +220,11 @@ pub fn publish_to_finish(from: &str, base: &str) -> String {
 }
 
 /// What a shared base split out builds on itself, said: " acme-base builds on shared-pack, which what moves needs."
-fn base_builds_words(base: &str, needs: &[Yaml]) -> String {
+fn base_builds_words(base: &str, needs: &[Yaml], done: bool) -> String {
     if needs.is_empty() {
         return String::new();
     }
-    format!(" {} builds on {} too, since what moves needs it.", base, needs.iter().map(use_label).collect::<Vec<_>>().join(" and "))
+    format!(" {} builds on {} too, since what {} needs it.", base, needs.iter().map(use_label).collect::<Vec<_>>().join(" and "), if done { "moved" } else { "moves" })
 }
 
 /// The params a manifest declares or sets: their names.
@@ -805,7 +805,7 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
                 if as_base {
                     // what the base builds on itself, from what its save writes
                     let needs = p.steps.iter().filter(|s| s.space == id).flat_map(|s| s.files.iter()).find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.as_deref()).and_then(uses_of).unwrap_or_default();
-                    j["builds"] = json!(format!("{} will build on {} and read these through it. Every space built on {} reads what it holds, and so does each of their customer keys.{}", from, id, id, base_builds_words(&id, &needs)));
+                    j["builds"] = json!(format!("{} will build on {} and read these through it. Every space built on {} reads what it holds, and so does each of their customer keys.{}", from, id, id, base_builds_words(&id, &needs, false)));
                 }
                 Ok(j)
             })
@@ -1170,7 +1170,7 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
             let stays = all.iter().any(|u| use_key(u) == winner) && !base_needs.iter().any(|u| use_key(u) == winner);
             if moves_under && stays {
                 let name = o.name.split('=').next().unwrap_or(&o.name);
-                return Err(format!("In {}, after the move: {} reads the {} {} from {} today, and would read {}'s instead, since {} would come first, through {}. Record the one to keep in {}'s `overrides:`, or split without what needs {}. (nothing was written)", to, from, o.kind, name, winner, shadowed, shadowed, to, from, shadowed));
+                return Err(format!("In {}, after the move: {} reads the {} {} from {} today, and would read {}'s instead, since {} would come first, through {}. Write the {} {} in {} itself, or split without what needs {}. (nothing was written)", to, from, o.kind, name, winner, shadowed, shadowed, to, o.kind, name, from, shadowed));
             }
         }
         to_files = laid(&to_files, &base_needs);
@@ -1417,7 +1417,7 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
-    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs), publish_to_finish(from, to)) } else { String::new() });
+    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() });
     Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
 }
 

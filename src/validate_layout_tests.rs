@@ -423,15 +423,19 @@ fn a_shared_shape_that_names_one_customer_is_said() {
     let space = |desc: &str, field: &str, private: bool| with(with(internal(), [shape(desc, field)]), kinds(private));
     let said = w(&space("Globex's spend tables, one row per day and campaign.", "Spend in the source's currency.", false));
     assert_eq!(said.len(), 1, "{:?}", said);
-    assert!(said[0].starts_with("DailySpend is shared: 6 kinds of it start with Globex (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, …). Its text names Globex: \"Globex's spend tables"), "{:?}", said);
+    assert!(said[0].starts_with("DailySpend is shared: 6 kinds of it start with Globex (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, …). Its description names Globex: \"Globex's spend tables"), "{:?}", said);
     assert!(said[0].ends_with("put Globex's own on its kinds."), "{:?}", said);
-    // in a field's description too, and in capitals
-    assert_eq!(w(&space("Spend per day and campaign.", "GLOBEX reports it after tax.", false)).len(), 1);
+    // in a field's description too, and in capitals, naming the field
+    let field = w(&space("Spend per day and campaign.", "GLOBEX reports it after tax.", false));
+    assert!(field.len() == 1 && field[0].contains("Its field `spend` names Globex"), "{:?}", field);
+    // never a private field's text (the 0.4.33 review)
+    let hidden = with(with(internal(), [("types/daily_spend.yaml".to_string(), "entity: DailySpend\ndescription: Spend per day and campaign.\nproperties:\n  id: { type: string, key: true, description: Its id. }\n  margin: { type: number, description: \"Globex's negotiated rate is 12% of spend.\", private: true }\n".to_string())]), kinds(false));
+    assert!(w(&hidden).is_empty(), "{:?}", w(&hidden));
     // quiet: plain words, a system, the business's own name, and kinds the caller may not see
     assert!(w(&space("Daily spend per campaign, in the source's currency.", "Spend.", false)).is_empty());
     assert!(w(&space("Shopify spend per day.", "Spend.", false)).is_empty());
     assert!(w(&space("Agency's reusable spend shape.", "Spend.", false)).is_empty());
     assert!(w(&space("Globex's spend tables.", "Spend.", true)).is_empty(), "a private kind is never named");
     let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W197", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
-    assert!(fix.starts_with("Take the customer's name out of the shared shape"), "{}", fix);
+    assert!(fix.starts_with("If you wrote it in this save, fix it now") && fix.contains("space: <that base>"), "{}", fix);
 }

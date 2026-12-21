@@ -2267,6 +2267,19 @@ fn draft_fp(fp: crate::spaces::Fingerprint, tip: &str) -> crate::spaces::Fingerp
     (fp.0, fp.1, fp.2 ^ ((h as u128) << 64 | h as u128))
 }
 
+/// Why a person's branch of this space can't be published alone (0.4.33): it reads their unpublished branch of a space it
+/// builds on, and with that base as it is live it has errors their view doesn't. `None` when it can.
+fn waits_on_bases(w: &Loaded, id: &str, d: &crate::branch::Draft) -> Option<String> {
+    let bases = crate::compose::branch_bases(&w.dir, id);
+    if bases.is_empty() {
+        return None;
+    }
+    let errors = |r: &crate::validate::Report| r.diags.iter().filter(|x| x.level == crate::validate::Level::Error).count();
+    let live = edit::check_many(&w.dir, &d.overrides()).ok().map(|(_, r)| errors(&r))?;
+    let mine = crate::compose::on_branch(id, || edit::check_many(&w.dir, &d.overrides())).ok().map(|(_, r)| errors(&r))?;
+    (live > mine).then(|| format!("This reads your unpublished changes in {}: publish {} first, or both, and this one then publishes as it is. (nothing was published)", bases.join(" and "), if bases.len() == 1 { "that" } else { "those" }))
+}
+
 /// Keep a person's draft view (after their save, so the next page load needs no compile).
 fn keep_view(ctx: &Ctx, space_id: &str, id: &str, draft: &crate::branch::Draft, main: &Loaded, kept: crate::edit::Kept) -> Arc<Loaded> {
     let (ont, report) = *kept.0;
@@ -2629,7 +2642,8 @@ fn release_go_back(req: &Asked, ctx: &Ctx, (space_id, spaces_root): (&str, &Path
     let n = crate::releases::view(main, repo, r).map(|v| crate::releases::since(main, &v, r)["changes_since"].as_u64().unwrap_or(0) as usize).unwrap_or(0);
     let n = if n == 0 { files.len() } else { n };
     let summary = crate::releases::go_back_words(r, n);
-    let view = if d.is_some() { view_for(ctx, space_id, &main.dir, spaces_root, main.clone(), &id) } else { main.clone() };
+    // with no branch here yet, main with the person's branch of each base (0.4.33 reviews): `view_for` falls back to main
+    let view = view_for(ctx, space_id, &main.dir, spaces_root, main.clone(), &id);
     let reason = if d.as_ref().is_some_and(|d| d.changes > 0) { "It goes on top of the saves already on your branch, and also undoes what those saves changed where the release had it differently.".to_string() } else { String::new() };
     let note = Note { via: by, summary: &summary, reason: &reason, loaded: Some(&view.ont), ..Default::default() };
     let mut out = edit::apply_draft(&view.dir, cfg, repo, &id, d.as_ref(), &view.report, &files, &note, Some(("release", &r.name)));
@@ -2757,6 +2771,11 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
             }
         }
+        // what this branch reads from the person's unpublished branch of a base fails live (0.4.33): said before anything
+        "/api/draft/publish" if waits_on_bases(&w, &id, &d).is_some() => json_response_private(409, &json!({
+            "error": waits_on_bases(&w, &id, &d).unwrap_or_default(),
+            "draft": crate::branch::draft_json(&repo, &d),
+        })),
         "/api/draft/publish" if branch_has_ai(&repo, &d) && str_field(body, "tip") != d.tip => json_response_private(409, &json!({
             "error": "Your branch changed since you looked (your AI saved again): look at the Publish screen again, then publish what it shows",
             "stale": true,
@@ -2947,7 +2966,8 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
     // one save's changes (0.4.33): what changes a shared shape first, with before and after, then the rest
     if one {
         let sid = req.params.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
-        return match crate::mine::save_changes(&main, &repo, &d, &all, &sid) {
+        // a reviewer reads it against each base as it is live; its person, against their branch of each (0.4.33)
+        return match crate::mine::save_changes(&main, &repo, &d, &all, &sid, asked.is_none()) {
             Ok(j) => json_response_private(200, &j),
             Err(e) => json_response_private(404, &json!({ "error": e })),
         };
@@ -2975,12 +2995,13 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
             c["not_now"] = json!({ "by": crate::trust::who_said(&l.by), "at": l.at, "why": l.why });
         }
     }
-    let viewed = crate::mine::view(&main, &d, &all);
+    let viewed = crate::mine::view_with(&main, &d, &all, asked.is_none());
     // how many shared shapes each save changes, from its files (0.4.33): light, the changes come with `/api/draft/save`
     if let Ok((v, _)) = &viewed {
+        let shared = v.ont.shared_all();
         for c in cards.iter_mut() {
             let files: Vec<&str> = c["files"].as_array().map(|f| f.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
-            let n = v.ont.types.values().filter(|t| files.contains(&t.file.as_str()) && v.ont.shared_words(&t.name).is_some()).count();
+            let n = v.ont.types.values().filter(|t| files.contains(&t.file.as_str()) && shared.contains_key(&t.name)).count();
             if n > 0 {
                 c["shared"] = json!(n);
             }
@@ -3007,6 +3028,8 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         "draft": crate::branch::draft_json(&repo, &d),
         // customer keys (Part 4.1): a branch that would make this space build on an internal one says so first
         "pauses": crate::keys::publish_pauses(&ctx.root, &space.id, &d.files),
+        // the spaces it builds on where this person has unpublished saves too (0.4.33): they publish first, or both
+        "reads_bases": if asked.is_none() { crate::compose::branch_bases(&main.dir, &id) } else { Vec::new() },
     }))
 }
 
@@ -7206,7 +7229,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         let id = draft_key(req, &by);
                         match crate::branch::draft(&repo, &id) {
                             Ok(d) => {
-                                let view = if d.is_some() { view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &id) } else { main.clone() };
+                                let view = view_for(ctx, &space_id, &space.dir, &spaces_root, main.clone(), &id);
                                 draft_write(ctx, &space_id, &main, &view, &repo, d.as_ref(), cfg, &method, &path, params, &body, &by, &id)
                             }
                             Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
@@ -7433,6 +7456,12 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             let name = params.get("name").cloned().unwrap_or_default();
             match ont.describe(&name) {
                 Some(mut j) => {
+                    // a shared shape says who reads it (0.4.33, experimental)
+                    if j["kind"] == "type" {
+                        if let Some(s) = ont.shared_words(j["name"].as_str().unwrap_or(&name)) {
+                            j["shared"] = json!(s);
+                        }
+                    }
                     // what only the rows and the proposals know, as MCP `describe` adds it (screen-gaps batch 3)
                     crate::sources::describe_more(ont, &st.data(), &crate::proposals::waiting(&st.dir), &mut j);
                     // the page shows everything, a private definition tagged (format 5 spec, B5)

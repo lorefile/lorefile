@@ -59,7 +59,7 @@ const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key,
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
 /// The ops that change what a shape says or holds: its description, its fields or its key (0.4.33).
-const SHAPE_OPS: &[&str] = &["set_type_description", "set_property_description", "add_property", "set_key", "add_field_set", "include_field_set"];
+const SHAPE_OPS: &[&str] = &["set_type_description", "set_property_description", "add_property", "set_key", "add_field_set", "include_field_set", "set_row", "add_decision", "add_relationship"];
 
 /// "DailySpend is shared: 12 kinds read this (…)": once for a save whose ops change a shared shape (0.4.33).
 fn shared_note(ont: &Ontology, args: &Json) -> Option<String> {
@@ -67,10 +67,19 @@ fn shared_note(ont: &Ontology, args: &Json) -> Option<String> {
         Some(o) => o.iter().collect(),
         None => vec![args],
     };
-    ops.iter()
-        .filter(|o| o.get("op").and_then(|v| v.as_str()).is_some_and(|op| SHAPE_OPS.contains(&op)))
-        .filter_map(|o| o.get("type").and_then(|v| v.as_str()))
-        .find_map(|t| ont.shared_words(t.trim()).map(|w| format!("{} is shared: {}", t.trim(), w)))
+    let mut said: Vec<String> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for t in ops.iter().filter(|o| o.get("op").and_then(|v| v.as_str()).is_some_and(|op| SHAPE_OPS.contains(&op))).filter_map(|o| o.get("type").or_else(|| o.get("entity")).and_then(|v| v.as_str())) {
+        let t = t.trim();
+        if seen.contains(&t) {
+            continue;
+        }
+        seen.push(t);
+        if let Some(w) = ont.shared_words(t) {
+            said.push(format!("{} is shared: {}", t, w));
+        }
+    }
+    (!said.is_empty()).then(|| said.join("\n"))
 }
 
 /// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
@@ -856,6 +865,9 @@ pub struct MineCtx<'a> {
     pub view: &'a crate::spaces::Loaded,
     /// What in the view comes from the branch, by name.
     pub marks: Arc<HashMap<String, Json>>,
+    /// The view reads the person's unpublished branch of a space this one builds on (0.4.33): checks answer from main
+    /// then too, whether or not they have saves here (decision 8).
+    pub bases: bool,
     /// Main moved under the branch and the two overlap: what the answer says (decision 9).
     pub overlap: Option<String>,
 }
@@ -869,11 +881,12 @@ struct MineState {
     view: Option<Arc<crate::spaces::Loaded>>,
     marks: Arc<HashMap<String, Json>>,
     overlap: Option<String>,
+    bases: bool,
 }
 
 impl MineState {
     fn ctx<'a>(self, main: &'a crate::spaces::Loaded, view: &'a crate::spaces::Loaded) -> MineCtx<'a> {
-        MineCtx { repo: self.repo, id: self.mine.id, person: self.mine.person, review_required: self.mine.review_required, draft: self.draft, saves: self.saves, main, view, marks: self.marks, overlap: self.overlap }
+        MineCtx { repo: self.repo, id: self.mine.id, person: self.mine.person, review_required: self.mine.review_required, draft: self.draft, saves: self.saves, main, view, marks: self.marks, overlap: self.overlap, bases: self.bases }
     }
 }
 
@@ -2383,6 +2396,13 @@ impl<'a> Server<'a> {
             (crate::answer::SETTLED_ON_PAGE, "A person has yet to settle this."),
         ];
         for c in r["content"].as_array_mut().into_iter().flatten() {
+            // who builds on a shared shape (`describe`'s `shared`, 0.4.33) is the workspace's, never a key's to read
+            if let Some(mut j) = c["text"].as_str().filter(|t| t.contains("\"shared\"")).and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                if let Some(o) = j.as_object_mut().filter(|o| o.contains_key("shared")) {
+                    o.remove("shared");
+                    c["text"] = json!(Self::pretty(&j));
+                }
+            }
             let Some(t) = c["text"].as_str() else { continue };
             if t == PRIVATE_REFUSED {
                 c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
@@ -2949,7 +2969,7 @@ impl<'a> Server<'a> {
     pub fn call_tool(&self, name: &str, args: &Json) -> Json {
         // My branch (decision 8): a guardrail, a skip, an approval, a caller or the policy in a person's branch
         // decides nothing until it is published. The verdict comes from main; what the branch would say is beside it
-        if let Some(m) = self.mine.as_ref().filter(|m| m.live() > 0 && matches!(name, "validate" | "check" | "constraints_for")) {
+        if let Some(m) = self.mine.as_ref().filter(|m| (m.live() > 0 || m.bases) && matches!(name, "validate" | "check" | "constraints_for")) {
             let main = self.on(m.main).with_private(m.main).with_may_private(self.may_private);
             // one call is one read (0.4.23): main's answer, worked out beside the branch's, counts nothing
             let ours = crate::usage::paused(|| main.call_tool_plain(name, args));
@@ -3602,6 +3622,15 @@ impl<'a> Server<'a> {
                 // name first; in another case only when nothing else has the name (0.4.22 review: a question
                 // `agreement` hid the entity Agreement)
                 let found = if ont.questions.contains_key(n.trim()) { None } else { ont.describe(&n) };
+                // a shared shape says who reads it (0.4.33, experimental)
+                let found = found.map(|mut j| {
+                    if j["kind"] == "type" {
+                        if let Some(s) = ont.shared_words(j["name"].as_str().unwrap_or(&n)) {
+                            j["shared"] = json!(s);
+                        }
+                    }
+                    j
+                });
                 if found.is_none() {
                     if let Some(mut j) = crate::questions::describe(ont, &n) {
                         if let Some(l) = self.open_link("question", j["name"].as_str().unwrap_or(&n)) {
@@ -5392,10 +5421,16 @@ impl Hub<'_> {
                 }
                 (Some(v), mk)
             }
-            // none here: main, with each base read as their branch has it when they have one there (0.4.33)
-            None => (crate::mine::bases_view(main, &m.id), Arc::new(HashMap::new())),
+            // none here: main, with each base read as their branch has it when they have one there (0.4.33), and the
+            // same private guard as a branch here
+            None => match crate::mine::bases_view(main, &m.id) {
+                Some(v) if !self.may_private && v.public().is_some() => return Ok(None),
+                v => (v, Arc::new(HashMap::new())),
+            },
         };
-        Ok(Some(MineState { mine: m.clone(), repo, draft, saves, view, marks, overlap }))
+        // checks answer from main when the view reads an unpublished base branch too (decision 8, the 0.4.33 review)
+        let bases = !crate::compose::branch_tips(&main.dir, &m.id).is_empty();
+        Ok(Some(MineState { mine: m.clone(), repo, draft, saves, view, marks, overlap, bases }))
     }
 
     fn with_space<T>(&mut self, id: &str, write: bool, asked: Option<String>, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {

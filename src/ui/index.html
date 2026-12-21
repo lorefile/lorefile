@@ -1170,7 +1170,7 @@ async function renderPublish(v){
   let r = null; try { r = await api(B + '/api/draft/saves' + (of ? '?draft=' + encodeURIComponent(of) : '')); } catch (e) { r = { error: String(e) }; }
   if (route.screen !== 'publish') return;
   if (!r || r.error) { v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: of ? 'A branch to review' : 'Publish your branch' }) + `<div class="failed">${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`, '', 'reading'); return; }
-  PUB = { r, of, focus: of ? '' : arg, left: (PUB && PUB.of === of && PUB.left) || {}, open: (PUB && PUB.of === of && PUB.open) || {}, det: {}, all: (PUB && PUB.of === of && PUB.all) || {} };
+  PUB = { r, of, focus: of ? '' : arg, left: (PUB && PUB.of === of && PUB.left) || {}, open: (PUB && PUB.of === of && PUB.open) || {}, det: (PUB && PUB.of === of && PUB.tip === r.tip && PUB.det) || {}, tip: r.tip, all: (PUB && PUB.of === of && PUB.all) || {} };
   drawPublish(v);
 }
 const pubWhen = (at) => { const t = Date.parse(at || ''); return isNaN(t) ? '' : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
@@ -1186,6 +1186,7 @@ function drawPublish(v){
   const pauses = r.pauses ? `<div class="banner warn">${esc(r.pauses)} Once published they answer nothing until that changes: build on a space that isn’t internal to keep them answering.</div>` : '';
   let h = pageHead({ eyebrow: crumb('Use', of ? 'Asked of you' : 'Your branch'), title, desc: of ? 'Accept what you agree with: say Not now on a save to leave it on their branch, with why.' : 'What you and your AIs saved, not yet on main, where everyone else’s agents read. Accept all and publish, take a save out first, or ask another person to review it.', tools });
   h += pauses;
+  if ((r.reads_bases || []).length && !of) h += `<div class="banner">This reads your unpublished changes in ${esc(r.reads_bases.join(' and '))}. Publish ${r.reads_bases.length === 1 ? 'that' : 'those'} first, or both: until then it is checked here against them as they are live.</div>`;
   if (!live.length && !out.length) {
     h += `<div class="card"><b>${of ? 'Nothing waits on this branch.' : 'Your branch has no saves to publish.'}</b>${joined.length ? `<div class="hint">${esc(plural(joined.length, 'save'))} joined ${esc(r.main || 'main')} already.</div>` : ''}</div>`;
     v.innerHTML = main(h, '', 'reading'); return;
@@ -1233,8 +1234,12 @@ function drawPublish(v){
   }
   v.innerHTML = main(h, '', 'reading');
   if (P.focus) { const el = document.getElementById('pub-' + P.focus); if (el) el.scrollIntoView({ block: 'center' }); }
-  // a save that changes a shared shape shows those changes at once; any save, once opened (0.4.33)
-  live.filter(x => (x.shared || P.open[x.id]) && P.det[x.id] === undefined).forEach(x => pubLoad(x.id));
+  // a save that changes a shared shape shows those changes at once; any save, once opened (0.4.33): one at a time, an
+  // opened one first, each kept while the branch stays as it is
+  if (!Object.values(P.det).some(d => d === null)) {
+    const next = live.find(x => P.open[x.id] && P.det[x.id] === undefined) || live.find(x => x.shared && P.det[x.id] === undefined);
+    if (next) pubLoad(next.id);
+  }
 }
 async function pubLoad(id){
   const P = PUB; if (!P) return; P.det[id] = null;
