@@ -241,16 +241,81 @@ fn other_shapes_under_two_words_are_quiet() {
     assert!(said(&borrowed(&files)).is_empty());
 }
 
-/// 0.4.29 review: kinds of one entity, each customer's table with its own source, are the shape the AI is told to
-/// keep when the business reads them side by side: never counted.
+/// One customer's kind of a shared entity: its own table (`table`), or the parent's rows it picks (`pick`, `where:`).
+fn kind(word: &str, template: &str, table: Option<&str>, pick: Option<&str>) -> (String, String) {
+    let bound = table.map(|t| format!("source: {{ connection: ops_wh, table: {} }}\n", t)).unwrap_or_default();
+    let picked = pick.map(|p| format!("where: {{ brand: {} }}\n", p)).unwrap_or_default();
+    (format!("types/{}_{}.yaml", word.to_lowercase(), template.to_lowercase()), format!("entity: {}{}\ndescription: The {} of {}, as its shop exports them.\nextends: {}\n{}{}", word, template, template.to_lowercase(), word, template, bound, picked))
+}
+
+const TEMPLATES: [&str; 5] = ["Orders", "Refunds", "Sessions", "Customers", "Spend"];
+
+/// 0.4.31: kinds of shared entities, each customer's table bound on its own, beside the business's own side. An AI
+/// makes a customer's tables into kinds the KINDS_RULE way, so kinds say nothing about who reads them: W195 asks the
+/// user whether that customer will read its own definitions. (0.4.29 and 0.4.30 never counted a kind, and an AI
+/// advised one space where each customer was to read its own.)
 #[test]
-fn kinds_of_shared_entities_are_never_counted() {
+fn kinds_each_on_a_table_of_its_own_ask_who_reads_them() {
     let mut files = internal();
-    for template in ["Orders", "Refunds", "Sessions", "Customers", "Spend"] {
+    for template in TEMPLATES {
         files.push(entity(template, "date: date, total: number", None));
         for word in ["Acme", "Globex"] {
-            files.push((format!("types/{}_{}.yaml", word.to_lowercase(), template.to_lowercase()), format!("entity: {}{}\ndescription: The {} of {}, as its shop exports them.\nextends: {}\nsource: {{ connection: ops_wh, table: {}.{} }}\n", word, template, template.to_lowercase(), word, template, word.to_lowercase(), template.to_lowercase())));
+            files.push(kind(word, template, Some(&format!("{}.{}", word.to_lowercase(), template.to_lowercase())), None));
         }
+    }
+    let w = said(&borrowed(&files));
+    assert_eq!(w.len(), 2, "{:?}", w);
+    assert_eq!(
+        w[0],
+        "AcmeCustomers: 5 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 2 more) and their tables are in one place. Each is a kind of a shared entity (`Customers`, `Orders`, `Refunds` and 2 more), reading a table of its own: they look like one customer's (or one brand's, store's or region's) own tables, beside the rest of this space. If Acme will read its own definitions (a customer key), they need a space of their own built on a shared base (`split_space`); if only the business reads them side by side, kinds in one space are right. Ask the user which"
+    );
+    assert!(w[1].starts_with("GlobexCustomers: 5 entities start with `Globex`") && w[1].contains("If Globex will read its own definitions"), "{:?}", w);
+    // kinds of one shared entity: named once
+    let mut files = internal();
+    files.push(entity("DailySpend", "date: date, location: string, campaign_id: string, spend: number", None));
+    for rest in ["MetaState", "MetaNational", "GoogleState", "GoogleDma", "TiktokTotal"] {
+        let (path, text) = kind("Globex", &format!("Spend{}", rest), Some(&format!("globex.spend_{}", rest.to_lowercase())), None);
+        files.push((path, text.replace(&format!("extends: Spend{}", rest), "extends: DailySpend")));
+    }
+    let w = said(&borrowed(&files));
+    assert!(w.len() == 1 && w[0].contains("Each is a kind of `DailySpend`, reading a table of its own") && w[0].ends_with("Ask the user which"), "{:?}", w);
+    // the fix says what to do with kinds
+    let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W195", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
+    assert!(fix.contains("When they are kinds already, ask the user whether that customer will read its own definitions"), "{}", fix);
+}
+
+/// Kinds that are one table the business reads side by side stay quiet: kinds that pick their rows from their
+/// parent's table (`where:`), and kinds that share one table. So do kinds alone with the shapes they are kinds of (a
+/// space of one customer's tables is that customer's space), and kinds named after a system.
+#[test]
+fn kinds_of_one_table_alone_or_named_after_a_system_are_quiet() {
+    // `where:` on the parent's one table of every brand
+    let mut files = internal();
+    for template in TEMPLATES {
+        let (path, text) = entity(template, "date: date, brand: string, total: number", Some(&format!("all_brands.{}", template.to_lowercase())));
+        files.push((path, text));
+        files.push(kind("Acme", template, None, Some("acme")));
+    }
+    assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
+    // five kinds bound to one table
+    let mut files = internal();
+    for template in TEMPLATES {
+        files.push(entity(template, "date: date, total: number", None));
+        files.push(kind("Acme", template, Some("acme.everything"), None));
+    }
+    assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
+    // only the customer's kinds and their shapes: its own space
+    let mut files: Vec<(String, String)> = internal().into_iter().filter(|(p, _)| !p.starts_with("types/")).collect();
+    for template in TEMPLATES {
+        files.push(entity(template, "date: date, total: number", None));
+        files.push(kind("Acme", template, Some(&format!("acme.{}", template.to_lowercase())), None));
+    }
+    assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
+    // named after a system the business reads from
+    let mut files = internal();
+    for template in TEMPLATES {
+        files.push(entity(template, "date: date, total: number", None));
+        files.push(kind("Shopify", template, Some(&format!("shopify.{}", template.to_lowercase())), None));
     }
     assert!(said(&borrowed(&files)).is_empty(), "{:?}", said(&borrowed(&files)));
 }
@@ -290,9 +355,49 @@ fn no_shipped_example_or_pack_has_it() {
         for e in std::fs::read_dir(root.join(top)).into_iter().flatten().flatten() {
             if e.path().join("ontology.yaml").exists() {
                 assert!(said_in(&e.path()).is_empty(), "{}: {:?}", e.path().display(), said_in(&e.path()));
+                // nor W196 (0.4.31)
+                let ont = Ontology::from_raw(crate::loader::load(&e.path()).unwrap());
+                let w196: Vec<String> = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W196").map(|d| d.message).collect();
+                assert!(w196.is_empty(), "{}: {:?}", e.path().display(), w196);
                 seen += 1;
             }
         }
     }
     assert!(seen >= 15, "{}", seen);
+}
+
+/// W196 (0.4.31): a catalog entity whose rows name the tables three or more of the space's entities are bound to is
+/// said once; two are quiet, and so is a private catalog.
+#[test]
+fn a_catalog_that_repeats_three_bindings_is_said_once() {
+    let mut files = internal();
+    for (t, table) in [("AcmeOrders", "acme_orders"), ("AcmeRefunds", "acme_refunds"), ("AcmeSessions", "acme_sessions")] {
+        files.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("acme_data.{}", table))));
+    }
+    let catalog = |rows: &[&str], private: bool| -> (String, String) {
+        let rows: String = rows.iter().enumerate().map(|(i, r)| format!("  - {{ id: \"t{}\", table_name: {}, grain: day }}\n", i, r)).collect();
+        ("types/table_profile.yaml".into(), format!("entity: TableProfile\ndescription: What each table holds.\n{}properties: {{ id: {{ type: string, key: true }}, table_name: string, grain: string }}\ninstances:\n{}", if private { "private: true\n" } else { "" }, rows))
+    };
+    let w = |files: &[(String, String)]| -> Vec<String> {
+        let d = folder(&borrowed(files));
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        let out = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W196").map(|d| d.message).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        out
+    };
+    let said = w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds", "acme_sessions"], false)]));
+    assert_eq!(said.len(), 1, "{:?}", said);
+    assert!(said[0].starts_with("TableProfile's rows name the tables 3 entities of this space are bound to (`AcmeOrders`, `AcmeRefunds` and `AcmeSessions`)"), "{:?}", said);
+    assert!(w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds"], false)])).is_empty());
+    assert!(w(&with(files.clone(), [catalog(&["acme_orders", "acme_refunds", "acme_sessions"], true)])).is_empty());
+    // the whole table's name counts too
+    assert_eq!(w(&with(files.clone(), [catalog(&["acme_data.acme_orders", "acme_data.acme_refunds", "acme_data.acme_sessions"], false)])).len(), 1);
+    // a plain word a row holds for another reason is no table's name (0.4.31 reviews): `orders` beside `public.orders`
+    let mut plain = internal();
+    for t in ["Orders", "Customers", "Invoices"] {
+        plain.push(described(t, &format!("The {} table.", t), "total: number", Some(&format!("public.{}", t.to_lowercase()))));
+    }
+    assert!(w(&with(plain, [catalog(&["orders", "customers", "invoices"], false)])).is_empty());
+    let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W196", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
+    assert!(fix.starts_with("Ask the user first."), "{}", fix);
 }

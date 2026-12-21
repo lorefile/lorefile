@@ -72,6 +72,12 @@ fn a_bucket_of_one_space_becomes_a_workspace_whose_spaces_save_by_themselves() {
     // New space on its page: its own folder under spaces/, and one line more in the first space's current.json
     let (st, j) = a.page("/api/spaces", "Dana", json!({ "name": "globex" }));
     assert_eq!(st, 200, "{}", j);
+    // the switcher (0.4.31): acme, the first space, is the main space and heads the workspace; globex sits beside it
+    let listed = a.get("/api/spaces", "Dana");
+    let row = |id: &str| listed["spaces"].as_array().unwrap().iter().find(|s| s["id"] == id).cloned().unwrap_or(Json::Null);
+    assert_eq!((listed["workspace"].clone(), row("acme")["main"].as_bool()), (row("acme")["name"].clone(), Some(true)), "the heading is the main space's name: {}", listed);
+    assert!(row("globex").get("main").is_none() && row("globex").get("builds_on").is_none(), "beside it, never under it: {}", listed);
+    assert!(listed.get("workspace_space").is_none() && listed.get("workspace_folder").is_none(), "{}", listed);
     let first = current(&b, "acme/current.json");
     let named = first["files"]["spaces.json"].as_str().unwrap_or_else(|| panic!("no list in {}; the bucket has {:?}; the page said {}", first, b.files().keys().collect::<Vec<_>>(), j));
     let list: Json = serde_json::from_slice(&b.files()[&format!("acme/{}", named)]).unwrap();

@@ -17,6 +17,7 @@ describe limit                                                   whole number
 describe name                                                    text, required
 describe offset                                                  whole number
 describe release                                                 [experimental] text
+describe yaml                                                    [experimental] true or false
 instances                                                        experimental, reads only
 instances include_private                                        true or false
 instances key                                                    text
@@ -187,11 +188,12 @@ propose_change file                                              text, required
 propose_change include_private                                   true or false
 propose_change reason                                            text
 propose_change replaces                                          text
+propose_change seen                                              [experimental] text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch answers_flag                                       [experimental] text
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
-propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_key, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, set_decision_status, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by, add_question, set_question, add_template, move, merge_space, split_space
+propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_key, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, set_decision_status, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by, add_question, set_question, add_template, move, merge_space, split_space, remove_source, remove_question, describe_space
 propose_patch op add_action                                      an op
 propose_patch op add_action.action                               a value, required
 propose_patch op add_action.approvals                            a value
@@ -360,6 +362,8 @@ propose_patch op delete_area.area                                a value, requir
 propose_patch op describe_area                                   an op
 propose_patch op describe_area.area                              a value, required
 propose_patch op describe_area.text                              a value, required
+propose_patch op describe_space                                  [experimental] an op
+propose_patch op describe_space.text                             [experimental] a value, required
 propose_patch op include_field_set                               an op
 propose_patch op include_field_set.prefix                        a value
 propose_patch op include_field_set.set                           a value, required
@@ -390,9 +394,21 @@ propose_patch op record_check.against                            a value, requir
 propose_patch op record_check.kind                               a value
 propose_patch op record_check.name                               a value, required
 propose_patch op record_check.note                               a value, required
+propose_patch op remove_question                                 [experimental] an op
+propose_patch op remove_question.binding                         [experimental] a value
+propose_patch op remove_question.decision                        [experimental] a value, required
+propose_patch op remove_question.field                           [experimental] a value
+propose_patch op remove_question.kind                            [experimental] a value, required
+propose_patch op remove_question.link                            [experimental] a value
+propose_patch op remove_question.name                            [experimental] a value, required
+propose_patch op remove_question.row                             [experimental] a value
+propose_patch op remove_question.statement                       [experimental] a value
+propose_patch op remove_question.when                            [experimental] a value
 propose_patch op remove_skip                                     an op
 propose_patch op remove_skip.action                              a value, required
 propose_patch op remove_skip.id                                  a value, required
+propose_patch op remove_source                                   [experimental] an op
+propose_patch op remove_source.connection                        [experimental] a value, required
 propose_patch op rename_area                                     an op
 propose_patch op rename_area.area                                a value, required
 propose_patch op rename_area.to                                  a value, required
@@ -519,6 +535,7 @@ propose_patch op set_type_description                            an op
 propose_patch op set_type_description.text                       a value, required
 propose_patch op set_type_description.type                       a value, required
 propose_patch op split_space                                     [experimental] an op
+propose_patch op split_space.description                         [experimental] a value
 propose_patch op split_space.names                               [experimental] a value, required
 propose_patch op split_space.new_space                           [experimental] a value, required
 propose_patch ops                                                list of map of any value

@@ -49,21 +49,30 @@ const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
 /// one region's), is the way to model tables that share columns; the rule of three is for the rest.
 /// Not `rows: kinds` (0.4.14 review): one brand's state and DMA tables are the same spend twice.
-const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails. When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source. One table holding every brand, with a column saying which, is one entity with that column in its key. Otherwise don't make a parent until three entities share the same fields; two similar entities are usually one entity.";
+const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails. When two or more clients', brands' or regions' tables share one set of columns, make the columns one entity (the template, with its key) and each table a kind of it with its own source, when the business reads them side by side; when each customer will read its own definitions (a customer key), suggest a space per customer on a shared base instead (the layout of spaces), and ask the user when you can't tell. One table holding every brand, with a column saying which, is one entity with that column in its key. Otherwise don't make a parent until three entities share the same fields; two similar entities are usually one entity.";
 /// The kinds sentence for a connection that only reads (0.4.14).
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why. Lorefile keeps what things mean and where they live, not the work itself: tasks, deadlines, who owes what and whether an invoice is paid stay in the tool that runs the work (a task tracker, a CRM); define such an entity once and bind it there as a source. An open question asks what a definition should say, never how the work stands.";
 
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
 /// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
 const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
 const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
+/// `describe {yaml}` and `propose_change {seen}` to a caller who may not read a space's private definitions (0.4.31
+/// reviews): a file's text, or a check of a guess of it, is all or nothing.
+const YAML_PRIVATE: &str = "This space keeps private definitions, so a file's text is read only with include_private: true, on a connection that may read them. Ask without `yaml` for the definition itself. (nothing was read)";
+const SEEN_PRIVATE: &str = "This space keeps private definitions, so `seen` is taken only with include_private: true, on a connection that may read them. Send the change without `seen`. (nothing was written)";
+/// What the layout says to do when Lorefile can't tell who reads the space: both shapes, for the user to choose.
+const LAYOUT_EITHER: &str = "Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side);";
+/// What it says instead where the workspace shows that its customers read their own (0.4.31): the space is marked
+/// internal, or the workspace has a customer key, or a key-making key that may make one for it.
+const LAYOUT_OWN: &str = "This workspace shows that its customers read their own definitions (a customer key or a key-making key, or this space marked internal so no key reads it): suggest to the user a space per customer on a shared base rather than kinds in one space, unless they say only the business reads them;";
 /// The layout of spaces an agent suggests (0.4.29, W195), after MODEL_RULES: the business's own side, a shared
 /// base, one space per customer built on it. Only suggested: the ops that do it wait for a person.
-const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below.";
+const SPACES_RULE: &str = " When some definitions in a space belong to one customer, brand, store, region or tenant the business serves (several entities named after it, or reading where its own tables are), suggest a layout of spaces to the user, and never make it unasked: one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table and declared in the base with a `default:` that names no customer; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once the user agrees, send `split_space` or `move` (each waits for a person), never an add in one space and a delete in another. `summary` and a save's answer say when a space looks like this (W195). When the business reads them side by side and no customer reads its own, keep one space and make each customer's table a kind of one entity (`extends`), as below. Areas are folders on the page and in `summary`: they don't decide which person or customer key reads a definition (marking one private only hides it from AIs). That is decided per space (roles, customer keys, the internal mark), so suggest a new space only where who reads it differs (a customer, or a team that must not read the rest), never just to group a department's or a topic's definitions.";
 /// Reference files (0.4.17): a screenshot, an email, call notes or a PDF stays in the user's own storage;
 /// the agent saves it there with its own connector and links it. Lorefile keeps the map, runs nothing.
 /// "This answer is wrong" (0.4.22): what an AI does when its person says an answer was wrong. A person files the
@@ -530,7 +539,8 @@ fn tool_list_before_templates() -> Json {
                 "name": { "type": "string", "description": "Exact name, e.g. 'Supplier', 'supplies', 'switch_supplier', 'SC-041'" },
                 "offset": { "type": "integer", "description": "An entity with many links shows 30, most linked first, and a source what it holds 50 at a time: skip this many for the next page" },
                 "limit": { "type": "integer", "description": "How many links (30) or a source's holdings (50) a page shows" },
-                "release": release_arg()
+                "release": release_arg(),
+                "yaml": { "type": "boolean", "default": false, "description": "[experimental] Instead of the usual answer: the file it is written in, as it stands now, and `seen`, that text's version. To change what you didn't write, send propose_change with the whole new text and that `seen`" }
             }, "required": ["name"] }
         },
         {
@@ -668,7 +678,7 @@ fn tool_list_before_templates() -> Json {
         },
         {
             "name": "propose_patch",
-            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Look at what is there first and extend it (a field on the entity whose rows have it, a row, a link) before you add something new; a field is optional unless `required: true`. Give every entity a key; where rows live is a source and a binding, never text fields; a question a person must answer is a decision with `status: open`, written as a question; a rule goes in a description, and a choice already made is `status: decided`; a description is a paragraph, 2,000 characters at most (an area's 600), with a thread kept behind a link and what was decided saved as a decision; the answer lists the warnings it adds and those still open in what it touched (`still_open`), each with its fix. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area|question, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary; each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_key {type, key: [the field or fields whose values together name one row]}: `key: true` on each, off the others · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity, or a field written `Entity.field`: \"POC\" for `Client.onboarding_contact`), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts); for a place the user keeps files (kind github, google_drive, markdown for an Obsidian vault, gcs, s3): holds: \"references\", url (its https address), save_to (the saving rule, like clients/<client>/) and default: true} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed, description}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet (planned: agreed, not set up yet), what it holds; an empty one removes it (never the description) · record_check {kind metric|binding|guardrail|question, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source|question, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · set_decision_status {kind, name, and field, link, row, binding or when as add_decision takes them, decision (its `id`, or the day it was made when it has none, with `statement` its words when several were made that day), status: decided, by (who decided it, when that changes), at (the day it was decided)}: marks one entry that is there as decided, its words kept: for a choice a person made that was saved as an open entry (W184). `by` is that person and `at` the day they chose it; never the name of someone who didn't choose it, and never to answer a question (add_decision with `supersedes` does that). It only sets `decided`: to ask again, add a new open entry (experimental) · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source|question, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision|question, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision|question, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word|question, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. · [experimental] add_question {question (a short name, open_issues_by_agreement), asks (the question as people ask it), answer (the recipe in plain words: which rows, which filter, what to show; never a result), uses (the entities, fields Entity.field, metrics or functions it reads), also_asked (other ways people ask it), params ({name: one sentence}, written {{name}} in the recipe), run ({connection, sql}: one query that only reads, or {connection, tool, params}), owner, caveats, tags, review_by}: a known question (preview known-questions): save one only when the user says the answer is right, with the recipe you ran, never its result · [experimental] set_question {question, and the keys to change (asks, also_asked, answer, uses, params, run, caveats, tags)}: changing the recipe ends a person's check. · [experimental] add_template {templates (names from list_templates, e.g. [\"saas\", \"services\"])}: the business templates' entities, links, words, guardrails and open questions added to this space as one change; it always waits for a person, whatever this connection may write. What the space has is kept, and the answer lists it (`kept`, `left_out`); new links point at the space's own entities. **Every op takes `decided`**: {by (the person or team who said or decided it, a name or a role, as owners are; a document, an archive, a form, a system or another company goes in `source`, never in `by`; when a fact you were told names nobody, or you raise a question, the user you work for; never for a rule or a choice nobody made), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url|file, ref (that place's id; for a file, its path in the user's own storage), link (an https address; for a file, the one your connector gave back when you saved it)}, statement (what was decided, one line in your own words: never a quote from the thread), status decided (the default: somebody chose this) | open (a question nobody has answered yet, written as a question) | conflict (two sources disagree: name both, `source: [{…}, {…}]`), id, supersedes (an earlier decision's id, or the day it was made when it has none: `2026-12-12`)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`. In a workspace of several spaces, three ops change which space a definition lives in; each is checked when you send it, then waits for a person (whatever this connection may write), who accepts it onto their own branch, and one Publish takes it to main. To put a definition in another space, send move: never an add there and a delete here, which makes a second definition and loses who decided it. [experimental] move {names: [{kind entity|term|metric|action|guardrail|function|link, name}], to}: definitions of this space moved to the space `to`, keeping who they are and their decisions; an entity's guardrails, words and links come with it, a source it reads is copied · [experimental] merge_space {into}: everything of this space moved into `into`, this one archived at Publish · [experimental] split_space {new_space, names: [{kind, name}]}: a new space holding these definitions, made when a person accepts; never in `ops`.",
+            "description": "Save what you settled to the ontology without writing YAML: one op, or `ops: [..]` for several that depend on each other (a source, then the entity, then its binding, then the metric), planned in order and saved as one change a person accepts as one. Look at what is there first and extend it (a field on the entity whose rows have it, a row, a link) before you add something new; a field is optional unless `required: true`. Give every entity a key; where rows live is a source and a binding, never text fields; a question a person must answer is a decision with `status: open`, written as a question; a rule goes in a description, and a choice already made is `status: decided`; a description is a paragraph, 2,000 characters at most (an area's 600), with a thread kept behind a link and what was decided saved as a decision; the answer lists the warnings it adds and those still open in what it touched (`still_open`), each with its fix. Use it the moment the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), so the next question runs the same way for everyone. The change is compiled and checked; when the server allows edits and it is clean it is written, otherwise it is queued for a person to accept in the web page. Ops and their fields: add_type {name, domain, description, properties: {field: type | {type, key, unit, description}}, key, extends (an entity this is a kind of: its fields come with it), where ({parent field: value or [values]}: which of the parent's rows are this kind's)} (with properties, no <name>_id is made) · set_kind_of {type, extends, where}: an existing entity becomes a kind of another, losing the fields it now gets unchanged · make_parent {name, description, children: [entities], fields}: a new parent holding the fields the children share, each child extending it · set_owner {kind entity|metric|function|guardrail|source|area|question, name, owner}: who owns it, a person (\"Priya\") or a team (\"Growth team\"); names only, no addresses; an empty owner removes it · add_area {name, description} · rename_area {area, to} · describe_area {area, text} · set_area_steward {area, owner, reviewer}: who answers for an area and who reads and accepts it, names only (a sub-area without its own has its area's; an empty one removes it) · move_to_area {type, area} · order_areas {order: [every area's name, or every sub-area of one area by path]} · delete_area {area} (only an empty one): areas group entities on the page and in the summary, and don't decide which person or customer key reads them (a space does); each takes a sub-area by its path, `Airside / Stands` (two levels at most) · add_field_set {name, description, properties: {field: type | {type, unit, description}}}: a named group of fields many entities share (validity, audit, money), never the key · include_field_set {type, set, prefix}: the entity takes the set's fields (with a prefix: `off_block` gives off_block_scheduled_at …) · add_property {type, property, datatype, description, unit, key, column (the file's header when it differs)} · set_key {type, key: [the field or fields whose values together name one row]}: `key: true` on each, off the others · set_type_description {type, text} · set_property_description {type, property, text} · add_relationship {type, name, to, cardinality, description, via (the field, on either end, that holds the other end's key), resolved (`elsewhere`: the pairs are kept where a check can't read them)} · set_relationship_via {type, relationship, via or resolved}: how an existing link's rows meet; an empty one removes it · set_relationship_description {type, relationship, text} · add_constraint {applies_to, name, rule (CEL), severity block|warn|info, rationale, owner} · add_action {action, description, inputs: {name: entity | \"A | B\" (one of several) | \"Entity?\" (optional) | string|integer|number|boolean|date|datetime|\"enum[a, b]\" (a value)}, effects: [{create|remove: {relationship, from (an input), to (an input)}}], checks: [guardrail ids], requires_approval_from (one name) or approvals (the list, as set_approvals takes it), side_effects, tags}: something an agent may do; its check runs every guardrail on its inputs' entities, their parents and their links by itself, so `checks` names only others (a rule on something that is not an input) · add_skip {action, id, reason}: the action's check leaves out one guardrail it would run, with the reason written down (never without one) · remove_skip {action, id}: it runs that guardrail again (a skip, either way, always waits for a person) · set_approval {action, requires_approval_from}: who approves an existing action (empty: nobody), its one line changed and the file's comments kept; over an action whose approvals pick by its inputs it is refused, send set_approvals · set_approvals {action, approvals: [{when (a rule over the action's inputs; none means otherwise), by (a name, a list of names who each approve, or \"nobody\")}]}: who approves an existing action by its inputs, the first entry whose `when` holds applies (format 5) · set_callers {action or function, may_be_called_by: [caller names, as the agents say them]}: who may ask for an action or call a function; [\"nobody\"] is no agent, [] any (format 5; either always waits for a person) · set_source {type, connection, table | tool + params, key, columns: {field: column}} · add_term {term, means (an entity, or a field written `Entity.field`: \"POC\" for `Client.onboarding_contact`), description} · add_metric {metric, description, connection, table | tool + params, filter, measure, grain, owner, caveats, basis transactional|attributed|modelled|experimental|planned|calculated (or another basis word), variants: [{when, description, connection, table | tool + params, filter, measure, basis}], sql} · add_function {function, description, inputs: {name: entity|primitive}, outputs: {…}, kind mcp|http|manual, server, tool, args, url, owner, caveats, may_be_called_by} · add_source {connection, kind (bigquery|snowflake|postgres|csv|parquet|s3|mcp|website…), server (for mcp), description, project, dataset, path, owner, authority, sensitivity, retention, status (live, planned, or proposed for a system nobody has confirmed yet); for kind website: url, account (the name the site shows when signed in, never a login), and pages ({name: pattern}, `*` one path segment, `**` any number) and notes (a list of one-line texts); for a place the user keeps files (kind github, google_drive, markdown for an Obsidian vault, gcs, s3): holds: \"references\", url (its https address), save_to (the saving rule, like clients/<client>/) and default: true} · add_site_page {connection, page, pattern}: one page of a website source (a path from its url, `/acme/posts/*`), which an entity's binding names in `table` · add_site_note {connection, note}: one quirk of a website, one line of at most 200 characters, with no address and nothing secret (a page or a note always waits for a person, even when the server allows edits) · set_source_info {connection, owner, authority system_of_record|copy|feed|model_output, sensitivity public|internal|restricted|personal, retention (\"90 days\"), status live|planned|proposed, description}: who answers for a source, how far its rows are the truth, who may see them, how long they are kept, whether it exists yet (planned: agreed, not set up yet), what it holds; an empty one removes it (never the description) · record_check {kind metric|binding|guardrail|question, name, against (the source whose rows were used), note (what was compared with what)}: report that a definition a person accepted gave the right number against real rows; it is always queued, on its own (not in `ops`), and only a person's click marks it checked. · set_does {action, does}: the function that does an action (format 4): `does: \"send_report\"`, or `[{when: 'run.kind == \"train\"', function: train_model, with: {study: \"{{run.study_id}}\"}}]` when the function depends on the inputs; `with` fills a function input from `{{input}}` or `{{input.field}}`; Lorefile names the function and never calls it (add_action takes `does` too, and add_function takes `steps: [{tool, args}]` for several calls, `auth` session_only|api_key|oauth|none, and `writes_back` as one entity or a list) · add_decision {kind metric|guardrail|word|entity|action|function|source|question, name, decided, and for part of one: when (a metric's variant), field, link, row (an inline row's key) or binding: true}: who decided a definition, when and where, recorded without changing it · set_decision_status {kind, name, and field, link, row, binding or when as add_decision takes them, decision (its `id`, or the day it was made when it has none, with `statement` its words when several were made that day), status: decided, by (who decided it, when that changes), at (the day it was decided)}: marks one entry that is there as decided, its words kept: for a choice a person made that was saved as an open entry (W184). `by` is that person and `at` the day they chose it; never the name of someone who didn't choose it, and never to answer a question (add_decision with `supersedes` does that). It only sets `decided`: to ask again, add a new open entry (experimental) · add_variant {metric, when, description, connection, table | tool + params, filter, measure, basis, decided}: one more definition of an existing metric · set_filter {metric, filter (empty removes it), when (a variant), decided}: which rows it counts, a recipe change a person accepts again · set_row {type, key, set: {field: value}, decided}: add or change one inline row (`instances:`) of an entity. · set_retired {kind entity|metric|word|action|function|source|question, name, field or link (part of an entity), since (the day, 2026-11-03), use (what replaces it), why (written as its `reason:`)}: a definition that was replaced, kept so nothing built on it breaks (format 5); it is listed last and describe says what to use; an empty since brings it back; never a guardrail. · [experimental] describe_space {text}: what this space holds, its own description (2,000 characters at most) · [experimental] remove_source {connection}: a source nothing reads any more taken out, its open questions with it; refused while anything reads it, naming what does · [experimental] remove_question {kind, name, field, link, row, binding or when as add_decision takes them, decision (its `id`, or the day it was asked), statement}: an open question taken out where it isn't needed any more (a duplicate, or asked where its definition moved), your `reason` kept in History; never a decided entry. To answer a question instead, add_decision with `supersedes` · set_preview {name, on (true or false)}: turn a preview (a feature being tried out) on or off for the space; older copies of Lorefile stop reading a space with one on, so it always waits for a person. · set_extra {kind space|area|entity|guardrail|action|metric|function|source|word|decision|question, name (a decision's `id`), field or link (part of an entity), key, value (text, a number, true or false, or a list of them; empty takes the key out)}: a plain value about a definition that no check reads (an icon, a team's own code), kept, shown and exported; never where rows live, which is a source and a binding; never a rule (format 5). · set_private {kind area|entity|field_set|guardrail|action|metric|function|source|word|decision|question, name (a sub-area by its path, a decision by its `id`), field or link (part of an entity), on (true or false)}: hide a definition from agents and exports unless they ask with include_private (true), or show it again (false: that always waits for a person); a check's verdict never changes either way (format 5). · set_review_by {kind area|entity|guardrail|action|metric|function|word|question, name, decision (a decision's `id`), field or link (part of an entity), review_by (a date, 2026-06-30; empty takes it out)}: when a person should look at it again (preview review-by; experimental); it always waits for a person, since a review date says a person looked again. · [experimental] add_question {question (a short name, open_issues_by_agreement), asks (the question as people ask it), answer (the recipe in plain words: which rows, which filter, what to show; never a result), uses (the entities, fields Entity.field, metrics or functions it reads), also_asked (other ways people ask it), params ({name: one sentence}, written {{name}} in the recipe), run ({connection, sql}: one query that only reads, or {connection, tool, params}), owner, caveats, tags, review_by}: a known question (preview known-questions): save one only when the user says the answer is right, with the recipe you ran, never its result · [experimental] set_question {question, and the keys to change (asks, also_asked, answer, uses, params, run, caveats, tags)}: changing the recipe ends a person's check. · [experimental] add_template {templates (names from list_templates, e.g. [\"saas\", \"services\"])}: the business templates' entities, links, words, guardrails and open questions added to this space as one change; it always waits for a person, whatever this connection may write. What the space has is kept, and the answer lists it (`kept`, `left_out`); new links point at the space's own entities. **Every op takes `decided`**: {by (the person or team who said or decided it, a name or a role, as owners are; a document, an archive, a form, a system or another company goes in `source`, never in `by`; when a fact you were told names nobody, or you raise a question, the user you work for; never for a rule or a choice nobody made), at (the date it was decided, 2026-11-20), source: {kind gmail|slack|call|document|contract|meeting|url|file, ref (that place's id; for a file, its path in the user's own storage), link (an https address; for a file, the one your connector gave back when you saved it)}, statement (what was decided, one line in your own words: never a quote from the thread), status decided (the default: somebody chose this) | open (a question nobody has answered yet, written as a question) | conflict (two sources disagree: name both, `source: [{…}, {…}]`), id, supersedes (an earlier decision's id, or the day it was made when it has none: `2026-12-12`)}, or a list of them; it goes on what the op makes or changes (add_skip records who decided the exception). When the user settles something in an email, a call or a thread, save the definition and its decision in one op. Always add `reason`. Order matters when teaching from scratch: add_source and add_type first, then set_source, add_metric, add_term, since each is checked against what exists. promote {kind entity|term|metric|action|guardrail|function, name, to, decision}: one of this space's definitions (or one decided fact, by id) moved up into the space `to` it builds on, queued there for a person; never in `ops`. In a workspace of several spaces, three ops change which space a definition lives in; each is checked when you send it, then waits for a person (whatever this connection may write), who accepts it onto their own branch, and one Publish takes it to main. To put a definition in another space, send move: never an add there and a delete here, which makes a second definition and loses who decided it. [experimental] move {names: [{kind entity|term|metric|action|guardrail|function|link, name}], to}: definitions of this space moved to the space `to`, keeping who they are and their decisions; an entity's guardrails, words and links come with it, a source it reads is copied (moved, when nothing left here reads it) · [experimental] merge_space {into}: everything of this space moved into `into`, this one archived at Publish · [experimental] split_space {new_space, names: [{kind, name}], description (one line on what the new space holds; its reason when left out)}: a new space holding these definitions, made when a person accepts; never in `ops`.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by (the person or team, never a document, an archive, a form, a system or a company: those go in source), at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
@@ -686,7 +696,8 @@ fn tool_list_before_templates() -> Json {
                 "content": { "type": "string", "description": "The full new text of the file" },
                 "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
-                "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" }
+                "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" },
+                "seen": { "type": "string", "description": "[experimental] The `seen` describe {yaml: true} gave with the file's text: refused when the file changed since, so a change is never made on text that is out of date" }
             }, "required": ["file", "content"] }
         },
         {
@@ -879,6 +890,120 @@ pub const PRIVATE_REFUSED: &str = "include_private is not allowed on this connec
 pub const CUSTOMER_PRIVATE_REFUSED: &str = "include_private is never allowed on this connection: this is the answer without private definitions. This connection reads no private definition, and no setting changes that.";
 
 /// The `include_private` argument, as each tool that takes it describes it.
+/// Whether a file's text marks anything in it private (`private: true` on any item, a field or a link), as the
+/// format writes it (format 5). Text that doesn't parse counts as private: nothing unread is shown.
+fn marks_private(text: &str) -> bool {
+    fn any(v: &serde_yaml::Value) -> bool {
+        match v {
+            serde_yaml::Value::Mapping(m) => m.iter().any(|(k, v)| (k.as_str() == Some("private") && v.as_bool() == Some(true)) || any(v)),
+            serde_yaml::Value::Sequence(s) => s.iter().any(any),
+            _ => false,
+        }
+    }
+    serde_yaml::from_str::<serde_yaml::Value>(text).map(|v| any(&v)).unwrap_or(true)
+}
+
+/// Whether every definition a file's text holds is one this view shows: a caller who may not read private ones is
+/// answered from a view without them, so a file holding one it lacks (a guardrail on a private entity, a private
+/// word) keeps something private. Text that doesn't parse shows nothing.
+fn all_shown(text: &str, ont: &Ontology) -> bool {
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(text) else { return false };
+    let id = |v: &serde_yaml::Value, k: &str| v.get(k).map(crate::ontology::yaml_words).map(|s| s.trim().to_string());
+    let shown = |kind: &str, name: &str| -> bool {
+        match kind {
+            "entity" => ont.types.contains_key(name),
+            "constraint" => ont.constraints.contains_key(name),
+            "action" => ont.actions.contains_key(name),
+            "connection" => ont.sources.contains_key(name),
+            "metric" => ont.metrics.contains_key(name),
+            "function" => ont.functions.contains_key(name),
+            "term" => ont.glossary.iter().any(|g| g.term == name),
+            "relationship" => ont.relationships.iter().any(|r| r.name == name),
+            "question" => ont.questions.contains_key(name),
+            _ => true,
+        }
+    };
+    // a file of one definition, then a file of lists
+    for (k, kind) in [("entity", "entity"), ("connection", "connection"), ("metric", "metric"), ("action", "action"), ("function", "function"), ("relationship", "relationship"), ("question", "question")] {
+        if let Some(n) = id(&doc, k) {
+            return shown(kind, &n);
+        }
+    }
+    for (list, k, kind) in [("entities", "entity", "entity"), ("constraints", "id", "constraint"), ("actions", "action", "action"), ("sources", "connection", "connection"), ("metrics", "metric", "metric"), ("functions", "function", "function"), ("terms", "term", "term"), ("relationships", "relationship", "relationship"), ("questions", "question", "question")] {
+        for item in doc.get(list).and_then(|l| l.as_sequence()).into_iter().flatten() {
+            if let Some(n) = id(item, k) {
+                if !shown(kind, &n) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether `text` names `name` as a whole word (a private definition named in a file the caller asked to read).
+fn names_word(text: &str, name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && text.match_indices(name).any(|(i, _)| {
+            let before = text[..i].chars().next_back();
+            let after = text[i + name.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_') && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+}
+
+/// A file's text's version (0.4.31): what `describe {yaml: true}` says it read, and what `propose_change {seen}` compares
+/// with the text as it is now. The first 16 hex digits of its SHA-256.
+fn seen_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().take(8).map(|b| format!("{:02x}", b)).collect()
+}
+
+/// Whether the workspace at `root` shows that its customers read their own definitions (W195, 0.4.31): `space` is
+/// marked internal, or the workspace has a customer key, or a key-making key that may make one for `space`. Read only
+/// when an answer holds a layout of spaces. Without a server there are no keys and no marks: never.
+#[cfg(feature = "serve")]
+fn customers_read_own(root: &std::path::Path, space: &str) -> bool {
+    if crate::workspace::internal(root).is_ok_and(|v| v.iter().any(|s| s == space)) {
+        return true;
+    }
+    crate::tokens::list(root).is_ok_and(|rows| rows.iter().any(|r| r.kind == Some("customer") || (r.kind == Some("makes_keys") && r.spaces.as_ref().is_none_or(|s| s.iter().any(|x| x == space)))))
+}
+
+#[cfg(not(feature = "serve"))]
+fn customers_read_own(_root: &std::path::Path, _space: &str) -> bool {
+    false
+}
+
+/// Who reads the space `space` of the workspace at `root`, in one line (0.4.31): how many spaces the workspace has,
+/// whether this one is marked internal, how many customer keys read it and whether a key-making key may make one.
+/// Areas don't decide which person or customer key reads a definition, so an AI that advises a layout reads this first.
+#[cfg(feature = "serve")]
+fn who_reads(root: &std::path::Path, space: &str, ids: &[String]) -> Option<String> {
+    let internal = crate::workspace::internal(root).ok()?.iter().any(|s| s == space);
+    // the spaces that are live: never one archived, or one on somebody's branch
+    let list = crate::space_list::read(root).ok();
+    let spaces = ids.iter().filter(|id| list.as_ref().and_then(|l| l.spaces.get(id.as_str())).is_none_or(|e| e.state.is_live())).count();
+    let rows = crate::tokens::list(root).unwrap_or_default();
+    let keys = rows.iter().filter(|r| r.kind == Some("customer") && r.spaces.as_ref().and_then(|s| s.first()).is_some_and(|s| s == space)).count();
+    let makers = rows.iter().filter(|r| r.kind == Some("makes_keys") && r.spaces.as_ref().is_none_or(|s| s.iter().any(|x| x == space))).count();
+    let place = if spaces <= 1 { "it is this workspace's only space".to_string() } else { format!("it is one of {} spaces in this workspace", spaces) };
+    let mark = if internal { "marked internal, so no customer key reads it" } else { "not marked internal" };
+    let read = match keys {
+        _ if internal => String::new(),
+        0 => "; no customer key reads it".to_string(),
+        1 => "; 1 customer key reads it".to_string(),
+        k => format!("; {} customer keys read it", k),
+    };
+    let make = if internal || makers == 0 { String::new() } else { format!(", and {} may make more", if makers == 1 { "a key-making key".to_string() } else { format!("{} key-making keys", makers) }) };
+    Some(format!("Who reads this space: {}, {}{}{}. Areas are folders: which person or customer key reads a definition is decided per space.", place, mark, read, make))
+}
+
+#[cfg(not(feature = "serve"))]
+fn who_reads(_root: &std::path::Path, _space: &str, _ids: &[String]) -> Option<String> {
+    None
+}
+
 /// The sentence for a file a proposal sends that nests brackets past `plainyaml::MAX_NESTING`
 /// (`propose_change`'s content, each of `propose_bundle`'s files), checked in one linear scan before
 /// any step parses it.
@@ -2176,7 +2301,9 @@ impl<'a> Server<'a> {
     fn open_line_of(diags: &[validate::Diag]) -> String {
         // a layout of spaces to suggest (W195, 0.4.29) is said apart: nothing in it is wrong, and a person decides it
         let (layout, rest): (Vec<validate::Diag>, Vec<validate::Diag>) = diags.iter().cloned().partition(|d| d.code == "W195");
-        let layout = Self::layout_line(&layout);
+        // a catalog that repeats the bindings (W196, 0.4.31) is a question for the user too, never "still wrong"
+        let (asks, rest): (Vec<validate::Diag>, Vec<validate::Diag>) = rest.into_iter().partition(|d| d.code == "W196");
+        let layout = Self::layout_line(&layout) + &asks.first().map(|d| format!("\n\nTo ask the user (W196): {}. Change nothing unless they agree.\n", d.message.trim_end_matches('.'))).unwrap_or_default();
         let diags = &rest[..];
         if diags.is_empty() {
             return layout;
@@ -2219,19 +2346,47 @@ impl<'a> Server<'a> {
         }
         let said: Vec<String> = layout.iter().take(2).map(|d| format!("{}.", d.message.trim_end_matches('.'))).collect();
         let more = if layout.len() > 2 { format!(" ({} more like these.)", layout.len() - 2) } else { String::new() };
-        format!("{} {}{} Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_TAIL)
+        format!("{} {}{} {} {}", LAYOUT_HEAD, said.join(" "), more, LAYOUT_EITHER, LAYOUT_TAIL)
     }
 
     /// An answer to a customer key (Part 3.1): it is told that this key never reads a private definition, never how a
     /// person could allow it or where to ask for one, as nothing anybody does changes that.
     fn for_customer(mut r: Json) -> Json {
         const ASK: &str = "Ask with include_private: true on a local connection.";
+        // what a person does on the page, or an AI saves, said to a key that does neither (the 0.4.30 ontology review):
+        // the History line, `releases` with no history, and `can_answer`'s missing pieces
+        let reworded: [(&str, &str); 8] = [
+            (crate::edit::UNDO_ON_PAGE, ""),
+            (crate::edit::START_ON_PAGE, ""),
+            (crate::releases::NO_HISTORY, crate::releases::NO_HISTORY_READER),
+            (crate::answer::SAVE_TERM, "."),
+            (crate::answer::FIND_ROWS, ""),
+            (crate::answer::FIND_COLUMN, ""),
+            (crate::answer::SAVE_METRIC, ""),
+            (crate::answer::SETTLED_ON_PAGE, "A person has yet to settle this."),
+        ];
         for c in r["content"].as_array_mut().into_iter().flatten() {
             let Some(t) = c["text"].as_str() else { continue };
             if t == PRIVATE_REFUSED {
                 c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
-            } else if t.contains(ASK) || t.contains(crate::private::MAYBE_PRIVATE) {
-                c["text"] = json!(t.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition."));
+                continue;
+            }
+            // an op's name asked of `validate`: that it is no action, and nothing about sending a change (0.4.31 reviews)
+            if let Some(cut) = t.find(crate::rules::OP_NOT_ACTION).filter(|_| t.starts_with('`')) {
+                c["text"] = json!(format!("{} is not one of this space's actions.", t[..cut].trim()));
+                continue;
+            }
+            let mut said = t.to_string();
+            if said.contains(ASK) || said.contains(crate::private::MAYBE_PRIVATE) {
+                said = said.replace(ASK, "This connection never reads private definitions.").replace(crate::private::MAYBE_PRIVATE, "It may be private: this connection reads no private definition.");
+            }
+            for (from, to) in reworded {
+                if said.contains(from) {
+                    said = said.replace(from, to);
+                }
+            }
+            if said != t {
+                c["text"] = json!(said);
             }
         }
         r
@@ -2245,6 +2400,72 @@ impl<'a> Server<'a> {
         let end = t[i..].find(LAYOUT_TAIL).map(|k| i + k + LAYOUT_TAIL.len()).unwrap_or(t.len());
         let text = format!("{}{}", &t[..i], &t[end..]);
         r["content"][0]["text"] = json!(text);
+        r
+    }
+
+    /// `describe` with `yaml: true` (0.4.31): the file a definition is written in, as it stands now (a person's own AI
+    /// reads it as their branch has it), and `seen`, that text's version; `propose_change` with that `seen` is refused
+    /// once the file has changed since. Never to a guest (nor a customer key: the hub takes `yaml` off its calls); never a base's file; and a file that keeps a
+    /// private definition, or lies under private/, only to a caller who asked with `include_private` and may.
+    fn describe_yaml(&self, j: &Json) -> Json {
+        if self.guest {
+            return Self::text("`yaml` is not offered on this connection: it reads definitions, never their files.", true);
+        }
+        let name = j["name"].as_str().unwrap_or("");
+        let Some(file) = j["file"].as_str().filter(|f| !f.trim().is_empty()) else {
+            return Self::text(format!("{} has no file of its own to read.", name), true);
+        };
+        let rel = match edit::safe_rel_path(file) {
+            Ok(r) => r,
+            Err(e) => return Self::text(e, true),
+        };
+        if let Some(base) = self.ont.layer_of(&rel) {
+            return Self::text(format!("{} comes from {}: read and change it there.", name, base), true);
+        }
+        let Some(text) = self.pending().get(&rel).cloned().or_else(|| crate::store::read(&self.ont.root, &rel).ok()) else {
+            return Self::text(format!("{} could not be read.", rel), true);
+        };
+        // a file is all or nothing: one that keeps anything private (in private/, marked `private: true`, listed as
+        // private in the space, or naming a private definition) is read only by a caller who asked and may
+        if !self.sees.get() {
+            let keeps = crate::private::under_private(&rel)
+                || marks_private(&text)
+                || !all_shown(&text, self.ont)
+                || self.private.as_ref().is_some_and(|p| !crate::private::in_file(p.set, &rel).is_empty() || p.set.iter().any(|(i, _)| names_word(&text, &i.name)));
+            if keeps {
+                return Self::text(format!("{} keeps a private definition, so its text is read only with include_private: true, on a connection that may read them. (nothing was read)", rel), true);
+            }
+        }
+        Self::text(
+            Self::pretty(&json!({
+                "name": name,
+                "kind": j["kind"],
+                "file": rel,
+                "seen": seen_of(&text),
+                "yaml": text,
+                "next": "To change it, send propose_change {file, content, seen}: the whole new text of this file, made from this text, and this `seen`. If the file changed since, it is refused and you read it again.",
+            })),
+            false,
+        )
+    }
+
+    /// An answer with one more paragraph at the end of its first text.
+    fn with_line(mut r: Json, line: &str) -> Json {
+        if let Some(t) = r["content"][0]["text"].as_str() {
+            let text = format!("{}\n\n{}\n", t.trim_end(), line);
+            r["content"][0]["text"] = json!(text);
+        }
+        r
+    }
+
+    /// An answer's layout of spaces (W195) where the workspace shows that its customers read their own (0.4.31): the
+    /// split, never the choice between the two shapes.
+    fn customers_read_own(mut r: Json) -> Json {
+        for c in r["content"].as_array_mut().into_iter().flatten() {
+            if let Some(t) = c["text"].as_str().filter(|t| t.contains(LAYOUT_EITHER)) {
+                c["text"] = json!(t.replace(LAYOUT_EITHER, LAYOUT_OWN));
+            }
+        }
         r
     }
 
@@ -2269,6 +2490,10 @@ impl<'a> Server<'a> {
     /// actions, else every action's name, then the hint (#36). On the public view, a private action
     /// is neither listed nor counted.
     fn unknown_action(&self, action: &str) -> String {
+        // a propose_patch op's name: where to send it, with no hint about private actions (0.4.31)
+        if let Some(said) = rules::patch_op_named(action) {
+            return said;
+        }
         let ont = self.ont;
         let said = if ont.actions.len() > 8 {
             let near = nearest(action, ont.actions.keys().map(|k| k.as_str()), 8);
@@ -3367,6 +3592,7 @@ impl<'a> Server<'a> {
                     }
                 }
                 match found {
+                    Some(j) if args.get("yaml").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))) => self.describe_yaml(&j),
                     Some(mut j) => {
                         // a source's files loaded and recipe, an entity's waiting proposals (screen-gaps batch 3)
                         crate::sources::describe_more(ont, &self.data, &self.waiting(), &mut j);
@@ -3719,6 +3945,12 @@ impl<'a> Server<'a> {
                 let pending = self.pending();
                 let old = crate::edit::safe_rel_path(&file).ok().and_then(|rel| pending.get(&rel).cloned().or_else(|| crate::store::read(&ont.root, &rel).ok()));
                 let was = old.clone().unwrap_or_default();
+                // a change made on text read before (describe with `yaml`): refused once the file changed since (0.4.31)
+                if let Some(seen) = Self::arg_str(args, &["seen"]).filter(|s| !s.trim().is_empty()) {
+                    if seen.trim() != seen_of(&was) {
+                        return Self::text(format!("{} changed since you read it: read it again (describe with `yaml: true`), make your change on that text, and send it with the new `seen`. (nothing was written)", file), true);
+                    }
+                }
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
                         reason = format!("{} (Lorefile kept {} decision list{} the new text left out)", reason.trim(), n, if n == 1 { "" } else { "s" });
@@ -4953,6 +5185,8 @@ impl Hub<'_> {
             for t in tools.as_array_mut().into_iter().flatten() {
                 if let Some(p) = t["inputSchema"]["properties"].as_object_mut() {
                     p.remove("include_private");
+                    // nor a file's text (0.4.31): a customer key reads definitions, never how they are written
+                    p.remove("yaml");
                 }
             }
         }
@@ -5453,6 +5687,22 @@ impl Hub<'_> {
                 let release = args.get("release").and_then(|r| r.as_str()).map(str::trim).filter(|r| !r.is_empty()).map(str::to_string);
                 if let Some(o) = args.as_object_mut() {
                     o.remove("release");
+                    // a customer key reads definitions, never their files (0.4.31): `yaml` is not offered, and sent
+                    // anyway it is the answer without it
+                    if self.customer {
+                        o.remove("yaml");
+                    }
+                }
+                // a file's text, and `seen` (which says whether a guess of it is right), only to a caller who may read
+                // every definition in it: on a space that keeps private ones, one who asked with include_private and
+                // may (0.4.31 reviews). The view a caller who may not is answered from can't tell which file holds one
+                let wants_text = (name == "describe" && args.get("yaml").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")))) || (name == "propose_change" && args.get("seen").is_some_and(|v| !v.is_null()));
+                if wants_text {
+                    let asked_private = args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")));
+                    let keeps_private = self.reg().get(&space).map(|l| !l.private_set().is_empty()).unwrap_or(true);
+                    if keeps_private && !(asked_private && self.may_private) {
+                        return ok(Server::text(if name == "describe" { YAML_PRIVATE } else { SEEN_PRIVATE }, true));
+                    }
                 }
                 if release.is_some() && matches!(name, "validate" | "check" | "constraints_for") {
                     return ok(Server::text(crate::releases::CHECKS_FROM_MAIN, true));
@@ -5470,11 +5720,27 @@ impl Hub<'_> {
                 // a layout of spaces (W195) is suggested by an AI that may suggest here, never by a reader or a customer key
                 let layout_out = name == "summary" && (self.customer || !self.can_propose || self.suggest_refusal(&space).is_some());
                 let customer = self.customer;
+                // the layout of spaces says which shape when the workspace shows its customers read their own (0.4.31)
+                let (root, spaces_here, single) = {
+                    let r = self.reg();
+                    (r.root.clone(), r.user_spaces().iter().map(|s| s.id.clone()).collect::<Vec<_>>(), r.single)
+                };
+                // who reads a space is the owner's to know (the internal mark, the keys): told to a connection that
+                // reaches every space as its owner does, never to one kept to some spaces (0.4.31 reviews)
+                let owner_level = self.only.is_none() && self.roles.is_none();
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
                     let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
                     let r = if customer { Server::for_customer(r) } else { r };
-                    if layout_out { Server::without_layout(r) } else { r }
+                    let r = if layout_out { Server::without_layout(r) } else { r };
+                    let has_layout = r["content"].as_array().is_some_and(|c| c.iter().any(|c| c["text"].as_str().is_some_and(|t| t.contains(LAYOUT_EITHER))));
+                    let r = if has_layout && customers_read_own(&root, &space) { Server::customers_read_own(r) } else { r };
+                    // who reads this space, to an AI that may suggest here (0.4.31): so it reasons from what the
+                    // workspace is before it advises how to lay it out
+                    match (name == "summary" && !layout_out && !single && owner_level, who_reads(&root, &space, &spaces_here)) {
+                        (true, Some(line)) => Server::with_line(r, &line),
+                        _ => r,
+                    }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer
                 let note = |hub: &mut Self, mut r: Json| {
@@ -5517,7 +5783,12 @@ impl Hub<'_> {
                         }
                         ok(r)
                     }
-                    Err(e) => ok(note(self, Server::text(e, true))),
+                    // an answer that never reached a tool (a release asked of a space with no history) is worded for a
+                    // customer key as the tool's own are
+                    Err(e) => {
+                        let r = Server::text(e, true);
+                        ok(note(self, if customer { Server::for_customer(r) } else { r }))
+                    }
                 }
             }
             "resources/list" => {

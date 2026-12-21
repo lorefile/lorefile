@@ -415,7 +415,7 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .res{display:flex;gap:var(--sp-3);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule);align-items:flex-start}
 .banner{background:var(--warn-soft);color:var(--warn);border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4)}.banner.bad{background:var(--stop-soft);color:var(--stop)}
 /* changing spaces on a branch: the banner over every screen, the card's lists, the move/split/merge sheet */
-.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1 1 16em}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--card);border:var(--hair) solid var(--rule);box-shadow:var(--shadow-modal);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:flex;gap:var(--sp-2);align-items:baseline;margin:var(--sp-1) 0}.st-sheet label input[type=text]{flex:1}
+.st-banner{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);align-items:baseline;background:var(--accent-soft, var(--warn-soft));border-radius:var(--r-card);padding:var(--sp-3) var(--sp-4);margin-bottom:var(--sp-3)}.st-banner .st-sp{flex:1 1 16em}.st-card{margin-bottom:var(--sp-3)}.st-card ul{margin:var(--sp-1) 0 0;padding-left:var(--sp-4)}.st-sheet{position:fixed;inset:10% 15% auto 15%;max-height:75vh;overflow:auto;z-index:60;background:var(--card);border:var(--hair) solid var(--rule);box-shadow:var(--shadow-modal);border-radius:var(--r-card);padding:var(--sp-4)}.st-sheet label{display:flex;gap:var(--sp-2);align-items:baseline;margin:var(--sp-1) 0}.st-look{inset:6% 8% auto 8%;max-height:86vh}.st-ba{border-collapse:collapse;margin:var(--sp-2) 0}.st-ba th,.st-ba td{text-align:left;padding:var(--sp-1) var(--sp-3);border-bottom:var(--hair) solid var(--rule)}.st-pic{margin:var(--sp-3) 0}.st-pic h4{margin:0 0 var(--sp-2)}.st-areas{display:flex;flex-wrap:wrap;gap:var(--sp-3)}.st-area{flex:1 1 14em;border:var(--hair) solid var(--rule);border-radius:var(--r-card);padding:var(--sp-2) var(--sp-3)}.st-ent{display:flex;flex-wrap:wrap;gap:var(--sp-1) var(--sp-2);align-items:baseline;padding:var(--sp-1) 0;border-bottom:var(--hair) dashed var(--rule)}.st-ent:last-child{border-bottom:0}.st-ent.st-in{color:var(--ok)}.st-ent.st-out{color:var(--stop)}.st-ent.st-out b{text-decoration:line-through}.st-sheet label input[type=text]{flex:1}
 /* format 5 (format 5 spec D6, E8; format freeze 3a, 3b): a retired definition, extra values no check reads, previews, the move */
 .banner.retired{background:var(--tint);color:var(--ink);display:flex;flex-direction:column;gap:var(--sp-1)}
 .is-retired,.is-retired .title-s,.is-retired .f-name,.is-retired .say-ro,.is-retired .say-text{color:var(--ink-2)}
@@ -981,7 +981,7 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
   <header>
     <button type="button" class="hbtn phone-only" id="h-menubtn" aria-controls="nav" aria-expanded="false" onclick="setPanel('nav', DRAWER === 'nav')"><svg class="ic" aria-hidden="true"><use href="#g-menu"/></svg>Menu</button>
     <a class="brand" href="#home" onclick="event.preventDefault();go('home')" aria-label="Lorefile: Home" title="Home"><svg class="ic" aria-hidden="true"><use href="#g-book"/></svg><span class="wordmark">Lorefile</span></a>
-    <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)"></select></label>
+    <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)" onmouseenter="spacesPending()" onfocus="spacesPending()"></select></label>
     <div id="jump" class="jump" role="search">
       <div class="jump-top">
         <div class="jump-box"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg><input id="jump-q" type="text" role="combobox" aria-expanded="false" aria-controls="jump-opts" aria-autocomplete="list" aria-label="Find or jump to" placeholder="Find or jump to…" autocomplete="off" spellcheck="false" onfocus="jumpOpen()" oninput="jumpInput(this.value)" onkeydown="jumpKeys(event)"><button type="button" class="jump-clear" aria-label="Clear the search" onclick="jumpClear()"><svg class="ic sm" aria-hidden="true"><use href="#g-close"/></svg></button><kbd class="jump-key" id="jump-key">Ctrl K</kbd></div>
@@ -1560,13 +1560,32 @@ async function boot(){
   await loadSummary(); onHash();
   try { const n = sessionStorage.getItem('lorefile-note'); if (n) { sessionStorage.removeItem('lorefile-note'); note(n); } } catch (e) {}
 }
+// what waits in each space for this person (0.4.31): fetched when the switcher is first pointed at or focused, once
+// per load of the page's data, never on a page load
+let PENDING = null, PENDING_AT = -1;
+async function spacesPending(){
+  if (!SPACES || SPACES.single || PENDING_AT === LOADED_AT) return;
+  PENDING_AT = LOADED_AT;
+  try { const r = await api(B + '/api/spaces/pending'); if (r && r.spaces) { PENDING = { by: Object.fromEntries(r.spaces.map(s => [s.id, s])), more: r.more || 0 }; renderSpacePicker(); } } catch (e) {}
+}
 function renderSpacePicker(){
   const sel = $('h-space'); if (!sel || !SPACES) return;
   const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
-  const opt = (s) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}</option>`;
-  const grp = (label, list) => list.length ? `<optgroup label="${label}">${list.map(opt).join('')}</optgroup>` : '';
-  const mine = SPACES.spaces.filter(s => !s.builtin), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + grp('Your spaces', mine) + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
+  // what waits there, left out when nothing does
+  const waits = (s) => { const p = PENDING && PENDING.by[s.id]; if (!p) return ''; const w = [p.to_publish && p.to_publish + ' to publish', p.suggestions && plural(p.suggestions, 'suggestion'), p.questions && plural(p.questions, 'question'), p.space_change && 'space change waiting'].filter(Boolean); return w.length ? ' — ' + w.join(' · ') : ''; };
+  const opt = (s, depth, base) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${depth ? '\u00a0\u00a0\u00a0└\u00a0' : ''}${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}${s.main ? ' · main space' : ''}${s.internal ? ' · internal' : ''}${base ? ' · builds on ' + esc(base) : ''}${esc(waits(s))}</option>`;
+  const grp = (label, list) => list.length ? `<optgroup label="${esc(label)}">${list.map(s => opt(s)).join('')}</optgroup>` : '';
+  // the workspace's main space (its first, which keeps its people and lists) first, beside the others, never their parent
+  const mine = SPACES.spaces.filter(s => !s.builtin).sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0)), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
+  // the workspace's spaces side by side under its name; one that builds on another, indented under it (never under the
+  // workspace's first space for being first: only `uses: [{ space: … }]` nests one)
+  const ids = new Set(mine.map(s => s.id)), baseOf = (s) => (s.builds_on || []).find(b => b !== s.id && ids.has(b));
+  const kids = {}; mine.forEach(s => { const b = baseOf(s); if (b) (kids[b] = kids[b] || []).push(s); });
+  const shown = new Set(), tree = (s, depth) => { if (shown.has(s.id) || depth > 3) return ''; shown.add(s.id); return opt(s, depth, depth ? baseOf(s) : null) + (kids[s.id] || []).map(k => tree(k, depth + 1)).join(''); };
+  let ours = mine.filter(s => !baseOf(s)).map(s => tree(s, 0)).join('') + mine.filter(s => !shown.has(s.id)).map(s => opt(s, 0, baseOf(s))).join('');
+  if (PENDING && PENDING.more) ours += `<option disabled>+ ${esc(plural(PENDING.more, 'more space', 'more spaces'))}</option>`;
+  const heading = SPACES.single || !SPACES.workspace ? 'Your spaces' : SPACES.workspace + ' workspace';
+  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + (mine.length ? `<optgroup label="${esc(heading)}">${ours}</optgroup>` : '') + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
 }
 function switchSpace(v){
   if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
@@ -9622,7 +9641,7 @@ async function structureBanner(v){
     if (STRUCT_OPEN) h += stCard(mine, true);
   }
   for (const c of (S.asked_of_me || [])) h += `<div class="st-banner"><span class="st-sp"><b>${esc(c.headline)}</b>${c.asked && c.asked.says ? ' · “' + esc(c.asked.says) + '”' : ''}</span><button type="button" class="small" onclick="stDo('accept',{draft:${jq(c.draft)},seen:${jq(c.seen || '')}})">Accept and publish</button><button type="button" class="lnk" onclick="stNotNow(${jq(c.draft)})">Not now</button></div>` + (STRUCT_OPEN ? stCard(c, false) : '');
-  for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
+  for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stLook(${jq(g.id)})">Look first</button><button type="button" class="lnk" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
   // what this screen offers: Move to… on a definition, the space's own changes on Home
   // (New space, Split and Merge are in the header's ⋯ menu: a bar on every Home was noise, walk 5)
   const it = stKindOf(route.screen, route.arg);
@@ -9666,6 +9685,7 @@ async function stPreview(to, names){
     body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
     if ((r.stays || []).length) body += `<div>Stays here (something here still names it)</div>${list(r.stays)}`;
     if ((r.copied || []).length) body += `<div>Copied there, and kept here too</div>${list(r.copied.map(c => 'the source ' + c))}`;
+    if ((r.moved_sources || []).length) body += `<div>Moved there with them (nothing left here reads it), its open questions too</div>${list(r.moved_sources.map(c => 'the source ' + c))}`;
     if ((r.areas || []).length) body += `<div>Areas</div>${list(r.areas)}`;
     if ((r.checked || []).length) body += `<div class="hint">Checked against the data here; at its new home it is accepted until it is checked there: ${esc(r.checked.join(', '))}</div>`;
     if ((r.pointed || []).length) body += `<div>Pointed at its new home</div>${list(r.pointed)}`;
@@ -9680,6 +9700,56 @@ async function stPreview(to, names){
   el.querySelector('#st-no').onclick = () => el.remove();
   const go = el.querySelector('#st-go');
   if (go) go.onclick = () => { const more = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); el.remove(); if (more.length) stPreview(to, names.concat(more)); else stDo('move', { space: SPACE, to, names }); };
+}
+// Look first (0.4.31): what an AI's suggested move, split or merge would do, before Accept, nothing written. Changes:
+// each space before and after, what moves, what is copied, what stays as a retired stub; Picture: each space after it,
+// by area, what comes in, leaves or stays as a stub marked, with the links among them
+async function stLook(id){
+  const r = await post(B + '/api/structure/suggested/look', { id });
+  if (r.error && !r.problem) { toast({ error: r.error }); return; }
+  const old = document.querySelector('.st-look'); if (old) old.remove();
+  const el = document.createElement('div'); el.className = 'st-sheet st-look'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', 'Look first');
+  const list = (xs) => xs.length ? `<ul>${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  const spaces = r.spaces || [];
+  const said = (s) => s.archived ? 'archived at Publish' : `${plural(s.after.entities, 'entity', 'entities')} · ${plural(s.after.questions, 'open question', 'open questions')}`;
+  const changes = () => {
+    let b = '';
+    if (!r.ok) {
+      b += `<div class="banner bad">${esc(r.problem || 'It can’t go as it is.')}</div>`;
+      if ((r.needs || []).length) b += `<div>It needs these moved with it</div>${list(r.needs.map(n => n.name))}<div class="hint">Ask the AI to send it again with them, or set it aside.</div>`;
+      return b;
+    }
+    b += `<table class="st-ba"><thead><tr><th>Space</th><th>Before</th><th>After</th></tr></thead><tbody>${spaces.map(s => `<tr><td><b>${esc(s.id)}</b>${s.new ? ' <span class="stamp small pc-add">new</span>' : ''}</td><td>${s.new ? '<span class="hint">not there yet</span>' : esc(plural(s.before.entities, 'entity', 'entities') + ' · ' + plural(s.before.questions, 'open question', 'open questions'))}</td><td>${esc(said(s))}</td></tr>`).join('')}</tbody></table>`;
+    b += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays behind: something still names it)' : '')))}`;
+    if ((r.same || []).length) b += `<div>In both spaces: each waits for your choice after Accept</div>${list(r.same)}`;
+    if ((r.copied || []).length) b += `<div>Copied there, and kept here too (its open questions stay asked here)</div>${list(r.copied.map(c => 'the source ' + c))}`;
+    if ((r.moved_sources || []).length) b += `<div>Moved there with them (nothing left here reads it), its open questions too</div>${list(r.moved_sources.map(c => 'the source ' + c))}`;
+    if ((r.stays || []).length) b += `<div>Stays where it is (something there still names it)</div>${list(r.stays)}`;
+    if ((r.pointed || []).length) b += `<div>Pointed at the new home</div>${list(r.pointed)}`;
+    if (r.opens) b += `<div class="hint">${esc(r.opens)}</div>`;
+    return b;
+  };
+  const picture = () => {
+    if (!r.ok) return changes();
+    const mark = { in: '<span class="stamp small pc-add">+ comes in</span>', out: '<span class="stamp small pc-remove">− leaves</span>', stub: '<span class="stamp small pc-change">retired stub</span>' };
+    return `<div class="hint">Each space after the change, by area. Nothing changes until you accept.</div>` + spaces.map(s => {
+      const by = {}; (s.entities || []).forEach(e => { (by[e.area || ''] = by[e.area || ''] || []).push(e); });
+      const areas = Object.keys(by).sort((a, b) => (a === '') - (b === '') || a.localeCompare(b));
+      const cards = areas.map(a => `<div class="st-area"><div class="caps">${esc(a ? a.split(' / ')[0] : 'No area')}</div>${by[a].map(e => `<div class="st-ent${e.mark ? ' st-' + e.mark : ''}"><b>${esc(e.name)}</b>${e.kind_of ? `<span class="hint">a kind of ${esc(e.kind_of)}</span>` : ''}${mark[e.mark] || ''}</div>`).join('')}</div>`).join('');
+      const links = (s.links || []).length ? `<div class="hint">Links: ${esc(s.links.map(l => l.from + ' → ' + l.to).join(' · '))}</div>` : '';
+      return `<section class="st-pic"><h4>${esc(s.id)}${s.new ? ' (new)' : ''}${s.archived ? ' (archived at Publish)' : ''} · ${esc(said(s))}</h4><div class="st-areas">${cards || '<span class="hint">No entities.</span>'}</div>${links}</section>`;
+    }).join('');
+  };
+  let tab = 'changes';
+  const draw = () => {
+    const t = (k, label) => `<button type="button" role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" data-tab="${k}">${label}</button>`;
+    el.innerHTML = `<b>${esc(r.words || 'An AI’s change of spaces')}</b><div class="hint">Nothing changes until you accept. Accept puts it on your branch, where you can still undo it before you publish.</div><div class="tabs pc-tabs" role="tablist" aria-label="Two ways to read it">${t('changes', 'Changes')}${t('picture', 'Picture')}</div><div role="tabpanel">${tab === 'picture' ? picture() : changes()}</div><div class="row mt-1"><button type="button" class="small" id="st-look-go"${r.ok ? '' : ' disabled title="It can’t go as it is"'}>Accept onto my branch</button> <button type="button" class="lnk" id="st-look-aside">Set aside</button> <button type="button" class="lnk" id="st-look-close">Close</button></div>`;
+    el.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; draw(); });
+    el.querySelector('#st-look-close').onclick = () => el.remove();
+    el.querySelector('#st-look-aside').onclick = () => { el.remove(); stDo('suggested/not_now', { id }); };
+    const go = el.querySelector('#st-look-go'); if (go && r.ok) go.onclick = () => { el.remove(); stDo('suggested/accept', { id }); };
+  };
+  draw(); document.body.appendChild(el);
 }
 function stChoose(from, kind, name, choice){ const body = { space: from, kind, name, choice }; if (choice === 'both') { const n = prompt(`Keep both: the new name for ${from}’s ${name} (what was moved from ${from} follows it)`, ''); if (!n) return; body.rename = n; } stDo('choose', body); }
 // a new space on your branch: its name, and Blank or business templates (one or two), as New space offers them
@@ -9699,10 +9769,10 @@ function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id 
 function stSplit(){
   const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]), (O.constraints || []).filter(c => !c.comes_from).map(c => ['guardrail', c.id]), (O.actions || []).filter(a => !a.comes_from).map(a => ['action', a.action]), (O.functions || []).filter(f => !f.comes_from).map(f => ['function', f.name]));
   const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
-  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label><label>What it holds <input id="st-about" type="text" placeholder="One line, e.g. Globex’s own tables and what they mean"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#st-no').onclick = () => el.remove();
-  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names }); };
+  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); const description = el.querySelector('#st-about').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names, description }); };
 }
 </script>
 </body>

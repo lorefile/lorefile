@@ -25,6 +25,9 @@ pub struct Suggestion {
     pub names: Vec<(String, String)>,
     #[serde(default)]
     pub reason: String,
+    /// A split's new space, in one line (0.4.31): its description when it is made. Without one, its `reason`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     /// The AI, as History names it.
     pub by: String,
     /// The person whose AI it is, when it has one: they see it.

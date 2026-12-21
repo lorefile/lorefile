@@ -696,7 +696,8 @@ keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              only reads, one space, never a private definition, with the
              ten read tools at most; it is never made for an internal space
              or one that builds on one; a key-making key is made and
-             revoked by the owner alone, never by a bearer; and Lorefile
+             revoked by the owner alone, never by a bearer, and reads who
+             made only the keys it made (0.4.31); and Lorefile
              never reads a warehouse row or holds a warehouse login.
 Changing    (0.4.27) changing a workspace's spaces on your branch
 spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new

@@ -628,12 +628,14 @@ fn nobody_but_the_owner_on_the_page_makes_or_revokes_a_key_making_key() {
         let r = http(addr, "POST", path, &[("Content-Type", "application/json"), ("X-Lorefile", "page")], &body.to_string());
         assert_eq!(r.status, 401, "{}: {}", path, r.body);
         // every bearer, a key-making key's too, alone and beside the owner's cookie
+        // a tab after `Bearer` is a bearer too (the 0.4.30 security review, N5)
         for bearer in [maker.as_str(), AGENT, LOGIN, key.as_str(), ai.as_str(), priya_token.as_str(), "lft_not-a-key"] {
-            let auth = format!("Bearer {}", bearer);
-            let alone = http(addr, "POST", path, &[("Authorization", auth.as_str()), ("Content-Type", "application/json")], &body.to_string());
-            assert!(alone.status == 401 || alone.status == 403, "{} with {}: {} {}", path, bearer, alone.status, alone.body);
-            let beside = on_page(addr, &cookie, "POST", path, Some(body.clone()), &[("Authorization", auth.as_str())]);
-            assert!(beside.status == 401 || beside.status == 403, "{} with {} and the cookie: {} {}", path, bearer, beside.status, beside.body);
+            for auth in [format!("Bearer {}", bearer), format!("Bearer\t{}", bearer), format!("bearer \t {}", bearer)] {
+                let alone = http(addr, "POST", path, &[("Authorization", auth.as_str()), ("Content-Type", "application/json")], &body.to_string());
+                assert!(alone.status == 401 || alone.status == 403, "{} with {:?}: {} {}", path, auth, alone.status, alone.body);
+                let beside = on_page(addr, &cookie, "POST", path, Some(body.clone()), &[("Authorization", auth.as_str())]);
+                assert!(beside.status == 401 || beside.status == 403, "{} with {:?} and the cookie: {} {}", path, auth, beside.status, beside.body);
+            }
         }
         let by_maker = with(addr, &maker, "POST", path, Some(body.clone()));
         assert_eq!(by_maker.status, 403, "{}", by_maker.body);
@@ -715,7 +717,13 @@ fn a_customer_key_asking_for_private_definitions_is_told_it_never_reads_them() {
     assert!(!tools.is_empty(), "{}", listed.body);
     for tool in &tools {
         assert!(tool["inputSchema"]["properties"].get("include_private").is_none(), "{} offers include_private", tool["name"]);
+        // nor a file's text (0.4.31)
+        assert!(tool["inputSchema"]["properties"].get("yaml").is_none(), "{} offers yaml", tool["name"]);
     }
+    // sent anyway, it is the answer without it
+    let read = call(addr, &key, "describe", json!({ "name": "Order", "yaml": true }));
+    assert_eq!(read.status, 200, "{}", read.body);
+    assert!(read.body.contains("Order") && !read.body.contains("\\\"seen\\\"") && !read.body.contains("propose_change {file, content, seen}"), "{}", read.body);
     // what it is told without one: the new words, never the product's name
     let unknown = call(addr, &key, "describe", json!({ "name": "Nothing" })).body;
     assert!(unknown.contains("It may be private: this connection reads no private definition."), "{}", unknown);
@@ -877,4 +885,151 @@ fn a_server_with_no_login_makes_no_key_over_http() {
     assert_eq!(r.status, 200, "{}", r.body);
     let names = token_names(&f);
     assert!(!names.contains(&"open".to_string()) && !names.contains(&"g".to_string()) && !names.contains(&"old-maker".to_string()) && names.contains(&"globex".to_string()), "{:?}", names);
+}
+
+/// The 0.4.30 security review, N4: a key-making key lists the customer keys of its spaces, but is told who made only the
+/// ones it made itself. Another key-making key's name, and the name the owner typed on the page, read "someone else" to
+/// it. The owner still reads every name.
+#[test]
+fn a_key_making_key_never_learns_who_made_another_s_keys() {
+    let f = acme("made-by");
+    let server = start(&f);
+    let addr = server.addr();
+    let cookie = owner_cookie(&server);
+    let first = maker(&f);
+    make_globex(addr, &first);
+    let by_owner = on_page(addr, &cookie, "POST", "/api/keys", Some(json!({ "name": "northwind", "space": "customer-northwind" })), &[]);
+    assert_eq!(by_owner.status, 200, "{}", by_owner.body);
+    let second = on_page(addr, &cookie, "POST", "/api/keys/makers", Some(json!({ "name": "partner-maker" })), &[]);
+    assert_eq!(second.status, 200, "{}", second.body);
+    let second = second.json()["key"].as_str().unwrap().to_string();
+    assert_eq!(with(addr, &second, "POST", "/api/keys", Some(json!({ "name": "globex-two", "space": "customer-globex" }))).status, 200);
+    let made_by = |r: &Resp| -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = r.json()["keys"].as_array().unwrap().iter().map(|k| (k["name"].as_str().unwrap().to_string(), k["made_by"].as_str().unwrap_or("").to_string())).collect();
+        v.sort();
+        v
+    };
+    let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> { v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
+    // each key-making key: its own keys by its name, the others' by nobody's
+    let theirs = with(addr, &second, "GET", "/api/keys", None);
+    assert_eq!(made_by(&theirs), pairs(&[("globex", "someone else"), ("globex-two", "partner-maker"), ("northwind", "someone else")]), "{}", theirs.body);
+    assert!(!theirs.body.contains("acme-onboarding") && !theirs.body.contains("Dana"), "{}", theirs.body);
+    let mine = with(addr, &first, "GET", "/api/keys", None);
+    assert_eq!(made_by(&mine), pairs(&[("globex", "acme-onboarding"), ("globex-two", "someone else"), ("northwind", "someone else")]), "{}", mine.body);
+    assert!(!mine.body.contains("partner-maker") && !mine.body.contains("Dana"), "{}", mine.body);
+    // and what one key sees, asked by name
+    let one = with(addr, &second, "GET", "/api/keys/globex", None);
+    assert_eq!(one.status, 200, "{}", one.body);
+    assert_eq!(one.json()["made_by"], "someone else", "{}", one.body);
+    assert!(!one.body.contains("acme-onboarding") && one.body.contains("(made by someone else)"), "{}", one.body);
+    assert_eq!(with(addr, &second, "GET", "/api/keys/globex-two", None).json()["made_by"], "partner-maker");
+    // the owner reads every name
+    let owners = on_page(addr, &cookie, "GET", "/api/keys", None, &[]);
+    assert_eq!(made_by(&owners), pairs(&[("globex", "acme-onboarding"), ("globex-two", "partner-maker"), ("northwind", "Dana")]), "{}", owners.body);
+}
+
+/// The 0.4.30 ontology review: a customer key never writes and never opens the page, so it is never told to save
+/// something (`can_answer`'s missing pieces), nor what a person does in Settings (the History line, `releases` with no
+/// history, a read at a release). A named token that reads is still told all of it.
+#[test]
+fn a_customer_key_is_never_told_to_save_or_to_open_settings() {
+    let f = acme("no-writes");
+    let server = start(&f);
+    let addr = server.addr();
+    let maker = maker(&f);
+    let made = with(addr, &maker, "POST", "/api/keys", Some(json!({ "name": "globex", "space": "customer-globex", "tools": TEN })));
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = made.json()["key"].as_str().unwrap().to_string();
+    let ai = Tokens::open(&f.0).unwrap().add("nightly", &TokenSpec::read()).unwrap();
+    let text = |r: Resp| -> String {
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n")
+    };
+    let here = json!({ "space": "customer-globex" });
+    let question = json!({ "question": "How much did Initech spend, and how many shipments went out?", "space": "customer-globex" });
+    let at_release = json!({ "name": "Order", "release": "december", "space": "customer-globex" });
+    // a named token is told all of it: that is what the customer key's answers leave out
+    let ai_summary = text(call(addr, &ai, "summary", here.clone()));
+    assert!(ai_summary.contains("History: off, no repository yet (a person can start it in the web page, Settings)."), "{}", ai_summary);
+    let ai_releases = text(call(addr, &ai, "releases", here.clone()));
+    assert!(ai_releases.contains("Start history first (Settings › History)"), "{}", ai_releases);
+    let ai_answer = text(call(addr, &ai, "can_answer", question.clone()));
+    assert!(ai_answer.contains("add_term") || ai_answer.contains("add_metric") || ai_answer.contains("set_source"), "{}", ai_answer);
+    // the customer key is told the same answers without them
+    let summary = text(call(addr, &key, "summary", json!({})));
+    assert!(summary.contains("History: off, no repository yet.") && !summary.contains("web page") && !summary.contains("Settings"), "{}", summary);
+    let releases = text(call(addr, &key, "releases", json!({})));
+    assert!(releases.contains("This space has no history of its own, so it has no releases.") && !releases.contains("Settings"), "{}", releases);
+    let release = text(call(addr, &key, "describe", at_release));
+    assert!(release.contains("so it has no releases") && !release.contains("Settings"), "{}", release);
+    let answer = text(call(addr, &key, "can_answer", json!({ "question": question["question"] })));
+    for told in ["add_term", "add_metric", "set_source", "save it", "save a metric", "Needs you"] {
+        assert!(!answer.contains(told), "{}: {}", told, answer);
+    }
+    assert!(!answer.to_lowercase().contains("lorefile"), "{}", answer);
+}
+
+/// 0.4.31 (W195): a space of the agency's own side where an AI made one customer's tables into kinds of shared
+/// entities, each on a table of its own. An AI that may suggest is told to ask the user whether that customer will read
+/// its own definitions; once the workspace shows that its customers do (a key-making key, a customer key, or the space
+/// marked internal), it is told to suggest a space per customer, never kinds in one space.
+#[test]
+fn kinds_named_after_one_customer_ask_until_the_workspace_shows_customers_read_their_own() {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-customer-keys-kinds-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    let f = Folder(top.clone());
+    put(&top, "agency-ops/ontology.yaml", "name: agency-ops\nformat: 5\ndescription: The agency's own side, and the tables its customers send.\n");
+    put(&top, "agency-ops/sources/globex_wh.yaml", "connection: globex_wh\nkind: bigquery\ndataset: globex_marketing\ndescription: The warehouse Globex shares with the agency.\n");
+    for (name, fields) in [("Retainer", "monthly_fee: number"), ("Invoice", "amount: number"), ("Engagement", "started_on: date")] {
+        put(&top, &format!("agency-ops/types/{}.yaml", name.to_lowercase()), &format!("entity: {}\ndescription: One {} of the agency.\nproperties: {{ id: {{ type: string, key: true }}, {} }}\n", name, name.to_lowercase(), fields));
+    }
+    put(&top, "agency-ops/types/daily_spend.yaml", "entity: DailySpend\ndescription: Spend per day, place and campaign, as every customer's tables give it.\nproperties: { date: { type: date, key: true }, location: { type: string, key: true }, campaign_id: { type: string, key: true }, spend: number }\n");
+    for table in ["meta_state", "meta_national", "google_state", "google_dma", "tiktok_total"] {
+        let rest: String = table.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect();
+        put(&top, &format!("agency-ops/types/globex_spend_{}.yaml", table), &format!("entity: GlobexSpend{}\ndescription: Globex's spend from its {} table, as Globex's warehouse exports it.\nextends: DailySpend\nsource: {{ connection: globex_wh, table: globex_marketing.spend_{} }}\n", rest, table, table));
+    }
+    let server = start(&f);
+    let addr = server.addr();
+    let summary = || -> String {
+        let r = call(addr, AGENT, "summary", json!({ "space": "agency-ops" }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n")
+    };
+    const EITHER: &str = "Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side);";
+    const OWN: &str = "This workspace shows that its customers read their own definitions (a customer key or a key-making key, or this space marked internal so no key reads it): suggest to the user a space per customer on a shared base rather than kinds in one space, unless they say only the business reads them;";
+    // nothing says who reads them: the AI asks the user
+    let said = summary();
+    assert!(said.contains("A layout of spaces to suggest (W195): 5 entities start with `Globex`") && said.contains("Each is a kind of `DailySpend`, reading a table of its own") && said.contains("If Globex will read its own definitions (a customer key)") && said.contains("Ask the user which."), "{}", said);
+    assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
+    // and who reads the space, so the AI reasons from what the workspace is (L2)
+    assert!(said.contains("Who reads this space: it is this workspace's only space, not marked internal; no customer key reads it."), "{}", said);
+    // a token kept to some spaces is not told who reads them: that is the owner's (0.4.31 reviews)
+    let tokens = Tokens::open(&top).unwrap();
+    let kept = tokens.add("kept", &TokenSpec::propose().spaces(["agency-ops"])).unwrap();
+    let theirs = call(addr, &kept, "summary", json!({ "space": "agency-ops" }));
+    assert_eq!(theirs.status, 200, "{}", theirs.body);
+    assert!(!theirs.body.contains("Who reads this space"), "{}", theirs.body);
+    // a key-making key in the workspace: customers read their own
+    let maker = tokens.add("onboarding", &TokenSpec::makes_keys()).unwrap();
+    let said = summary();
+    assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
+    assert!(said.contains("no customer key reads it, and a key-making key may make more."), "{}", said);
+    // a key for this space is never refused, and its preview says what it would read beside the customer's (L5)
+    let pv = with(addr, &maker, "POST", "/api/keys/preview", Some(json!({ "space": "agency-ops" })));
+    assert_eq!(pv.status, 200, "{}", pv.body);
+    let notes: Vec<String> = pv.json()["warnings"].as_array().unwrap().iter().filter_map(|w| w["says"].as_str().map(str::to_string)).collect();
+    assert!(notes.iter().any(|n| n.starts_with("agency-ops is this workspace's only space: a customer key for it reads everything in it")), "{:?}", notes);
+    assert!(notes.iter().any(|n| n.starts_with("agency-ops holds definitions named after Globex beside the rest of the space (W195)")), "{:?}", notes);
+    assert!(pv.json()["lines"].as_array().unwrap().iter().any(|l| l.as_str().unwrap_or("").contains("Note         agency-ops holds definitions named after Globex")), "{}", pv.body);
+    // one kept to other spaces says nothing of this one
+    tokens.revoke("onboarding").unwrap();
+    put(&top, "client-initech/ontology.yaml", "name: client-initech\nformat: 5\n");
+    tokens.add("initech-onboarding", &TokenSpec::makes_keys().spaces(["client-initech"])).unwrap();
+    let said = summary();
+    assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
+    // the space marked internal: no key reads it, so its customer's tables need a space of their own
+    Workspace::open(&top).unwrap().set_internal("agency-ops", true, "Dana").unwrap();
+    let said = summary();
+    assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
 }

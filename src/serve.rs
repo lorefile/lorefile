@@ -333,7 +333,9 @@ pub(crate) fn same_token(given: &str, want: &str) -> bool {
 
 fn bearer(req: &Asked) -> Option<String> {
     let v = header_value(req, "Authorization")?;
-    let (scheme, rest) = v.trim().split_once(' ')?;
+    // the scheme ends at any white space, a tab as well as a space (the 0.4.30 security review, N5): `Bearer<TAB>key`
+    // is a bearer too, so a page write that carries one is refused as M5 says
+    let (scheme, rest) = v.trim().split_once(|c: char| c.is_ascii_whitespace())?;
     scheme.eq_ignore_ascii_case("bearer").then(|| rest.trim().to_string())
 }
 
@@ -697,8 +699,28 @@ fn reached_spaces(mut j: Json, reach: &Reach, me: &Me) -> Json {
         let gone: Vec<Json> = j["spaces"].as_array().into_iter().flatten().filter(|s| s["id"].as_str().is_some_and(|id| reach.is_archived(id) && reach.open_as(id).is_some())).cloned().collect();
         j["archived"] = json!(gone);
     }
+    // the switcher's heading is the workspace's first space's name only to whoever that space is listed for, and a space
+    // a person can't open is no base of one they can (0.4.31 reviews)
+    if !owner && j["workspace_space"].as_str().is_some_and(|id| !reach.lists(id)) {
+        j["workspace"] = j["workspace_folder"].clone();
+    }
+    let main = j["workspace_space"].as_str().map(str::to_string);
+    if let Some(o) = j.as_object_mut() {
+        o.remove("workspace_space");
+        o.remove("workspace_folder");
+    }
     if let Some(list) = j.get_mut("spaces").and_then(|s| s.as_array_mut()) {
         list.retain(|s| s.get("id").and_then(|id| id.as_str()).is_some_and(|id| reach.lists(id)));
+        for s in list.iter_mut() {
+            // the workspace's first space, which keeps its people and lists in a bucket: its main space, beside the others,
+            // never their parent, and no secret (0.4.31)
+            if main.as_deref().is_some_and(|m| s["id"] == m) {
+                s["main"] = json!(true);
+            }
+            if let Some(on) = s.get_mut("builds_on").and_then(|b| b.as_array_mut()) {
+                on.retain(|b| b.as_str().is_some_and(|b| reach.lists(b)));
+            }
+        }
         if !owner {
             for s in list.iter_mut() {
                 if let Some(r) = s.get("id").and_then(|id| id.as_str()).and_then(|id| reach.open_as(id)) {
@@ -3374,8 +3396,17 @@ fn spaces_json(reg: &Mutex<Registry>, ctx: &Ctx) -> Json {
     let edit = ctx.edit;
     let spaces = crate::spaces::summaries(reg);
     let r = lock(reg);
+    // what the switcher heads its list with (0.4.31): the workspace's first space's name, which is the workspace's,
+    // else its folder's
+    let first = crate::space_list::read(&r.root).ok().and_then(|l| l.first);
+    let folder = r.root.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    let workspace = first.as_ref().and_then(|id| spaces.iter().find(|s| s["id"] == id.as_str()).and_then(|s| s["name"].as_str().map(str::to_string)).or(Some(id.clone()))).or_else(|| folder.clone());
     json!({
         "spaces": spaces,
+        "workspace": workspace,
+        // taken off before it is sent (`reached_spaces`): whose name the heading is, and the folder's for one who can't open it
+        "workspace_space": first,
+        "workspace_folder": folder,
         "default": r.default_id(),
         "root": r.root.display().to_string(),
         "single": r.single,
@@ -4936,7 +4967,15 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
     let no_space = |id: &str| json_response_private(404, &json!({ "error": format!("no space named '{}'", id) }));
     let tools_of = |b: &Json| -> Vec<String> { b.get("tools").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default() };
     let rows = || -> Vec<tokens::Row> { tokens::list(&ctx.root).unwrap_or_default().into_iter().filter(|r| r.kind == Some("customer") && r.spaces.as_ref().and_then(|s| s.first()).is_some_and(|s| reaches(s))).collect() };
-    let row_json = |r: &tokens::Row| json!({ "name": r.name, "space": r.spaces.as_ref().and_then(|s| s.first()), "tools": r.tools.as_deref().map(|t| t.split(',').collect::<Vec<_>>()), "made_by": r.made_by, "made_at": r.created, "last_used": r.last_used });
+    // a key-making key is told which keys it made, never who made the others: another key-making key's name, or the
+    // owner's (the 0.4.30 security review, N4)
+    let made_by_of = |r: &tokens::Row| -> Option<String> {
+        match maker {
+            Some(g) if r.made_by.as_deref() != Some(g.name.as_str()) => r.made_by.as_ref().map(|_| crate::keys::SOMEONE_ELSE.to_string()),
+            _ => r.made_by.clone(),
+        }
+    };
+    let row_json = |r: &tokens::Row| json!({ "name": r.name, "space": r.spaces.as_ref().and_then(|s| s.first()), "tools": r.tools.as_deref().map(|t| t.split(',').collect::<Vec<_>>()), "made_by": made_by_of(r), "made_at": r.created, "last_used": r.last_used });
     let space_of = |asked: &str| -> Result<String, Resp> {
         // a space made since the server started: looked for again before giving up
         let found = lock(reg).resolve(Some(asked.trim()));
@@ -5013,7 +5052,7 @@ fn keys_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, who: Option<&Caller>,
             Some(r) => {
                 let space = r.spaces.as_ref().and_then(|s| s.first()).cloned().unwrap_or_default();
                 let tools: Vec<String> = r.tools.as_deref().map(|t| t.split(',').map(str::to_string).collect()).unwrap_or_default();
-                match crate::keys::preview(&ctx.root, &space, &tools, Some(&r.name), r.made_by.as_deref(), asker) {
+                match crate::keys::preview(&ctx.root, &space, &tools, Some(&r.name), made_by_of(&r).as_deref(), asker) {
                     Ok(mut sees) => {
                         sees["made_at"] = json!(r.created);
                         sees["last_used"] = json!(r.last_used);
@@ -6616,9 +6655,25 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     }
 
     // the list of spaces, and creating one
+    // what waits in each space for this person, worked out when the switcher opens, never on a page load (0.4.31)
+    if path == "/api/spaces/pending" && method == Method::Get {
+        return json_response_private(200, &structure_routes::spaces_pending(req, reg, ctx));
+    }
     if path == "/api/spaces" {
         let resp = match method {
-            Method::Get => json_response(200, &reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me)),
+            Method::Get => {
+                let mut j = reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me);
+                // which space is internal: told to the workspace's owner only (0.4.29), now in the switcher too
+                if matches!(req.me, Me::Owner | Me::Nobody) {
+                    let marked = crate::workspace::internal(&ctx.root).unwrap_or_default();
+                    for s in j["spaces"].as_array_mut().into_iter().flatten() {
+                        if s["id"].as_str().is_some_and(|id| marked.iter().any(|m| m == id)) {
+                            s["internal"] = json!(true);
+                        }
+                    }
+                }
+                json_response(200, &j)
+            }
             Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
             Method::Post if !json_body => json_response_private(415, &json!({ "error": "send the body as application/json" })),
             Method::Post if !edit.allow => json_response_private(403, &json!({ "error": "edit mode is off; start the server with --allow-edit to create spaces", "editable": false })),

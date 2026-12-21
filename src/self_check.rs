@@ -28,9 +28,10 @@ use crate::validate::{Diag, Level, Subject};
 /// Whether a warning is one of these: a question about what the suggestion means, which an agent may
 /// answer by leaving it as it is (a decision that answers nothing, a description still true). W195 (0.4.29,
 /// `validate`: definitions that look like one customer's, beside the rest of a space) is one too: the agent
-/// suggests a layout of spaces to the person, and never sends its suggestion round again for it alone.
+/// suggests a layout of spaces to the person, and never sends its suggestion round again for it alone. So is W196
+/// (0.4.31, a catalog that repeats where rows live): what to keep from it is the person's call.
 pub fn asks(d: &Diag) -> bool {
-    matches!(d.code, "W177" | "W178" | "W179" | "W180" | "W185" | "W186" | "W195")
+    matches!(d.code, "W177" | "W178" | "W179" | "W180" | "W185" | "W186" | "W195" | "W196")
 }
 
 /// What an answer says when every warning a suggestion adds is a question about what it means (`asks`):

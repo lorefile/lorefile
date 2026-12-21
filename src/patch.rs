@@ -587,6 +587,7 @@ fn check_descriptions(body: &Json) -> Result<(), String> {
     let named = |k: &str| field(body, k).to_string();
     match op {
         "set_type_description" => long(body.get("text"), format!("{}'s description", named("type")))?,
+        "describe_space" => long(body.get("text"), "the space's description".to_string())?,
         "set_property_description" => long(body.get("text"), format!("{}.{}'s description", named("type"), named("property")))?,
         "set_relationship_description" => long(body.get("text"), format!("link `{}.{}`'s description", named("type"), named("relationship")))?,
         "add_constraint" => long(body.get("rationale"), format!("the guardrail {}'s rationale", named("name")))?,
@@ -699,14 +700,19 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // own branch (`structure`, called by the MCP hub)
         "move" => (&["names", "to"], &[]),
         "merge_space" => (&["into"], &[]),
-        "split_space" => (&["new_space", "names"], &[]),
+        "split_space" => (&["new_space", "names"], &["description"]),
+        // 0.4.31: what an AI tidying a space could not do. A source nothing reads taken out, an open question asked
+        // elsewhere now taken out (never a decided one), and the space's own description
+        "remove_source" => (&["connection"], &[]),
+        "remove_question" => (&["kind", "name", "decision"], &["when", "field", "link", "row", "binding", "statement"]),
+        "describe_space" => (&["text"], &[]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 54] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space",
+pub const OPS: [&str; 57] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -714,7 +720,7 @@ pub const OPS: [&str; 54] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 9] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space"];
+pub const EXPERIMENTAL_OPS: [&str; 12] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -748,7 +754,7 @@ pub fn op_table() -> Vec<(&'static str, &'static [&'static str], &'static [&'sta
 fn op_aliases(op: &str) -> &'static [(&'static str, &'static str)] {
     match op {
         "add_action" => &[("name", "action"), ("approval", "requires_approval_from")],
-        "describe_area" => &[("description", "text")],
+        "describe_area" | "describe_space" => &[("description", "text")],
         "record_check" => &[("metric", "name")],
         "add_skip" | "remove_skip" => &[("guardrail", "id")],
         "set_approval" => &[("approval", "requires_approval_from")],
@@ -2362,6 +2368,109 @@ fn edit_holder(text: &str, file: &str, target: &Target, f: &mut dyn FnMut(&mut M
         }),
         _ => edit_target(text, file, target, f),
     }
+}
+
+/// `remove_source {connection}` (0.4.31): a source nothing reads any more taken out of its file. Refused while any
+/// entity, link, metric or question still reads it, naming what does: the space is checked without it first. Its
+/// open questions go with it, and the answer says them, so the AI can say where they went.
+fn plan_remove_source(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    let conn = field(body, "connection").trim().to_string();
+    if !ws.ont.sources.contains_key(&conn) {
+        return Err(format!("there is no source `{}` in this space", conn));
+    }
+    let file = target_file(ws, &Target::Source(conn.clone()))?;
+    if ws.ont.layer_of(&file).is_some() {
+        return Err(format!("the source {} comes from a base: take it out there", conn));
+    }
+    let text = ws.read(&file)?;
+    let mut doc: Yaml = serde_yaml::from_str(&text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+    let open = |item: &Yaml| -> Vec<String> {
+        item.get("decided").and_then(|d| d.as_sequence()).into_iter().flatten().filter(|d| d.get("status").and_then(|s| s.as_str()).is_some_and(|s| matches!(s.trim(), "open" | "conflict"))).filter_map(|d| d.get("statement").map(crate::ontology::yaml_words)).collect()
+    };
+    let (out, questions) = if doc.get("connection").and_then(|c| c.as_str()) == Some(conn.as_str()) {
+        (String::from("sources: []\n"), open(&doc))
+    } else {
+        let items = doc.get_mut("sources").and_then(|s| s.as_sequence_mut()).ok_or_else(|| format!("could not find the source {} inside {}", conn, file))?;
+        let at = items.iter().position(|i| i.get("connection").and_then(|c| c.as_str()) == Some(conn.as_str())).ok_or_else(|| format!("could not find the source {} inside {}", conn, file))?;
+        let questions = open(&items[at]);
+        items.remove(at);
+        (serde_yaml::to_string(&doc).map_err(|e| format!("{} could not be written: {}", file, e))?, questions)
+    };
+    // what still reads it: the space without it, checked against the space as it is
+    let mut ov: Overrides = ws.pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
+    ov.insert(file.clone(), Some(out.clone()));
+    let after = edit::compile_many(&ws.ont.root, &ov).map_err(|e| format!("{:#}", e))?;
+    let before: std::collections::HashSet<String> = crate::validate::validate(ws.ont).diags.into_iter().filter(|d| d.level == crate::validate::Level::Error).map(|d| d.message).collect();
+    let named = format!("`{}`", conn);
+    let readers: Vec<String> = crate::validate::validate(&after).diags.into_iter().filter(|d| d.level == crate::validate::Level::Error && !before.contains(&d.message) && d.message.contains(&named)).map(|d| d.message).collect();
+    if !readers.is_empty() {
+        return Err(format!("the source {} is still read: {}. Point those at another source first, or retire it (set_retired kind source).", conn, readers.join("; ")));
+    }
+    // nor by a space built on this one (a shared base's source, read by each customer's space): checked as it would load
+    // without it, and never named, since this caller may not open it (0.4.31 reviews)
+    for dir in crate::compose::built_on(&ws.ont.named) {
+        let errors_naming = |o: &Ontology| -> std::collections::HashSet<String> { crate::validate::validate(o).diags.into_iter().filter(|d| d.level == crate::validate::Level::Error && d.message.contains(&named)).map(|d| d.message).collect() };
+        let was = edit::compile_many(&dir, &Overrides::new()).map(|o| errors_naming(&o)).unwrap_or_default();
+        let still = match crate::compose::as_if(&ws.ont.root, &ov, || edit::compile_many(&dir, &Overrides::new())) {
+            Ok(now) => errors_naming(&now).iter().any(|m| !was.contains(m)),
+            Err(_) => true,
+        };
+        if still {
+            return Err(format!("the source {} is still read by a space built on this one: it would stop loading there. Leave it, or have that space read another source first.", conn));
+        }
+    }
+    let asked = if questions.is_empty() { String::new() } else { format!("; its open question{} went with it: {}", if questions.len() == 1 { "" } else { "s" }, questions.iter().map(|q| format!("“{}”", q.trim())).collect::<Vec<_>>().join(", ")) };
+    Ok(Patch { file, text: out, kind: "source".into(), name: conn.clone(), summary: format!("removed the source {}, which nothing reads{}", conn, asked) })
+}
+
+/// `remove_question {kind, name, field | link | row | binding | when, decision, statement}` (0.4.31): one open question
+/// taken out where it isn't needed any more (asked elsewhere now: a duplicate, or one moved with its definition). Only
+/// an entry with `status: open` or `conflict`: a decided one is the record of a choice and stays. It is named as
+/// `set_decision_status` names one; the op's `reason` is the commit's message, so History says why.
+fn plan_remove_question(ws: &Workspace, body: &Json) -> Result<Patch, String> {
+    let which = field(body, "decision").trim().to_string();
+    if which.is_empty() {
+        return Err("remove_question needs `decision`: the open question's `id`, or the day it was asked (2026-12-14) when it has none".into());
+    }
+    let target = target_canon(ws, decision_target(body, "remove_question")?);
+    let file = target_file(ws, &target)?;
+    let text = ws.read(&file)?;
+    let by_day = crate::decisions::is_day(&which);
+    let words = field(body, "statement").to_string();
+    let mut said = String::new();
+    let out = edit_holder(&text, &file, &target, &mut |m| {
+        let id_of = |d: &Yaml| d.get("id").map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let at_of = |d: &Yaml| d.get("at").map(crate::ontology::yaml_words).map(|s| s.trim().to_string()).unwrap_or_default();
+        let says = |d: &Yaml| words.is_empty() || d.get("statement").map(crate::ontology::yaml_words).is_some_and(|t| t.trim() == words);
+        let hit = |d: &Yaml| id_of(d).as_deref() == Some(which.as_str()) || (by_day && id_of(d).is_none() && at_of(d) == which && says(d));
+        let open = |d: &Yaml| d.get("status").and_then(|s| s.as_str()).is_some_and(|s| matches!(s.trim(), "open" | "conflict"));
+        let mut list: Vec<Yaml> = match m.get(key("decided")) {
+            Some(Yaml::Sequence(l)) => l.clone(),
+            Some(d @ Yaml::Mapping(_)) => vec![d.clone()],
+            _ => Vec::new(),
+        };
+        let hits: Vec<usize> = list.iter().enumerate().filter(|(_, d)| hit(d)).map(|(i, _)| i).collect();
+        let at = match hits.as_slice() {
+            [one] => *one,
+            [] => return Err(format!("no entry `{}` is there to take out", which)),
+            _ => return Err(format!("{} entries match `{}`: add `statement` with the words of the one you mean, or give it an `id`", hits.len(), which)),
+        };
+        if !open(&list[at]) {
+            return Err("that entry is decided, the record of a choice: it stays. Only an open question (`status: open` or `conflict`) is taken out".into());
+        }
+        said = list[at].get("statement").map(crate::ontology::yaml_words).unwrap_or_default().trim().to_string();
+        list.remove(at);
+        if list.is_empty() {
+            m.remove(key("decided"));
+        } else {
+            m.insert(key("decided"), Yaml::Sequence(list));
+        }
+        Ok(())
+    })?;
+    let (pk, item) = target_kind_name(&target);
+    let short: String = said.chars().take(80).collect();
+    let quoted = if said.chars().count() > 80 { format!("{}…", short.trim_end()) } else { short };
+    Ok(Patch { file, text: out, kind: pk.into(), name: item.clone(), summary: format!("took out the open question “{}” on {}", quoted, item) })
 }
 
 /// `set_decision_status {kind, name, field | link | row | binding | when, decision, status: decided, decided_by, at}`
@@ -4279,6 +4388,19 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             Ok(Patch { file, text: out, kind: k.into(), name: item, summary: format!("recorded a decision on {} ({})", n, decided_words(decided)) })
         }
         "set_decision_status" => plan_decision_status(ws, body),
+        "remove_question" => plan_remove_question(ws, body),
+        "describe_space" => {
+            // the space's own description (0.4.31), as describe_area sets an area's
+            let t = body.get("text").or_else(|| body.get("description")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if t.is_empty() {
+                return Err("describe_space needs `text`: what this space holds, in a paragraph".into());
+            }
+            let file = crate::loader::manifest_rel(&ont.root, &Default::default()).to_string();
+            let text = ws.read(&file)?;
+            let out = with_top_key(&text, "description", Some(&Yaml::String(t)));
+            Ok(Patch { file, text: out, kind: "space".into(), name: ont.manifest.name.clone(), summary: "described the space".into() })
+        }
+        "remove_source" => plan_remove_source(ws, body),
         "set_extra" => plan_extra(ws, body),
         "set_private" => plan_private(ws, body),
         "set_review_by" => plan_review_by(ws, body),

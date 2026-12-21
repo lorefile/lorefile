@@ -47,6 +47,8 @@ pub const LONGEST_NOTE: usize = 500;
 
 /// Where the space's history is not its own.
 pub const NO_HISTORY: &str = "Releases need this space's own history. Start history first (Settings › History).";
+/// `NO_HISTORY` as a customer key is told it: it reads no Settings page (the 0.4.30 ontology review).
+pub const NO_HISTORY_READER: &str = "This space has no history of its own, so it has no releases.";
 /// A check asked at a release (decision 1, the review's point 4): an agent could pick the release whose guardrail suits it.
 pub const CHECKS_FROM_MAIN: &str = "Checks answer from main, never from a release: a release is a name on an older state of the space, and its guardrails decide nothing now. Call it again without `release`.";
 /// The read tools that take `release`.
