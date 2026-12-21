@@ -1274,13 +1274,36 @@ pub(crate) fn titled(dir: &Path, title: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// The area a blank space starts with, empty.
+const BLANK_AREAS: &str = "areas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n";
+
+/// A split's new space (0.4.31): its description says what it holds, in place of the blank one's placeholder, and the
+/// blank one's empty area goes, since its areas come with what moves. False when it says that already.
+pub(crate) fn described_for_split(dir: &Path, about: &str) -> Result<bool> {
+    let path = dir.join("ontology.yaml");
+    let text = std::fs::read_to_string(&path)?;
+    let mut out = text.replacen(BLANK_AREAS, "", 1);
+    let about: String = about.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(crate::patch::MAX_DESCRIPTION).collect();
+    if let Some(line) = out.lines().find(|l| l.starts_with("description:")).map(str::to_string) {
+        if !about.is_empty() {
+            out = out.replacen(&line, &format!("description: {}", quoted(&about)), 1);
+        }
+    }
+    if out == text {
+        return Ok(false);
+    }
+    std::fs::write(&path, out)?;
+    Ok(true)
+}
+
 fn write_blank(dir: &Path, id: &str, title: &str) -> Result<()> {
     std::fs::create_dir_all(dir.join("types"))?;
     let text = format!(
-        "name: {id}\nversion: 0.1.0\ndescription: {about}\nformat: {format}\nareas:\n  - name: Core\n    description: The main things this business works with.\n    entities: []\n",
+        "name: {id}\nversion: 0.1.0\ndescription: {about}\nformat: {format}\n{areas}",
         id = name_value(typed(id, title)),
         about = quoted(&format!("{}. {}", typed(id, title), crate::templates::NOT_WRITTEN)),
         format = crate::schema::FORMAT,
+        areas = BLANK_AREAS,
     );
     std::fs::write(dir.join("ontology.yaml"), text)?;
     std::fs::write(dir.join("glossary.yaml"), "# Business words and what they mean here, e.g. `basket` means Order.\nterms: []\n")?;

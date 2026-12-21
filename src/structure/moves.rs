@@ -201,6 +201,42 @@ fn copy_source(vf: &View, vt: &View, to_files: &mut Files, conn: &str) -> Result
     Ok(true)
 }
 
+/// A `use:` that names `wanted` pointed at `now` (`client-globex:entity:DailySpend`), in a file's text, its other text
+/// as written. `None` when the text holds no such `use:`.
+fn retarget_use(text: &str, wanted: &str, now: &str) -> Option<String> {
+    let pattern = String::from(r#"(?m)(\buse:[ \t]*)["']?"#) + &regex::escape(wanted) + r#"["']?([ \t]*(?:,|\}|#|$))"#;
+    let re = regex::Regex::new(&pattern).ok()?;
+    let out = re.replace_all(text, |c: &regex::Captures| format!("{}\"{}\"{}", &c[1], now, &c[2]));
+    (out != text).then(|| out.into_owned())
+}
+
+/// A file's text with the source `conn` taken out: `None` when nothing is left in the file.
+fn take_source_out(text: &str, file: &str, conn: &str) -> Result<Option<String>, String> {
+    let mut doc: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{} does not parse: {}", file, e))?;
+    if doc.get(SOURCE.2).and_then(|v| v.as_str()) == Some(conn) {
+        return Ok(None);
+    }
+    let Some(items) = doc.get_mut(SOURCE.1).and_then(|l| l.as_sequence_mut()) else { return Ok(Some(text.to_string())) };
+    items.retain(|i| i.get(SOURCE.2).and_then(|v| v.as_str()) != Some(conn));
+    let empty = doc.as_mapping().is_some_and(|m| m.iter().all(|(_, v)| v.as_sequence().is_some_and(|s| s.is_empty())));
+    if empty {
+        return Ok(None);
+    }
+    serde_yaml::to_string(&doc).map(Some).map_err(|e| format!("{} could not be written: {}", file, e))
+}
+
+/// A file's text with the source `conn`'s open questions taken off (`drop_open`): `None` when it has none.
+fn without_open(text: &str, conn: &str) -> Option<String> {
+    let mut doc: Yaml = serde_yaml::from_str(text).ok()?;
+    let m = crate::patch::find_item(&mut doc, SOURCE.1, SOURCE.2, conn)?;
+    let before = m.clone();
+    drop_open(m);
+    if *m == before {
+        return None;
+    }
+    serde_yaml::to_string(&doc).ok()
+}
+
 /// The connection an E008 names: "type `X` uses unknown connection `shop_db`".
 fn unknown_connection(message: &str) -> Option<String> {
     let rest = message.split("unknown connection `").nth(1)?;
@@ -524,19 +560,16 @@ pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &
             "checked": p.moved.iter().filter(|m| m.checked).map(|m| m.name.clone()).collect::<Vec<_>>(),
             "stays": p.held,
             "stubs": p.moved.iter().filter(|m| m.stub).map(|m| m.name.clone()).collect::<Vec<_>>(),
-            "pointed": p.pointed.iter().map(|x| format!("{} › {}: {} → {}", x.space, x.rule, x.was, x.now)).collect::<Vec<_>>(),
+            "pointed": p.pointed.iter().map(|x| format!("{} › {}: {} → {}", x.space, x.rule, x.was, x.now)).chain(p.retargeted.iter().cloned()).collect::<Vec<_>>(),
+            "moved_sources": p.moved_sources,
             "words": p.said,
         }),
         Err(e) => {
-            // what it links to that stays behind: offered to move with it; nothing of a space the caller can't change is
-            // loaded (security review, nit)
-            if who.refusal(from, "moved out of it").is_some() || who.refusal(to, "moved into it").is_some() {
+            // what it links to that stays behind: offered to move with it (`needs_of`)
+            if who.refusal(to, "moved into it").is_some() {
                 return json!({ "ok": false, "problem": e, "needs": [] });
             }
-            let needs: Vec<serde_json::Value> = View::of(ws, from, who.draft)
-                .map(|v| own(&v.ont).into_iter().filter(|(k, n, _)| !items.iter().any(|(ik, inn)| crate::promote::kind_word(ik).map(|x| x.0) == Some(k.as_str()) && inn.eq_ignore_ascii_case(n)) && e.contains(&format!(" {} ", n))).map(|(k, n, _)| json!({ "kind": k, "name": n })).collect())
-                .unwrap_or_default();
-            json!({ "ok": false, "problem": e, "needs": needs })
+            needs_of(ws, who, items, from, &e)
         }
     }
 }
@@ -566,6 +599,185 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     }
     let vf = View::of(ws, from, who.draft)?;
     let vt = View::of(ws, to, who.draft)?;
+    plan_between(ws, who, items, from, to, &vf, &vt, how)
+}
+
+/// A split, checked when an AI sends it (0.4.31), as a move is: its definitions planned into a blank space that is
+/// never made, the way `shape::split` moves them into the one it makes. A split that can't go says why at once,
+/// never only when a person accepts it. Nothing is written in the workspace: the blank space is a scratch folder
+/// outside it, taken away after.
+pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, new_space: &str) -> Result<(), String> {
+    let from = from.trim();
+    if items.is_empty() {
+        return Err("say which definitions go to the new space (names: [{kind, name}])".into());
+    }
+    if let Some(no) = who.refusal(from, "split") {
+        return Err(no);
+    }
+    ws.dir_of(from)?;
+    let id = crate::spaces::slug(new_space);
+    {
+        let r = ws.reg.lock().unwrap_or_else(|e| e.into_inner());
+        if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
+            return Err(format!("a space called '{}' already exists (nothing was written)", id));
+        }
+    }
+    let vf = View::of(ws, from, who.draft)?;
+    into_blank(&vf, &id, |vt| plan_between(ws, who, items, from, &id, &vf, vt, &How::default()).map(|_| ()))
+}
+
+/// `then` with a blank space called `id` that is never made: a scratch folder outside the workspace, taken away after.
+/// A plan never reads the new home's repository, so the old home's (`vf`'s) stands in for one the blank space hasn't.
+fn into_blank<T>(vf: &View, id: &str, then: impl FnOnce(&View) -> Result<T, String>) -> Result<T, String> {
+    let scratch = std::env::temp_dir().join(format!("lorefile-split-check-{}-{}", std::process::id(), super::new_id("s")));
+    let dir = scratch.join(id);
+    let made = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)));
+    let out = made.map_err(|e| e.to_string()).and_then(|_| {
+        let ont = crate::edit::compile_many(&dir, &Default::default()).map_err(|e| format!("{:#}", e))?;
+        then(&View { id: id.to_string(), dir: dir.clone(), repo: vf.repo.clone(), draft: None, ont })
+    });
+    let _ = std::fs::remove_dir_all(&scratch);
+    out
+}
+
+/// The most entities `look` lists for one space's picture: the ones that move first.
+const LOOK_ENTITIES: usize = 300;
+
+/// What an AI's suggested change of spaces (`move`, `split_space`, `merge_space`) would do, nothing written (0.4.31,
+/// "Look first"): the move preview's words (what moves, copied sources, retired stubs, rules pointed), and for each
+/// space it touches, before and after: its entities, each marked as coming in, leaving or staying as a retired stub,
+/// with the links among them for the picture, and its open questions. A split is planned into a blank space that is
+/// never made, as `check_split` does; a merge as its Accept moves what `into` hasn't, the rest waiting for a choice.
+/// One that can't go says why and what it needs moved with it, as the preview does.
+#[allow(clippy::too_many_arguments)]
+pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str, items: &[(String, String)], opens: &str) -> serde_json::Value {
+    use serde_json::json;
+    let from = from.trim();
+    let failed = |e: String, items: &[(String, String)]| -> serde_json::Value {
+        let mut j = needs_of(ws, who, items, from, &e);
+        j["op"] = json!(op);
+        j
+    };
+    let vf = match View::of(ws, from, who.draft) {
+        Ok(v) => v,
+        Err(e) => return failed(e, items),
+    };
+    let done = match op {
+        "split_space" => {
+            let id = crate::spaces::slug(new_space);
+            let taken = id.is_empty() || ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(&id).is_some() || ws.root.join(&id).exists();
+            if taken {
+                return failed(format!("a space called '{}' already exists (nothing was written)", id), items);
+            }
+            into_blank(&vf, &id, |vt| {
+                let p = plan_between(ws, who, items, from, &id, &vf, vt, &How::default())?;
+                Ok(looked(&p, &[(&vf, false, false), (vt, true, false)], &[], opens))
+            })
+        }
+        "merge_space" => (|| {
+            if who.refusal(from, "merged").is_some() || who.refusal(to, "merged").is_some() {
+                return Err(format!("{} can't be merged into {} by you", from, to));
+            }
+            let vt = View::of(ws, to.trim(), who.draft)?;
+            let (mut same, mut go): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+            for (k, n, _) in own(&vf.ont) {
+                if find(&vt.ont, &k, &n).is_some() {
+                    same.push(format!("{} {}", kind_words(&k), n));
+                } else {
+                    go.push((k, n));
+                }
+            }
+            let p = if go.is_empty() { Planned::default() } else { plan_move(ws, who, &go, from, to, &How { merge: true, ..Default::default() })? };
+            Ok(looked(&p, &[(&vf, false, true), (&vt, false, false)], &same, opens))
+        })(),
+        _ => plan_move(ws, who, items, from, to, &How::default()).and_then(|p| {
+            let vt = View::of(ws, to.trim(), who.draft)?;
+            Ok(looked(&p, &[(&vf, false, false), (&vt, false, false)], &[], opens))
+        }),
+    };
+    match done {
+        Ok(mut j) => {
+            j["op"] = json!(op);
+            j
+        }
+        Err(e) => failed(e, items),
+    }
+}
+
+/// A move that can't go: why, and what it links to that stays behind, offered to move with it. Nothing of a space the
+/// caller can't change is loaded (security review, nit).
+fn needs_of(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, e: &str) -> serde_json::Value {
+    use serde_json::json;
+    if who.refusal(from, "moved out of it").is_some() {
+        return json!({ "ok": false, "problem": e, "needs": [] });
+    }
+    let needs: Vec<serde_json::Value> = View::of(ws, from, who.draft)
+        .map(|v| own(&v.ont).into_iter().filter(|(k, n, _)| !items.iter().any(|(ik, inn)| crate::promote::kind_word(ik).map(|x| x.0) == Some(k.as_str()) && inn.eq_ignore_ascii_case(n)) && e.contains(&format!(" {} ", n))).map(|(k, n, _)| json!({ "kind": k, "name": n })).collect())
+        .unwrap_or_default();
+    json!({ "ok": false, "problem": e, "needs": needs })
+}
+
+/// `look`'s answer for a plan: each space `(view, new, archived at Publish)` before and after its steps.
+fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &str) -> serde_json::Value {
+    use serde_json::json;
+    let mut out_spaces = Vec::new();
+    for &(v, new, archived) in spaces {
+        let files: Vec<(String, Option<String>)> = p.steps.iter().filter(|s| s.space == v.id).flat_map(|s| s.files.clone()).collect();
+        let after = if files.is_empty() { None } else { crate::edit::compile_many(&v.dir, &v.with(&files)).ok() };
+        let after = after.as_ref().unwrap_or(&v.ont);
+        let coming: Vec<String> = p.moved.iter().filter(|m| m.kind == "entity" && m.to == v.id).map(|m| m.renamed.clone().unwrap_or_else(|| m.name.clone())).collect();
+        let leaving: Vec<&Move> = p.moved.iter().filter(|m| m.kind == "entity" && m.from == v.id).collect();
+        let stub = |n: &str| leaving.iter().any(|m| m.stub && m.name == n);
+        let mine = |o: &Ontology, f: &String| o.layer_of(f).is_none();
+        let questions = |o: &Ontology| crate::decisions::to_settle(o).len();
+        // the entities after: those that come in first, then those that stay; those that leave are drawn going
+        let mut ents: Vec<serde_json::Value> = Vec::new();
+        let mut add = |name: &str, area: Option<String>, mark: &str, of: Option<String>| {
+            if ents.len() < LOOK_ENTITIES {
+                ents.push(json!({ "name": name, "area": area, "mark": mark, "kind_of": of }));
+            }
+        };
+        for t in after.types.values().filter(|t| mine(after, &t.file) && coming.contains(&t.name)) {
+            add(&t.name, after.domain_of(&t.name), "in", t.parent.clone());
+        }
+        for m in leaving.iter().filter(|m| !m.stub) {
+            let t = v.ont.types.get(&m.name);
+            add(&m.name, v.ont.domain_of(&m.name), "out", t.and_then(|t| t.parent.clone()));
+        }
+        for t in after.types.values().filter(|t| mine(after, &t.file) && !coming.contains(&t.name)) {
+            add(&t.name, after.domain_of(&t.name), if stub(&t.name) { "stub" } else { "" }, t.parent.clone());
+        }
+        let drawn: std::collections::HashSet<String> = ents.iter().filter_map(|e| e["name"].as_str().map(str::to_string)).collect();
+        let links: Vec<serde_json::Value> = after.relationships.iter().filter(|r| drawn.contains(&r.from) && drawn.contains(&r.to)).take(LOOK_ENTITIES).map(|r| json!({ "from": r.from, "to": r.to, "name": r.name })).collect();
+        let count = |o: &Ontology| o.types.values().filter(|t| mine(o, &t.file)).count();
+        out_spaces.push(json!({
+            "id": v.id,
+            "new": new,
+            "archived": archived,
+            "before": { "entities": if new { 0 } else { count(&v.ont) }, "questions": if new { 0 } else { questions(&v.ont) } },
+            "after": if archived { json!({ "entities": 0, "questions": 0 }) } else { json!({ "entities": count(after), "questions": questions(after) }) },
+            "entities": ents,
+            "links": links,
+        }));
+    }
+    json!({
+        "ok": true,
+        "spaces": out_spaces,
+        "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with })).collect::<Vec<_>>(),
+        "copied": p.moved.iter().flat_map(|m| m.copied.clone()).collect::<Vec<_>>(),
+        "stubs": p.moved.iter().filter(|m| m.stub).map(|m| m.name.clone()).collect::<Vec<_>>(),
+        "stays": p.held,
+        "pointed": p.pointed.iter().map(|x| format!("{} › {}: {} → {}", x.space, x.rule, x.was, x.now)).chain(p.retargeted.iter().cloned()).collect::<Vec<_>>(),
+        "moved_sources": p.moved_sources,
+        "same": same,
+        "opens": opens,
+        "words": p.said,
+    })
+}
+
+/// `plan_move` once both spaces are read: the old home `vf`, the new one `vt`.
+#[allow(clippy::too_many_arguments)]
+fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &str, vf: &View, vt: &View, how: &How) -> Result<Planned, String> {
     if let Some(s) = vt.ont.newer_refusal().or_else(|| vf.ont.newer_refusal()) {
         return Err(s);
     }
@@ -645,7 +857,7 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     }
     let id = super::new_id("m");
     let base = vf.repo.head()?;
-    let (mut to_files, by_file, at) = plan(&vf, &vt, &found, how)?;
+    let (mut to_files, by_file, at) = plan(vf, vt, &found, how)?;
     // keep both, renamed: what this merge moved before follows the new name, in the same save (so taking the choice
     // back takes this back too)
     if how.merge && !how.renames.is_empty() {
@@ -676,7 +888,7 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     if how.merge {
         let private = crate::private::PrivateSet::of(&vf.ont);
         for s in vf.ont.sources.values().filter(|s| vf.ont.layer_of(&s.file).is_none() && !crate::private::under_private(&s.file) && (who.private || !private.is_private(crate::private::Kind::Source, &s.connection))) {
-            if !vt.ont.sources.contains_key(&s.connection) && copy_source(&vf, &vt, &mut to_files, &s.connection)? {
+            if !vt.ont.sources.contains_key(&s.connection) && copy_source(vf, vt, &mut to_files, &s.connection)? {
                 copied.push(s.connection.clone());
             }
         }
@@ -685,7 +897,7 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
         let after = errors(&vt.dir, &vt.with(&to_files))?;
         let wanted: Vec<String> = new_errors(&before_t, &after).iter().filter(|e| e.0 == "E008").filter_map(|e| unknown_connection(&e.1)).filter(|c| !copied.contains(c)).collect();
         let Some(conn) = wanted.first().cloned() else { break };
-        if !copy_source(&vf, &vt, &mut to_files, &conn)? {
+        if !copy_source(vf, vt, &mut to_files, &conn)? {
             break;
         }
         copied.push(conn);
@@ -753,6 +965,9 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
     // the old home without them, or with stubs where something there still names them
     let mut from_files: Vec<(String, Option<String>)> = Vec::new();
     let mut stubs: Vec<(String, String)> = Vec::new();
+    // retired definitions here pointed at the new home, and sources moved instead of copied (0.4.31)
+    let mut retargeted: Vec<String> = Vec::new();
+    let mut moved_sources: Vec<String> = Vec::new();
     if !how.merge {
         let none = |_: &str, _: &str| false;
         let outs = |stub: &dyn Fn(&str, &str) -> bool| -> Result<Vec<(String, Option<String>)>, String> {
@@ -790,6 +1005,56 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
         for (k, n, _) in &found {
             if stubbable(k) && keep(k, n) {
                 stubs.push((k.clone(), n.clone()));
+            }
+        }
+        // a retired definition that stays and names one that leaves (`retired: use:`) is pointed at its new home, the
+        // way a stub names it (0.4.31): left as it was it would name nothing here (W163, a warning the check above
+        // doesn't count)
+        for r in crate::retired::all(&vf.ont) {
+            use crate::retired::What;
+            let Some(wanted) = r.retired.successor.as_deref().map(str::trim).filter(|w| !w.is_empty() && !w.contains(':')) else { continue };
+            let kind = match r.what {
+                What::Entity => "entity",
+                What::Metric => "metric",
+                What::Word => "term",
+                What::Action => "action",
+                What::Function => "function",
+                _ => continue,
+            };
+            if found.iter().any(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(&r.name)) || from_files.iter().any(|(f, t)| *f == r.file && t.is_none()) {
+                continue;
+            }
+            let Some((_, gone, _)) = found.iter().find(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(wanted)) else { continue };
+            if stubs.iter().any(|(k, n)| k == kind && n == gone) {
+                continue;
+            }
+            let at_home = how.renames.get(&(kind.to_string(), gone.clone())).cloned().unwrap_or_else(|| gone.clone());
+            let now = reference(to, kind, &at_home);
+            let text = from_files.iter().find(|(f, _)| *f == r.file).and_then(|(_, t)| t.clone()).or_else(|| vf.text(&r.file));
+            if let Some(t) = text.and_then(|t| retarget_use(&t, wanted, &now)) {
+                from_files.retain(|(f, _)| *f != r.file);
+                from_files.push((r.file.clone(), Some(t)));
+                retargeted.push(format!("the retired {} {}: use {} → {}", kind_words(kind), r.name, wanted, now));
+            }
+        }
+        // a source copied there for what moved (B6): moved instead when nothing left here reads it, its open questions
+        // with it; copied without them when both still read it, so each is asked once, here (0.4.31)
+        for conn in copied.clone() {
+            let Some((file, _)) = source_in(vf, &conn) else { continue };
+            let current = from_files.iter().find(|(f, _)| *f == file).and_then(|(_, t)| t.clone()).or_else(|| vf.text(&file)).unwrap_or_default();
+            let mut trial = from_files.clone();
+            trial.retain(|(f, _)| *f != file);
+            trial.push((file.clone(), take_source_out(&current, &file, &conn)?));
+            if new_errors(&before_f, &errors(&vf.dir, &vf.with(&trial))?).is_empty() {
+                from_files = trial;
+                copied.retain(|c| *c != conn);
+                moved_sources.push(conn);
+            } else {
+                for (_, t) in to_files.iter_mut() {
+                    if let Some(stripped) = t.as_deref().filter(|t| t.contains(conn.as_str())).and_then(|t| without_open(t, &conn)) {
+                        *t = Some(stripped);
+                    }
+                }
             }
         }
     }
@@ -859,7 +1124,12 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
         })
         .collect();
     let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as {}, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, if stubs.len() == 1 { "a retired stub" } else { "retired stubs" }, if stubs.len() == 1 { "it" } else { "them" }) };
-    let point_words = if pointed.is_empty() { String::new() } else { format!("; {} pointed at the new home", count(pointed.len(), "rule")) };
+    let point_words = match (pointed.is_empty(), retargeted.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("; {} pointed at the new home", count(pointed.len(), "rule")),
+        (true, false) => format!("; {} in {} pointed at the new home", count(retargeted.len(), "retired definition"), from),
+        (false, false) => format!("; {}, and {} in {}, pointed at the new home", count(pointed.len(), "rule"), count(retargeted.len(), "retired definition"), from),
+    };
     // in the order they were found, which is the order the preview and the card show
     let came: Vec<&str> = found.iter().filter(|(k, n, _)| with.contains_key(&(k.clone(), n.clone()))).map(|(_, n, _)| n.as_str()).collect();
     let mut owners: Vec<&str> = Vec::new();
@@ -869,18 +1139,21 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
         }
     }
     let along_words = if came.is_empty() { String::new() } else { format!("; {} came with {}", came.join(", "), owners.join(", ")) };
-    let copy_words = if copied.is_empty() { String::new() } else { format!("; the source{} {} {} copied into {} and kept in {} too", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), if copied.len() == 1 { "is" } else { "are" }, to, from) };
+    let mut copy_words = if copied.is_empty() { String::new() } else { format!("; the source{} {} {} copied into {} and kept in {} too", if copied.len() == 1 { "" } else { "s" }, copied.join(", "), if copied.len() == 1 { "is" } else { "are" }, to, from) };
+    if !moved_sources.is_empty() {
+        copy_words.push_str(&format!("; the source{} {} {} moved to {} with {}, since nothing left in {} reads {}", if moved_sources.len() == 1 { "" } else { "s" }, moved_sources.join(", "), if moved_sources.len() == 1 { "is" } else { "are" }, to, if moved_sources.len() == 1 { "it" } else { "them" }, from, if moved_sources.len() == 1 { "it" } else { "them" }));
+    }
     let held_words = if held.is_empty() { String::new() } else { format!("; {} stay{} in {}, since something there still names {}", held.join(", "), if held.len() == 1 { "s" } else { "" }, from, if held.len() == 1 { "it" } else { "them" }) };
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
     let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to);
-    Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held })
+    Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
 }
 
 /// A move planned, as the record of a move in progress keeps it (`workspace-moving-<draft>.json`): what each space's
 /// save writes, and the entries the person's record gets once every save is in.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Planned {
     pub version: u32,
@@ -895,6 +1168,12 @@ pub struct Planned {
     /// What would have come along and stays, since something that stays still names it (an action's `checks`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<String>,
+    /// Retired definitions of the old home whose `use:` named what moves, pointed at its new home (0.4.31).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retargeted: Vec<String>,
+    /// Sources moved with what reads them, since nothing left in the old home reads them (0.4.31).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_sources: Vec<String>,
 }
 
 /// One space's part of a move: one commit on the person's branch there.

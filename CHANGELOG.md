@@ -2,7 +2,20 @@
 
 ## 0.4.31 (2026-12-21)
 
-Four small fixes that 0.4.30's three reviews found. The file format is still 5, and no check's verdict changes.
+**W195 sees a customer's tables made into kinds.** When an AI makes one customer's tables into kinds of a shared entity (the 0.4.14 way: `GlobexSpendMetaState` extends `DailySpend`, each on its own table), W195 now counts them, and asks the user who reads them. Until now it skipped every kind, so a space that mixed the business's own records with one customer's twelve tables showed 0 warnings, and an AI advised keeping one space, even where that customer was to read its own definitions through a customer key. Two more things that the same AI tripped on: `validate` asked about `split_space` answered "unknown action", and a split was checked only when a person accepted it. And **Look first**: an AI's suggested move, split or merge can be looked at before it is accepted, as an ordinary suggestion can. A real split also showed three things a person had to tidy by hand afterwards; a move and a split now do them. Also four small fixes that 0.4.30's reviews found. The file format is still 5, no check's verdict changes, and no warning is added.
+
+```
+BEFORE (0.4.30)                                       AFTER
+Retainer, Invoice + 12 kinds GlobexSpend… of          W195: "12 entities start with `Globex` (…). Each is a kind
+DailySpend, each on Globex's own table                of `DailySpend`, reading a table of its own … If Globex will
+→ 0 warnings; an AI advises one big space             read its own definitions (a customer key), they need a space
+                                                      of their own built on a shared base; if only the business
+                                                      reads them side by side, kinds in one space are right. Ask
+                                                      the user which"
+the same, with a customer key in the workspace        summary: "This workspace's customers read their own
+  (or the space marked internal)                      definitions …: suggest a space per customer on a shared base,
+                                                      never kinds in one space"
+```
 
 ```
 BEFORE (0.4.30)                                          AFTER
@@ -16,6 +29,36 @@ a customer key's summary: "History: off, no repository   "History: off, no repos
 
 ### Upgrading from 0.4.30
 
+- **W195 counts a kind that reads a table of its own.** It counts a kind (`extends`) named after one customer that is bound to a table no other entity of the space reads, beside the rest of the space: five or more under one name, as before. A space that W195 left quiet in 0.4.29 and 0.4.30 may get one W195 per customer, and `summary` says it to an AI that may suggest. Its words ask the user whether that customer will read its own definitions, since kinds are the right shape only when the business alone reads them side by side.
+  - These stay quiet as before: a kind that picks its rows from its parent's table (`where:`), kinds that share one table, a space of one customer's kinds and the shapes they are kinds of, kinds named after a system (`ShopifyOrders`), and what a base brings or a retired or private entity holds. Kinds are never compared for "one shape under two names".
+  - W195 stays a warning that asks, and never appears in `still_open`. Its fix gains one sentence for kinds.
+- **The layout `summary` suggests follows what the workspace shows.** Where the space is marked internal, or the workspace has a customer key, or a key-making key that may make one for the space, it says "This workspace's customers read their own definitions …: suggest to the user a space per customer on a shared base, never kinds in one space". Everywhere else it offers both shapes, as before. A customer key, a Reader and a connection that only reads never hear a layout, as before.
+- **`validate` asked about one of `propose_patch`'s ops** (`split_space`, `move`, `add_type`…) says so, instead of "unknown action `split_space`. There are no actions here": "`split_space` is a propose_patch op, not one of this space's actions: `validate` checks an action the business does. Send it with propose_patch, which checks it when you send it and keeps it for a person to accept." An AI that checked a split that way took "unknown action" to mean the split couldn't be done, and sent nothing. A name that is no op is still an unknown action, and the words never say anything about private actions. The command line's `lorefile check` says the same.
+- **A `split_space` an AI sends is checked when it sends it**, as a `move` has been since 0.4.27: its definitions are planned into a blank space that is never made, the way accepting it plans them. A split that can't go is refused at once, with the same words the page would give, and nothing is kept: "This split can't go as it is: In globex-refunds, after the move: … Order stays in client-globex: move the entity Order too. Send the split again with what it needs in `names`. (nothing was kept)". So is a new space's name that is taken. Until now such a split waited for a person and failed when they accepted it.
+- **Look first, on an AI's suggested change of spaces.** The banner of a suggested move, split or merge gains **Look first**, before Accept onto my branch and Set aside. It opens a sheet that writes nothing:
+  - **Changes:** each space it touches, before and after (entities and open questions), what moves, what is copied there, what stays behind as a retired stub, the rules pointed at the new home, what in a merge waits for a choice, and who opens a new space;
+  - **Picture:** each space after the change, by area, what comes in, leaves or stays as a stub marked, with the links among them.
+
+  One that can't go as it is says why and what it needs moved with it, and its Accept is off. A split is planned into a blank space that is never made; a merge as its Accept moves what the other space hasn't. New route: `POST /api/structure/suggested/look` `{"id"}`, answered to whoever sees the suggestion (anyone else gets "there is no suggestion … waiting", 404). Until now such a change could be looked at only after it was accepted, under Details.
+
+  ```
+  BEFORE (0.4.30)                                       AFTER
+  ChatGPT suggests: split acme-ops into client-globex   ChatGPT suggests: split … into client-globex
+    [Accept onto my branch]  Set aside                    [Look first]  Accept onto my branch  Set aside
+                                                          → Changes │ Picture  (nothing written)
+  ```
+- **A move or a split points a retired name at the new home.** A retired definition that stays and whose `retired: use:` names one that leaves now says where it went (`use: "client-globex:entity:DailySpend"`, the way a stub names it). It no longer names nothing, a new W163 that the move's check didn't count, since W163 is a warning. The preview, Look first and the move's words list it under "Pointed at the new home".
+- **A source moves with what reads it when nothing left reads it.** A source a moved definition reads was always copied into the new home and kept in the old one, its `decided:` entries with it. So its open question showed in Needs you in both spaces, and the old copy was read by nothing. Now:
+  - when nothing left in the old home reads it, it moves, its open questions too;
+  - when both still read it, the copy leaves its open questions behind, asked once, in the old home.
+
+  The preview and Look first say which (`moved_sources`, `copied`).
+- **A split's new space says what it holds.** It started with the blank space's placeholder ("What this business does is not written here yet.") and an empty area "Core". Now:
+  - it starts with no area of its own, since its areas come with what moves;
+  - its description is the one line the split gives: `split_space`'s new optional `description` (else its `reason`), or "What it holds" in the page's Split…. Without one, it says "Split from <space>.".
+
+  `stability/mcp.txt` gains `split_space.description`, experimental.
+- **Areas are folders.** The instructions an AI reads when it connects, and `propose_patch`'s `add_area`, now say that areas never limit who reads what; only a space does (roles, customer keys, the internal mark). So a new space is suggested only where who reads it differs, never for a department or a topic.
 - **A key-making key reads who made only its own customer keys.** On `GET /api/keys` and `GET /api/keys/<name>`, the `made_by` of a key that another key-making key made, or that the owner made on the page, reads `"someone else"` to it, and the preview's line "(made by someone else)". It still lists every customer key of its spaces, and its own keys carry its own name. The owner reads every name, as before. This was 0.4.30's known issue "One key-making key reads another's name".
 - **`Authorization: Bearer` followed by a tab** (or any white space) is a bearer. It is read as the key, as with a space, and a page write that carries one is refused, as every page write with a bearer has been since 0.3.6. In 0.4.30 it was read as no bearer at all, so the owner's cookie beside it went through. Nothing was let in that the cookie alone doesn't let in.
 - **A customer key is never told to save something or to open Settings.** It never writes and never opens the page. Every other caller is told as before.

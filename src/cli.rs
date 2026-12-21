@@ -1930,6 +1930,10 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
             // from the public view's actions, the same either way (#36)
             if let Some(p) = loaded.public().filter(|_| hold) {
                 if p.ont.action(action.trim()).is_none() {
+                    // a propose_patch op's name says where to send it, with no hint about private actions (0.4.31)
+                    if let Some(said) = rules::patch_op_named(&action) {
+                        bail!(said);
+                    }
                     bail!(private::with_hint(&rules::unknown_action(&p.ont, &action), private::MAYBE_PRIVATE_CLI));
                 }
                 // `--kind` read against the public view: a private entity is no entity here (#36)
@@ -3177,7 +3181,7 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         }
         SpaceCmd::Move { from, names: list, to, .. } => structure::moves::move_defs(&ws, &who, &names(list), from, to, &Default::default()).map(|d| d.said),
         SpaceCmd::Merge { from, into, .. } => structure::shape::merge(&ws, &who, from, into),
-        SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
+        SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true, None).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
         SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
         SpaceCmd::Status { .. } => {
             let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false, &|_: &str| true));

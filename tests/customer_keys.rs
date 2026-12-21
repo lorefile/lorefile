@@ -962,3 +962,53 @@ fn a_customer_key_is_never_told_to_save_or_to_open_settings() {
     }
     assert!(!answer.to_lowercase().contains("lorefile"), "{}", answer);
 }
+
+/// 0.4.31 (W195): a space of the agency's own side where an AI made one customer's tables into kinds of shared
+/// entities, each on a table of its own. An AI that may suggest is told to ask the user whether that customer will read
+/// its own definitions; once the workspace shows that its customers do (a key-making key, a customer key, or the space
+/// marked internal), it is told to suggest a space per customer, never kinds in one space.
+#[test]
+fn kinds_named_after_one_customer_ask_until_the_workspace_shows_customers_read_their_own() {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let top = std::env::temp_dir().join(format!("lorefile-customer-keys-kinds-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let _ = fs::remove_dir_all(&top);
+    let f = Folder(top.clone());
+    put(&top, "agency-ops/ontology.yaml", "name: agency-ops\nformat: 5\ndescription: The agency's own side, and the tables its customers send.\n");
+    put(&top, "agency-ops/sources/globex_wh.yaml", "connection: globex_wh\nkind: bigquery\ndataset: globex_marketing\ndescription: The warehouse Globex shares with the agency.\n");
+    for (name, fields) in [("Retainer", "monthly_fee: number"), ("Invoice", "amount: number"), ("Engagement", "started_on: date")] {
+        put(&top, &format!("agency-ops/types/{}.yaml", name.to_lowercase()), &format!("entity: {}\ndescription: One {} of the agency.\nproperties: {{ id: {{ type: string, key: true }}, {} }}\n", name, name.to_lowercase(), fields));
+    }
+    put(&top, "agency-ops/types/daily_spend.yaml", "entity: DailySpend\ndescription: Spend per day, place and campaign, as every customer's tables give it.\nproperties: { date: { type: date, key: true }, location: { type: string, key: true }, campaign_id: { type: string, key: true }, spend: number }\n");
+    for table in ["meta_state", "meta_national", "google_state", "google_dma", "tiktok_total"] {
+        let rest: String = table.split('_').map(|w| w[..1].to_uppercase() + &w[1..]).collect();
+        put(&top, &format!("agency-ops/types/globex_spend_{}.yaml", table), &format!("entity: GlobexSpend{}\ndescription: Globex's spend from its {} table, as Globex's warehouse exports it.\nextends: DailySpend\nsource: {{ connection: globex_wh, table: globex_marketing.spend_{} }}\n", rest, table, table));
+    }
+    let server = start(&f);
+    let addr = server.addr();
+    let summary = || -> String {
+        let r = call(addr, AGENT, "summary", json!({ "space": "agency-ops" }));
+        assert_eq!(r.status, 200, "{}", r.body);
+        r.json()["result"]["content"].as_array().unwrap().iter().filter_map(|c| c["text"].as_str().map(str::to_string)).collect::<Vec<_>>().join("\n")
+    };
+    const EITHER: &str = "Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side);";
+    const OWN: &str = "This workspace's customers read their own definitions (it has customer keys, or this space is marked internal, so no key reads it): suggest to the user a space per customer on a shared base, never kinds in one space;";
+    // nothing says who reads them: the AI asks the user
+    let said = summary();
+    assert!(said.contains("A layout of spaces to suggest (W195): 5 entities start with `Globex`") && said.contains("Each is a kind of `DailySpend`, reading a table of its own") && said.contains("If Globex will read its own definitions (a customer key)") && said.contains("Ask the user which."), "{}", said);
+    assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
+    // a key-making key in the workspace: customers read their own
+    let tokens = Tokens::open(&top).unwrap();
+    tokens.add("onboarding", &TokenSpec::makes_keys()).unwrap();
+    let said = summary();
+    assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
+    // one kept to other spaces says nothing of this one
+    tokens.revoke("onboarding").unwrap();
+    put(&top, "client-initech/ontology.yaml", "name: client-initech\nformat: 5\n");
+    tokens.add("initech-onboarding", &TokenSpec::makes_keys().spaces(["client-initech"])).unwrap();
+    let said = summary();
+    assert!(said.contains(EITHER) && !said.contains(OWN), "{}", said);
+    // the space marked internal: no key reads it, so its customer's tables need a space of their own
+    Workspace::open(&top).unwrap().set_internal("agency-ops", true, "Dana").unwrap();
+    let said = summary();
+    assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
+}

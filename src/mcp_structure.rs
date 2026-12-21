@@ -77,6 +77,19 @@ impl Hub<'_> {
                 return Server::text(format!("This move can't go as it is: {} Send the move again with what it needs in `names`. (nothing was kept)", e.trim_end_matches(" (nothing was written)")), true);
             }
         }
+        // a split too (0.4.31): planned into a blank space that is never made, as accepting it would
+        if op == "split_space" {
+            let records = crate::structure::records::Folder::new(&root);
+            let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
+            let draft = person.as_deref().map(crate::branch::draft_id).unwrap_or_else(|| "ai-check".into());
+            let who_name = person.clone().unwrap_or_else(|| self.author());
+            let roles = self.roles.clone();
+            let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
+            let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
+            if let Err(e) = crate::structure::moves::check_split(&ws, &who, &names, space, &new_space) {
+                return Server::text(format!("This split can't go as it is: {} Send the split again with what it needs in `names`. (nothing was kept)", e.trim_end_matches(" (nothing was written)")), true);
+            }
+        }
         let s = crate::structure::suggest::Suggestion {
             id: crate::structure::new_id("ai"),
             op: op.clone(),
@@ -85,6 +98,7 @@ impl Hub<'_> {
             new_space,
             names,
             reason: get("reason").unwrap_or_default(),
+            description: if op == "split_space" { get("description").unwrap_or_default() } else { String::new() },
             by: self.author(),
             person: person.clone(),
             at: crate::proposals::now(),

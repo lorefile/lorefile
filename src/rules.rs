@@ -3421,10 +3421,29 @@ fn when_holds(inputs: &[ResolvedInput], when: &str) -> Result<bool, Vec<String>>
     })
 }
 
+/// What a check says when the action it is asked about is one of `propose_patch`'s ops (`split_space`, `move`,
+/// `add_type`…) and no action of the space's: a change to send, never an action to check (0.4.31). An AI that
+/// checked a split this way was told "unknown action `split_space`", read it as "this can't be done", and sent nothing.
+/// The words come from the op list alone, so they tell nothing of a private action.
+pub fn patch_op_named(name: &str) -> Option<String> {
+    let op = name.trim();
+    crate::patch::OPS.contains(&op).then(|| {
+        let when = match op {
+            "move" | "split_space" => "checks it when you send it and keeps it for a person to accept",
+            "merge_space" | "promote" => "keeps it for a person to accept",
+            _ => "checks it",
+        };
+        format!("`{}` is a propose_patch op, not one of this space's actions: `validate` checks an action the business does. Send it with propose_patch, which {}.", op, when)
+    })
+}
+
 /// What a check says for an action that isn't there, from this view's own actions (#36): a caller
 /// who may not see private definitions asks the public view, so a private action is neither listed
 /// nor told apart from a made-up one.
 pub fn unknown_action(ont: &Ontology, name: &str) -> String {
+    if let Some(said) = patch_op_named(name) {
+        return said;
+    }
     if ont.actions.is_empty() {
         return format!("unknown action `{}`. There are no actions here", name);
     }

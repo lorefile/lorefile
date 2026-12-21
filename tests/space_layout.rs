@@ -155,3 +155,21 @@ fn summary_says_it_only_to_an_ai_that_may_suggest() {
     assert!(full.contains("A layout of spaces to suggest (W195)"), "{}", full);
     assert!(read.contains("200 OK") && read.contains("Acme") && !read.contains("W195") && !read.contains("split_space"), "{}", read);
 }
+
+/// 0.4.31: `validate` asked about one of propose_patch's ops says it is an op and where to send it, never "unknown
+/// action": an AI that checked a split that way read "unknown action `split_space`" as "this can't be done".
+#[test]
+fn validate_given_an_op_says_to_send_it_with_propose_patch() {
+    let dir = space("op-names", &FOUR);
+    let replies = talk(&dir, &[call(1, "validate", json!({ "action": "split_space", "inputs": {} })), call(2, "validate", json!({ "action": "merge_space", "inputs": {} })), call(3, "validate", json!({ "action": "add_type", "inputs": {} })), call(4, "validate", json!({ "action": "ship_it", "inputs": {} }))]);
+    let said = |i: usize| text(&replies[i]);
+    assert_eq!(said(1), "`split_space` is a propose_patch op, not one of this space's actions: `validate` checks an action the business does. Send it with propose_patch, which checks it when you send it and keeps it for a person to accept.");
+    assert!(said(2).starts_with("`merge_space` is a propose_patch op") && said(2).ends_with("which keeps it for a person to accept."), "{}", said(2));
+    assert!(said(3).starts_with("`add_type` is a propose_patch op") && said(3).ends_with("which checks it."), "{}", said(3));
+    // a name that is no op is still an unknown action
+    assert!(said(4).contains("unknown action `ship_it`"), "{}", said(4));
+    for i in 1..=3 {
+        assert!(!said(i).contains("unknown action") && !said(i).contains("include_private"), "{}", said(i));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

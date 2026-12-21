@@ -1630,9 +1630,16 @@ const SYSTEM_WORDS: &[&str] = &[
 ///
 /// Either message names both shapes Lorefile keeps: a space per customer on a shared base when each customer reads
 /// its own, kinds of one entity in one space when the business reads them side by side (KINDS_RULE). Only the
-/// space's own entities in use count: never one a base brings, a kind (`extends`: already the shape for reading them
-/// side by side), a retired one or a private one, so the words never name what a caller may not see. Linear in the
-/// space.
+/// space's own entities in use count: never one a base brings, a retired one or a private one, so the words never
+/// name what a caller may not see.
+///
+/// A kind (`extends`) counts only when it reads where that customer's own tables are: its own binding, to a table no
+/// other entity of the space reads (0.4.31). A space an AI made into kinds the KINDS_RULE way, each customer's table a
+/// kind of one shared shape, was never counted in 0.4.29 and 0.4.30, so an AI advised one space where each customer
+/// would read its own. Kinds make no answer to who reads them: the message asks the user whether that customer will
+/// read its own definitions. A kind that picks its rows from its parent's table (`where:`) is one table the business
+/// reads side by side, never counted, and the shapes the kinds are of are not "the rest of the space". Kinds are never
+/// compared for one shape: they are one already. Linear in the space.
 fn space_layout(ont: &Ontology, r: &mut Report) {
     // (its first word folded, as written, the rest of its name as written), for a name of two words or more
     let parts = |name: &str| -> Option<(String, String, String)> {
@@ -1652,8 +1659,17 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
     if own.len() < 4 {
         return;
     }
-    // a kind (`extends`) is the shape for a business that reads its customers' tables side by side: never counted
-    let named: Vec<Option<(String, String, String)>> = own.iter().map(|t| if t.parent.is_some() || t.extends.is_some() { None } else { parts(&t.name) }).collect();
+    // a kind (`extends`) counts when it reads a table of its own, one no other entity here reads (0.4.31); one that
+    // picks its rows from its parent's table (`where:`), or shares a table, is the business reading side by side
+    let is_kind = |t: &crate::schema::TypeDef| t.parent.is_some() || t.extends.is_some();
+    let mut tables: HashMap<(&str, &str), usize> = HashMap::new();
+    for t in &own {
+        if let Some(s) = t.source.as_ref().filter(|s| !s.table.trim().is_empty()) {
+            *tables.entry((s.connection.as_str(), s.table.trim())).or_default() += 1;
+        }
+    }
+    let own_table = |t: &crate::schema::TypeDef| t.source.as_ref().is_some_and(|s| !s.table.trim().is_empty() && tables.get(&(s.connection.as_str(), s.table.trim())) == Some(&1));
+    let named: Vec<Option<(String, String, String)>> = own.iter().map(|t| if is_kind(t) && !own_table(t) { None } else { parts(&t.name) }).collect();
     let mut by_word: indexmap::IndexMap<String, Vec<usize>> = indexmap::IndexMap::new();
     for (i, p) in named.iter().enumerate() {
         if let Some((w, _, _)) = p {
@@ -1725,11 +1741,17 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
     if by_word.is_empty() {
         return;
     }
-    let shown_count = hidden.iter().filter(|h| !**h).count();
     let shown_word = |i: usize, w: &str| named[i].as_ref().map(|p| p.1.clone()).unwrap_or_else(|| w.to_string());
-    // five or more starting with one word, beside other entities
+    // five or more starting with one word, beside other entities: the shapes they are kinds of are not other entities
     for (word, members) in &by_word {
-        if members.len() < ONE_NAME_ENTITIES || shown_count == members.len() {
+        if members.len() < ONE_NAME_ENTITIES {
+            continue;
+        }
+        let mut shapes: Vec<&str> = members.iter().filter(|&&i| is_kind(own[i])).filter_map(|&i| own[i].parent.as_deref()).collect();
+        shapes.sort_unstable();
+        shapes.dedup();
+        let others = own.iter().enumerate().filter(|(i, t)| !hidden[*i] && !members.contains(i) && shapes.binary_search(&t.name.as_str()).is_err()).count();
+        if others == 0 {
             continue;
         }
         let first = own[members[0]];
@@ -1738,12 +1760,26 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
             names.push(format!("{} more", members.len() - 3));
         }
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        r.warn_on(
-            "W195",
-            &first.file,
-            ("entity", &first.name),
-            format!("{} entities start with `{}` ({}){}: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. When each customer reads its own, a space for that customer, built on a shared base, keeps them apart (`split_space`); when the business reads them side by side, each can be a kind of one shared entity (`extends`)", members.len(), shown_word(members[0], word), and_words(&names), read_together(ont, &set, members.iter().map(|&i| own[i]))),
-        );
+        let shown = shown_word(members[0], word);
+        let together = read_together(ont, &set, members.iter().map(|&i| own[i]));
+        let said = if shapes.is_empty() {
+            format!("{} entities start with `{}` ({}){}: they look like one customer's (or one brand's, store's or region's), beside the rest of this space. When each customer reads its own, a space for that customer, built on a shared base, keeps them apart (`split_space`); when the business reads them side by side, each can be a kind of one shared entity (`extends`)", members.len(), shown, and_words(&names), together)
+        } else {
+            // kinds already: which of the two shapes is right depends on who reads them, which only the user knows
+            let kind_of = match shapes.as_slice() {
+                [one] => format!("a kind of `{}`", one),
+                many => {
+                    let mut of: Vec<String> = many.iter().take(3).map(|s| format!("`{}`", s)).collect();
+                    if many.len() > 3 {
+                        of.push(format!("{} more", many.len() - 3));
+                    }
+                    let of: Vec<&str> = of.iter().map(String::as_str).collect();
+                    format!("a kind of a shared entity ({})", and_words(&of))
+                }
+            };
+            format!("{} entities start with `{}` ({}){}. Each is {}, reading a table of its own: they look like one customer's (or one brand's, store's or region's) own tables, beside the rest of this space. If {} will read its own definitions (a customer key), they need a space of their own built on a shared base (`split_space`); if only the business reads them side by side, kinds in one space are right. Ask the user which", members.len(), shown, and_words(&names), together, kind_of, shown)
+        };
+        r.warn_on("W195", &first.file, ("entity", &first.name), said);
     }
     // one shape under two words: the same rest of the name and the same fields
     let fields: HashMap<usize, Vec<String>> = by_word
@@ -1771,7 +1807,8 @@ fn space_layout(ont: &Ontology, r: &mut Report) {
         (fa.len() >= 2 && fa == fb) || (fa.len().min(fb.len()) >= 4 && shared * 5 >= fa.len().max(fb.len()) * 4)
     };
     let mut by_rest: indexmap::IndexMap<String, Vec<usize>> = indexmap::IndexMap::new();
-    for &i in by_word.values().flatten() {
+    // kinds are one shape already: never compared
+    for &i in by_word.values().flatten().filter(|&&i| !is_kind(own[i])) {
         if let Some((_, _, rest)) = &named[i] {
             by_rest.entry(folded_name(rest)).or_default().push(i);
         }
@@ -2418,7 +2455,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W180" => "Read the one already there (`describe`). If it is the same thing, add to it instead: fields with `add_property`, rows with `set_row`, a link with `add_relationship`, and leave the new one out. If it is a kind of it, say `extends`. If it is different, say how in its description.".to_string(),
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
-        "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
+        "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). When they are kinds already, ask the user whether that customer will read its own definitions: if so, the split; if not, leave them. If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
         "W101" => "Say what it is: a `description:` in its file.".to_string(),
         _ => return None,

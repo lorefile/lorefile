@@ -503,6 +503,13 @@ fn an_ai_suggests_a_split_and_a_person_accepts_it_onto_their_branch() {
     assert!(desc.contains("split_space {new_space") && desc.contains("merge_space {into}") && desc.contains("move {names"), "{}", desc);
     // Priya's ChatGPT suggests a split: nothing changes
     let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    // one that can't go is said when it is sent, and nothing is kept (0.4.31): Refund links to Order, which stays
+    let (text, err) = call(&token, json!({ "op": "split_space", "space": "client-globex", "new_space": "globex-refunds", "names": names(&[("entity", "Refund")]), "reason": "Refunds apart." }));
+    assert!(err && text.starts_with("This split can't go as it is: In globex-refunds, after the move:") && text.contains("Order stays in client-globex") && text.ends_with("(nothing was kept)"), "{}", text);
+    assert!(!a.f.0.join("globex-refunds").exists() && a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty(), "nothing made, nothing kept");
+    // a new space's name that is taken is said too
+    let (text, err) = call(&token, json!({ "op": "split_space", "space": "client-globex", "new_space": "acme-base", "names": names(&[("entity", "Region")]) }));
+    assert!(err && text.contains("a space called 'acme-base' already exists"), "{}", text);
     let (text, err) = call(&token, json!({ "op": "split_space", "space": "client-globex", "new_space": "globex-eu", "names": names(&[("entity", "Region")]), "reason": "Europe has its own regions." }));
     assert!(!err && text.contains("It waits for Priya on the page; nothing changed"), "{}", text);
     assert!(!a.f.0.join("globex-eu").exists(), "no space is made until a person accepts");
@@ -520,6 +527,91 @@ fn an_ai_suggests_a_split_and_a_person_accepts_it_onto_their_branch() {
     assert!(a.f.0.join("globex-eu").exists());
     assert!(show(&a.f.0.join("globex-eu"), "drafts/priya:types/region.yaml").contains("Region"));
     assert!(a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty());
+    a.server.stop().unwrap();
+}
+
+/// 0.4.31, Look first: what an AI's suggested split would do, before Accept, with nothing written; the same moves
+/// Accept then makes; and one that can no longer go says why and what it needs, and Accept is off.
+#[test]
+fn look_first_shows_what_an_ai_s_split_would_do_and_writes_nothing() {
+    if !has_git() {
+        return;
+    }
+    let a = start("look", false);
+    let addr = a.server.addr();
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": { "op": "split_space", "space": "client-globex", "new_space": "globex-eu", "names": names(&[("entity", "Region")]), "reason": "Europe has its own regions." } } });
+    let sent = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string()).json();
+    assert!(sent["result"]["isError"] != true, "{}", sent);
+    let id = a.priya.get("/api/structure")["suggested"][0]["id"].as_str().unwrap().to_string();
+    let look = a.priya.ok("/api/structure/suggested/look", json!({ "id": id }));
+    assert_eq!((look["ok"].as_bool(), look["op"].as_str(), look["id"].as_str()), (Some(true), Some("split_space"), Some(id.as_str())), "{}", look);
+    let spaces = look["spaces"].as_array().unwrap();
+    assert_eq!((spaces[0]["id"].as_str(), spaces[0]["before"]["entities"].as_u64(), spaces[0]["after"]["entities"].as_u64()), (Some("client-globex"), Some(5), Some(4)), "{}", look);
+    assert_eq!((spaces[1]["id"].as_str(), spaces[1]["new"].as_bool(), spaces[1]["before"]["entities"].as_u64(), spaces[1]["after"]["entities"].as_u64()), (Some("globex-eu"), Some(true), Some(0), Some(1)), "{}", look);
+    assert!(spaces[1]["entities"].as_array().unwrap().iter().any(|e| e["name"] == "Region" && e["mark"] == "in"), "{}", look);
+    assert!(spaces[0]["entities"].as_array().unwrap().iter().any(|e| e["name"] == "Region" && e["mark"] == "out"), "{}", look);
+    assert_eq!(look["moves"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect::<Vec<_>>(), vec!["Region"], "{}", look);
+    assert!(look["opens"].as_str().unwrap().starts_with("globex-eu opens for you"), "{}", look);
+    // nothing written: no space, no branch, no record, and the suggestion still waits
+    assert!(!a.f.0.join("globex-eu").exists());
+    assert_eq!(git(&a.f.0.join("client-globex"), &["branch", "--list"]).lines().count(), 1);
+    let now = a.priya.get("/api/structure");
+    assert!(now["mine"].is_null() && now["suggested"].as_array().unwrap().len() == 1, "{}", now);
+    // someone it isn't for, or an id that isn't there: none waiting
+    let (s, j) = a.lee.post("/api/structure/suggested/look", json!({ "id": "ai-nothing" }));
+    assert_eq!(s, 404, "{}", j);
+    // Region comes to link to Customer, which stays: the split can't go as it is now, and says what it needs
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_relationship", "type": "Region", "name": "home_of", "to": "Customer", "cardinality": "one-to-many", "description": "The shoppers who live there." }));
+    let stuck = a.priya.ok("/api/structure/suggested/look", json!({ "id": id }));
+    assert_eq!(stuck["ok"], false, "{}", stuck);
+    assert!(stuck["problem"].as_str().unwrap().contains("Customer stays in client-globex") && stuck["needs"].as_array().unwrap().iter().any(|n| n["name"] == "Customer"), "{}", stuck);
+    assert!(!a.f.0.join("globex-eu").exists());
+    a.server.stop().unwrap();
+}
+
+/// 0.4.31, three gaps a real split showed. A retired definition that stays and names one that leaves (`use:`) is
+/// pointed at its new home, never left naming nothing (W163). A source that nothing left reads moves with what reads
+/// it, its open question too; one that both still read is copied without its open question, which stays asked here.
+/// And the split's new space says what it holds, with no empty area of its own.
+#[test]
+fn a_split_points_retired_names_moves_unread_sources_and_describes_its_space() {
+    if !has_git() {
+        return;
+    }
+    let a = start("gaps", false);
+    let top = a.f.0.clone();
+    space(&top, "c", &[
+        ("types/spend.yaml", "entity: Spend\ndescription: Spend per day.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\nsource:\n  connection: globex_wh\n  table: spend\n"),
+        ("types/old_spend.yaml", "entity: OldSpend\ndescription: What spend was called before.\nproperties:\n  old_id: { type: string, key: true, description: Its id. }\nretired: { since: 2026-11-01, use: Spend }\n"),
+        ("types/revenue.yaml", "entity: Revenue\ndescription: Revenue per day.\nproperties:\n  revenue_id: { type: string, key: true, description: Its id. }\nsource:\n  connection: shared_wh\n  table: revenue\n"),
+        ("types/invoice.yaml", "entity: Invoice\ndescription: An invoice of ours.\nproperties:\n  invoice_id: { type: string, key: true, description: Its id. }\nsource:\n  connection: shared_wh\n  table: invoices\n"),
+        ("sources/globex.yaml", "sources:\n  - connection: globex_wh\n    kind: bigquery\n    description: The tables Globex sends.\n    decided:\n      - id: g-q\n        by: Space owner\n        statement: \"Which dataset holds the spend?\"\n        status: open\n"),
+        ("sources/shared.yaml", "sources:\n  - connection: shared_wh\n    kind: bigquery\n    description: The warehouse both read.\n    decided:\n      - id: s-q\n        by: Space owner\n        statement: \"Who owns the shared warehouse?\"\n        status: open\n"),
+    ]);
+    // the preview says what is pointed and what is moved rather than copied
+    let (_, pv) = a.priya.post("/s/c/api/structure/preview", json!({ "to": "acme-base", "names": names(&[("entity", "Spend"), ("entity", "Revenue")]) }));
+    assert_eq!(pv["ok"], true, "{}", pv);
+    assert!(pv["pointed"].as_array().unwrap().iter().any(|p| p.as_str().unwrap().contains("OldSpend") && p.as_str().unwrap().contains("acme-base:entity:Spend")), "{}", pv);
+    assert_eq!(pv["moved_sources"], json!(["globex_wh"]), "{}", pv);
+    assert_eq!(pv["copied"], json!(["shared_wh"]), "{}", pv);
+    let done = a.priya.ok("/api/structure/split", json!({ "space": "c", "name": "globex-only", "names": names(&[("entity", "Spend"), ("entity", "Revenue")]), "description": "Globex's own tables and what they mean." }));
+    assert!(done["summary"].as_str().unwrap().contains("the source globex_wh is moved to globex-only with it, since nothing left in c reads it"), "{}", done);
+    let (c, g) = (top.join("c"), top.join("globex-only"));
+    // the retired name points at the new home
+    let old = show(&c, "drafts/priya:types/old_spend.yaml");
+    assert!(old.contains("globex-only:entity:Spend") && !old.contains("use: Spend"), "{}", old);
+    // the source nothing left reads moved, with its open question
+    assert!(show(&c, "drafts/priya:sources/globex.yaml").is_empty(), "globex_wh left c");
+    let g_sources = git(&g, &["grep", "-h", "-e", "globex_wh", "-e", "Which dataset", "drafts/priya", "--", "sources"]);
+    assert!(g_sources.contains("globex_wh") && g_sources.contains("Which dataset holds the spend?"), "{}", g_sources);
+    // the one both read: copied without its open question, which stays asked in c
+    let shared_g = git(&g, &["grep", "-h", "-e", "shared_wh", "-e", "Who owns", "drafts/priya", "--", "sources"]);
+    assert!(shared_g.contains("shared_wh") && !shared_g.contains("Who owns the shared warehouse?"), "{}", shared_g);
+    assert!(show(&c, "drafts/priya:sources/shared.yaml").contains("Who owns the shared warehouse?"));
+    // the new space says what it holds, and has no empty area of its own
+    let manifest = show(&g, "main:ontology.yaml");
+    assert!(manifest.contains("Globex's own tables and what they mean.") && !manifest.contains("not written here yet") && !manifest.contains("name: Core"), "{}", manifest);
     a.server.stop().unwrap();
 }
 

@@ -159,6 +159,19 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     let who = Who { draft: &draft, person: &person, by: &by, role: &role_in, private: true };
     // a space made on disk since: found before the change looks for it
     lock(reg).rescan();
+    // what an AI's suggested change of spaces would do, nothing written (0.4.31, "Look first"): to whoever sees it
+    if path == "/api/structure/suggested/look" {
+        return match read_suggestion(ctx, &by, str_field(body, "id"), &role_in) {
+            Ok((s, _)) => {
+                let opens = if s.op == "split_space" { format!("{} opens for you (its Owner, on your branch), the workspace's owner and everybody set to every space; it goes live at Publish", crate::spaces::slug(&s.new_space)) } else { String::new() };
+                let mut j = structure::moves::look(&ws, &who, &s.op, &s.space, &s.to, &s.new_space, &s.names, &opens);
+                j["id"] = json!(s.id);
+                j["words"] = json!(s.words());
+                json_response_private(200, &j)
+            }
+            Err(e) => json_response_private(404, &json!({ "error": e })),
+        };
+    }
     let space = str_field(body, "space").trim().to_string();
     let space = if space.is_empty() { here.map(str::to_string).unwrap_or_default() } else { space };
     let cfg_for = |dir: &Path| ctx.edit.for_space(dir, &ctx.root);
@@ -192,7 +205,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
             extra = json!({ "move": d.id, "moved": d.moved.len(), "pointed": d.pointed.len(), "stubs": d.moved.iter().filter(|m| m.stub).count() });
             d.said
         }),
-        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space())).map(|(s, d)| {
+        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space(), Some(str_field(body, "description")))).map(|(s, d)| {
             cleared(req, ctx, &ws, &s.id, body);
             format!("Split {}: {} is new on your branch. {}", space, s.id, d.said)
         }),
@@ -333,9 +346,9 @@ fn may_see(s: &Suggestion, by: &str, role_in: &dyn Fn(&str) -> Option<Role>) -> 
     s.person.as_deref().is_none_or(|p| crate::team::same_person(p, &crate::trust::who_said(by))) && role_in(&s.space).is_some_and(|r| r >= Role::Suggester)
 }
 
-/// Accept (on the accepter's own branch) or set aside an AI's suggestion: one somebody can't see is answered as one
-/// that isn't there (security review, S4).
-fn suggested(ctx: &Ctx, ws: &Ws, who: &Who, accept: bool, id: &str, may_make: bool, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<String, String> {
+/// An AI's suggestion by its id, and the name of its record, to somebody who sees it: one they can't see is answered
+/// as one that isn't there (security review, S4).
+fn read_suggestion(ctx: &Ctx, by: &str, id: &str, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<(Suggestion, String), String> {
     use crate::structure::records::Records;
     let recs = records(ctx);
     let name = format!("suggested-{}.json", id.trim());
@@ -345,13 +358,22 @@ fn suggested(ctx: &Ctx, ws: &Ws, who: &Who, accept: bool, id: &str, may_make: bo
     }
     let Some((text, _)) = recs.read(&name)? else { return Err(none()) };
     let s: Suggestion = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if !may_see(&s, who.by, role_in) {
+    if !may_see(&s, by, role_in) {
         return Err(none());
     }
+    Ok((s, name))
+}
+
+/// Accept (on the accepter's own branch) or set aside an AI's suggestion: one somebody can't see is answered as one
+/// that isn't there (security review, S4).
+fn suggested(ctx: &Ctx, ws: &Ws, who: &Who, accept: bool, id: &str, may_make: bool, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<String, String> {
+    use crate::structure::records::Records;
+    let recs = records(ctx);
+    let (s, name) = read_suggestion(ctx, who.by, id, role_in)?;
     let words = if accept {
         let done = match s.op.as_str() {
             "merge_space" => structure::shape::merge(ws, who, &s.space, &s.to),
-            "split_space" => structure::shape::split(ws, who, &s.space, &s.new_space, Vec::new(), &s.names, may_make).map(|(n, d)| format!("Split {}: {} is new on your branch. {}", s.space, n.id, d.said)),
+            "split_space" => structure::shape::split(ws, who, &s.space, &s.new_space, Vec::new(), &s.names, may_make, Some(if s.description.trim().is_empty() { s.reason.as_str() } else { s.description.as_str() })).map(|(n, d)| format!("Split {}: {} is new on your branch. {}", s.space, n.id, d.said)),
             _ => structure::moves::move_defs(ws, who, &s.names, &s.space, &s.to, &Default::default()).map(|d| d.said),
         }?;
         format!("Accepted onto your branch: {}", done)

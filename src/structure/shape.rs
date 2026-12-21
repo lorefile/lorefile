@@ -153,8 +153,10 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
 }
 
 /// Split (Part 5): a new space on the branch plus moves of the definitions named. Nothing is left made when the
-/// move is refused.
-pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items: &[(String, String)], may_make: bool) -> Result<(NewSpace, moves::Done), String> {
+/// move is refused. `about`: one line on what the new space holds, its description (0.4.31); without one, where it
+/// was split from. Its areas come with what moves, so it starts with none of its own.
+#[allow(clippy::too_many_arguments)]
+pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items: &[(String, String)], may_make: bool, about: Option<&str>) -> Result<(NewSpace, moves::Done), String> {
     if items.is_empty() {
         return Err("say which definitions go to the new space (names: [{kind, name}])".into());
     }
@@ -163,6 +165,16 @@ pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items:
     }
     ws.dir_of(from)?;
     let made = make_space(ws, who, name, open, may_make, "blank")?;
+    // what it holds, said in its description in place of a blank space's placeholder (0.4.31); a split that can't say
+    // it still goes
+    let about = about.map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Split from {}.", from.trim()));
+    let _ = ws.save(|| {
+        let dir = ws.dir_of(&made.id)?;
+        if crate::spaces::described_for_split(&dir, &about).map_err(|e| format!("{:#}", e))? {
+            crate::edit::join_history(&dir, who.by, &format!("Described {}", made.id))?;
+        }
+        Ok(())
+    });
     // the new space is theirs: on their own branch
     let role = |id: &str| if id == made.id { Some(crate::api::Role::Owner) } else { (who.role)(id) };
     let who2 = Who { draft: who.draft, person: who.person, by: who.by, role: &role, private: who.private };

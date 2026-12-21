@@ -519,6 +519,7 @@ propose_patch op set_type_description                            an op
 propose_patch op set_type_description.text                       a value, required
 propose_patch op set_type_description.type                       a value, required
 propose_patch op split_space                                     [experimental] an op
+propose_patch op split_space.description                         [experimental] a value
 propose_patch op split_space.names                               [experimental] a value, required
 propose_patch op split_space.new_space                           [experimental] a value, required
 propose_patch ops                                                list of map of any value

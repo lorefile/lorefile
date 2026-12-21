@@ -699,7 +699,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // own branch (`structure`, called by the MCP hub)
         "move" => (&["names", "to"], &[]),
         "merge_space" => (&["into"], &[]),
-        "split_space" => (&["new_space", "names"], &[]),
+        "split_space" => (&["new_space", "names"], &["description"]),
         _ => return None,
     })
 }
