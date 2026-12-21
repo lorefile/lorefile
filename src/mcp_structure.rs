@@ -86,7 +86,8 @@ impl Hub<'_> {
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
             let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
-            if let Err(e) = crate::structure::moves::check_split(&ws, &who, &names, space, &new_space) {
+            let as_base = args.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Err(e) = crate::structure::moves::check_split(&ws, &who, &names, space, &new_space, as_base) {
                 return Server::text(cant_go("split", &self.shown_to(&loaded, args, &e)), true);
             }
         }
@@ -99,6 +100,7 @@ impl Hub<'_> {
             names,
             reason: get("reason").unwrap_or_default(),
             description: if op == "split_space" { get("description").unwrap_or_default() } else { String::new() },
+            as_base: op == "split_space" && args.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false),
             by: self.author(),
             person: person.clone(),
             at: crate::proposals::now(),
@@ -112,13 +114,34 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys. Once it is accepted, it is finished by Publish: until then {} shows errors on that person's branch, since it reads {} as it is live. Don't fix those errors: Publish clears them.", s.space, s.new_space, s.new_space, s.space, s.new_space) } else { String::new() }),
         });
         Server::text(Server::pretty(&answer), false)
     }
 }
 
 /// "This split can't go as it is: …" (0.4.31 reviews): what it needs moved with it is asked for only when that is why.
+impl Hub<'_> {
+    /// The line `summary` adds for a person's own AI where a shared base split out of `space` waits on their branch
+    /// for Publish (0.4.32, reviews): until then `space` reads the base as it is live, so the errors of its kinds clear
+    /// at Publish, and an AI that "fixed" them would undo the split.
+    pub(crate) fn split_base_line(&self, root: &std::path::Path, space: &str) -> Option<String> {
+        let mine = self.mine.as_ref()?;
+        let records = crate::structure::records::Folder::new(root);
+        let (rec, _) = crate::structure::load(&records, &mine.id).ok().flatten()?;
+        let waiting: Vec<&str> = rec.moves.iter().filter(|m| m.from == space && rec.spaces.iter().any(|s| s.id == m.to && !s.live)).map(|m| m.to.as_str()).collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let repo = crate::branch::Repo::of(&root.join(space), root).ok().flatten()?;
+        let d = crate::branch::draft(&repo, &mine.id).ok().flatten()?;
+        let man = d.overrides().get("ontology.yaml").cloned().flatten()?;
+        let uses: Vec<String> = serde_yaml::from_str::<serde_yaml::Value>(&man).ok().and_then(|v| v.get("uses").and_then(|u| u.as_sequence()).cloned()).unwrap_or_default().iter().filter_map(|u| u.get("space").and_then(|s| s.as_str()).map(|s| s.trim().to_string())).collect();
+        let base = waiting.into_iter().find(|to| uses.iter().any(|u| u == to))?;
+        Some(format!("On {}'s branch, {} builds on {}, a shared base split out of it that goes live at Publish. Until then {} reads {} as it is live, without what moved: errors here about a kind's parent or a link's target that isn't found clear at Publish. Don't fix those, and don't add those definitions back here; fix any other.", mine.person, space, base, space, base))
+    }
+}
+
 fn cant_go(what: &str, e: &str) -> String {
     let e = e.trim().trim_end_matches("(nothing was written)").trim().trim_end_matches('.');
     let again = if e.contains(" too") { format!(" Send the {} again with what it needs in `names`.", what) } else { String::new() };

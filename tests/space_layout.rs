@@ -108,7 +108,7 @@ fn summary_and_validate_say_it_of_a_space_that_looks_mixed() {
     let dir = space("summary", &["AcmeCustomers", "AcmeOrders", "AcmeRefunds", "AcmeSessions", "AcmeShipments", "AcmeReturns"]);
     let summary = text(&talk(&dir, &[call(1, "summary", json!({}))])[1]);
     assert!(summary.contains("\n\nA layout of spaces to suggest (W195): 6 entities start with `Acme` (`AcmeCustomers`, `AcmeOrders`, `AcmeRefunds` and 3 more): they look like one customer's"), "{}", summary);
-    assert!(summary.contains("each can be a kind of one shared entity (`extends`). Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); change nothing unless they agree.\n"), "{}", summary);
+    assert!(summary.contains("each can be a kind of one shared entity (`extends`). Suggest a layout to the user (a space per customer on a shared base when each reads its own, or kinds of one entity in one space when the business reads them side by side); if the user wants a space per customer and the shared shapes sit in that customer's own space today (its tables are kinds of them), `split_space` with `as_base: true` moves them into a new base that space builds on, in one change, once what moves names no customer; change nothing unless they agree.\n"), "{}", summary);
     assert!(!summary.contains("Still wrong in how this space is modelled"), "nothing in it is wrong: {}", summary);
     // with something wrong too: that paragraph first, the layout after it
     fs::write(dir.join("types/retainer.yaml"), "entity: Retainer\ndescription: One retainer of the agency.\nproperties: { monthly_fee: number }\n").unwrap();

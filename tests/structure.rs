@@ -207,7 +207,11 @@ fn start(tag: &str, review: bool) -> Acme {
 
 /// `start`, with the server's events told to `events`.
 fn start_with(tag: &str, review: bool, events: Option<Arc<Mutex<Vec<Event>>>>) -> Acme {
-    let f = acme(tag);
+    start_in(acme(tag), review, events)
+}
+
+/// `start`, on a folder made already.
+fn start_in(f: Folder, review: bool, events: Option<Arc<Mutex<Vec<Event>>>>) -> Acme {
     let team = Team::open(&f.0).unwrap();
     let priya = team.add_with("Priya", &Access::every(Role::Editor)).unwrap();
     let lee = team.add_with("Lee", &Access::every(Role::Editor)).unwrap();
@@ -1400,5 +1404,236 @@ fn whoever_may_accept_a_branch_may_cancel_its_publish() {
     assert_eq!(a.lee.get("/api/structure")["may_cancel"], true);
     a.lee.ok("/api/structure/cancel", json!({}));
     assert!(a.priya.get("/api/structure")["publishing"].is_null());
+    a.server.stop().unwrap();
+}
+
+/// The made-up agency's first customer, Initech, whose shapes sit in its own space (0.4.32): `DailySpend` (which links
+/// to `Market`, from the space `shared-pack` it builds on, and reads `{{customer_tables}}`), `DailyRevenue` and
+/// `BrandEvent`, with 12 of Initech's tables kinds of them; `AccountNote`, which links to `InitechAccount`; and
+/// `ChannelSpend`, which links to `Channel`, from `params-pack`, whose `schema` Initech sets. Initech also builds on
+/// `initech-own`, its own base, which nothing that moves needs.
+fn initech(top: &Path) {
+    space(top, "shared-pack", &[("types/market.yaml", "entity: Market\ndescription: A country the agency buys ads in.\nproperties:\n  market_id: { type: string, key: true, description: Its ISO code. }\n")]);
+    space(top, "initech-own", &[("types/initech_brand.yaml", "entity: InitechBrand\ndescription: One of Initech's brands.\nproperties:\n  brand_id: { type: string, key: true, description: Its id. }\n")]);
+    space(top, "params-pack", &[
+        ("ontology.yaml", "name: params-pack\nformat: 5\ndescription: Channels, from one warehouse schema.\nparams:\n  schema: { description: The schema the channels are in., default: \"<schema>\" }\n"),
+        ("types/channel.yaml", "entity: Channel\ndescription: A paid channel.\nproperties:\n  channel_id: { type: string, key: true, description: Its id. }\n"),
+    ]);
+    let mut files: Vec<(String, String)> = vec![
+        ("ontology.yaml".into(), "name: client-initech\nformat: 5\ndescription: Initech's numbers.\nuses:\n  - { space: shared-pack }\n  - { space: initech-own }\n  - { space: params-pack }\nparams:\n  customer_tables: initech_ds\n  schema: initech_s\n".into()),
+        ("types/daily_spend.yaml".into(), "entity: DailySpend\ndescription: Spend per day and market.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\n  market_id: { type: string, description: The market. }\nrelationships:\n  in_market: { to: Market, cardinality: many-to-one, via: market_id, description: Where it was spent. }\nsource: { connection: initech_wh, table: \"{{customer_tables}}.daily_spend\" }\n".into()),
+        ("sources/warehouse.yaml".into(), "sources:\n  - connection: initech_wh\n    kind: bigquery\n    description: The warehouse the spend is in.\n".into()),
+        ("types/channel_spend.yaml".into(), "entity: ChannelSpend\ndescription: Spend per channel.\nproperties:\n  row_id: { type: string, key: true, description: Its id. }\n  channel_id: { type: string, description: The channel. }\nrelationships:\n  on: { to: Channel, cardinality: many-to-one, via: channel_id, description: The channel. }\n".into()),
+        ("types/daily_revenue.yaml".into(), "entity: DailyRevenue\ndescription: Revenue per day.\nproperties:\n  revenue_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/brand_event.yaml".into(), "entity: BrandEvent\ndescription: A date in a brand's calendar.\nproperties:\n  event_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/initech_account.yaml".into(), "entity: InitechAccount\ndescription: Initech's ad account.\nproperties:\n  account_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/account_note.yaml".into(), "entity: AccountNote\ndescription: A note on an ad account.\nproperties:\n  note_id: { type: string, key: true, description: Its id. }\n  account_id: { type: string, description: The account. }\nrelationships:\n  about: { to: InitechAccount, cardinality: many-to-one, via: account_id, description: The account it is about. }\n".into()),
+    ];
+    for i in 1..=4 {
+        for (shape, k) in [("DailySpend", "Spend"), ("DailyRevenue", "Revenue"), ("BrandEvent", "Event")] {
+            files.push((format!("types/initech_{}_{}.yaml", k.to_lowercase(), i), format!("entity: Initech{}{}\nextends: {}\ndescription: Initech's {} table {}.\n", k, i, shape, k.to_lowercase(), i)));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    space(top, "client-initech", &files);
+}
+
+const SHAPES: &[(&str, &str)] = &[("entity", "DailySpend"), ("entity", "DailyRevenue"), ("entity", "BrandEvent")];
+
+/// What a key reads of a space: its entities' names, through `list`.
+fn read_by_key(addr: SocketAddr, key: &str) -> Vec<String> {
+    let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "list", "arguments": { "kind": "entity", "limit": 500 } } });
+    let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", key)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    let text = r.json()["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", r.body)).to_string();
+    assert!(text.starts_with("entities: "), "{}", text);
+    let mut out: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split([' ', ':']).next().unwrap_or("").to_string()).collect();
+    out.sort();
+    out
+}
+
+/// 0.4.32, a shared base split out: the shapes move to a new space and the old one builds on it, first, in one
+/// change, with no stub for what moved; the base builds on what the old space built on; every kind still finds its
+/// parent, nothing new breaks, and a customer key for the old space reads the same definitions before and after.
+#[test]
+fn a_shared_base_split_out_holds_the_shapes_and_the_old_space_builds_on_it() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("base");
+    initech(&f.0);
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    let addr = a.server.addr();
+    let maker = lorefile::Tokens::open(&top).unwrap().add("acme-onboarding", &lorefile::TokenSpec::makes_keys()).unwrap();
+    let made = http(addr, "POST", "/api/keys", &[("Authorization", &format!("Bearer {}", maker)), ("Content-Type", "application/json")], &json!({ "name": "initech", "space": "client-initech" }).to_string());
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = made.json()["key"].as_str().unwrap().to_string();
+    let before = read_by_key(addr, &key);
+    assert!(before.contains(&"DailySpend".to_string()) && before.contains(&"InitechSpend4".to_string()) && before.contains(&"Market".to_string()), "{:?}", before);
+    let done = a.priya.ok("/api/structure/split", json!({ "space": "client-initech", "name": "agency-base", "names": names(SHAPES), "description": "The shapes every customer space shares.", "as_base": true }));
+    let said = done.to_string();
+    assert!(!said.contains("retired stub") && said.contains("client-initech builds on agency-base now. Publish to finish"), "{}", said);
+    let (c, b) = (top.join("client-initech"), top.join("agency-base"));
+    // the base holds the shapes, and builds on what client-initech built on
+    for f in ["types/daily_spend.yaml", "types/daily_revenue.yaml", "types/brand_event.yaml"] {
+        assert!(!show(&b, &format!("drafts/priya:{}", f)).is_empty(), "{} is in the base", f);
+        assert!(show(&c, &format!("drafts/priya:{}", f)).is_empty(), "{} left client-initech, no stub", f);
+    }
+    // the base builds on what the shapes need (shared-pack), never on Initech's own base or one Initech sets params of;
+    // `{{customer_tables}}` is declared in it with a default that names nobody
+    let base_man = show(&b, "drafts/priya:ontology.yaml");
+    assert!(base_man.contains("space: shared-pack") && !base_man.contains("initech-own") && !base_man.contains("params-pack") && base_man.contains("The shapes every customer space shares."), "{}", base_man);
+    assert!(base_man.contains("customer_tables") && base_man.contains("<customer_tables>") && !base_man.contains("initech_ds"), "{}", base_man);
+    assert!(said.contains("agency-base builds on shared-pack, which what moves needs"), "{}", said);
+    // client-initech builds on the base, first, then on its own bases; shared-pack comes through the base, once
+    let man = show(&c, "drafts/priya:ontology.yaml");
+    let (at_base, at_own) = (man.find("space: agency-base"), man.find("space: initech-own"));
+    assert!(at_base.is_some() && at_own.is_some() && at_base < at_own && man.contains("space: params-pack") && !man.contains("space: shared-pack") && man.contains("customer_tables: initech_ds"), "{}", man);
+    // the source only the shapes read moved with them
+    assert!(show(&c, "drafts/priya:sources/warehouse.yaml").is_empty() && git(&b, &["grep", "-h", "-e", "initech_wh", "drafts/priya", "--", "sources"]).contains("initech_wh"), "{}", said);
+    // nothing changed on main before Publish; Publish takes both spaces live
+    assert!(!fs::read_to_string(c.join("ontology.yaml")).unwrap().contains("agency-base"));
+    let published = a.priya.ok("/api/structure/publish", json!({}));
+    assert!(published["summary"].as_str().unwrap_or("").starts_with("Published Priya's branch"), "{}", published);
+    // every kind still finds its parent, and no error is new
+    let v = a.dana.ok("/s/client-initech/api/reload", json!({}));
+    let diags = v["diagnostics"].as_array().unwrap_or_else(|| panic!("{}", v));
+    assert!(diags.iter().all(|d| d["level"] != "error" && d["code"] != "W147" && d["code"] != "W148"), "{}", v);
+    // the base alone validates, with no param left unfilled
+    let base = a.dana.ok("/s/agency-base/api/reload", json!({}));
+    assert!(base["diagnostics"].as_array().unwrap().iter().all(|d| d["level"] != "error" && d["code"] != "W148"), "{}", base);
+    // the customer key reads exactly what it read before, now partly through the base
+    std::thread::sleep(Duration::from_millis(2100));
+    assert_eq!(read_by_key(addr, &key), before);
+    a.server.stop().unwrap();
+}
+
+/// 0.4.32: an AI's shared base split is refused when it is sent if what moves needs what stays (a base can't read a
+/// space built on it), and says what to move; one that can go says the new part plainly in its answer, in Look
+/// first and on its card. An internal space may split out a base, which isn't internal.
+#[test]
+fn an_ai_splits_out_a_shared_base_and_look_first_says_it() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("ai-base");
+    initech(&f.0);
+    lorefile::Workspace::open(&f.0).unwrap().set_internal("client-initech", true, "Dana").unwrap();
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    let addr = a.server.addr();
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let call = |args: Json| -> (String, bool) {
+        let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": args } });
+        let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+        let j = r.json();
+        (j["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", r.body)).to_string(), j["result"]["isError"].as_bool().unwrap_or(false))
+    };
+    // AccountNote links to InitechAccount, which stays
+    let mut more = SHAPES.to_vec();
+    more.push(("entity", "AccountNote"));
+    let (text, err) = call(json!({ "op": "split_space", "space": "client-initech", "new_space": "agency-base", "names": names(&more), "as_base": true }));
+    assert!(err && text.starts_with("This split can't go as it is: In agency-base") && text.contains("InitechAccount stays in client-initech") && text.contains("a base can't read a space built on it") && text.ends_with("(nothing was kept)"), "{}", text);
+    assert!(!top.join("agency-base").exists() && a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty());
+    // ChannelSpend needs params-pack, whose `schema` Initech sets: the base would read it with its default
+    let (text, err) = call(json!({ "op": "split_space", "space": "client-initech", "new_space": "agency-base", "names": names(&[("entity", "ChannelSpend")]), "as_base": true }));
+    assert!(err && text.contains("it would build on params-pack") && text.contains("`schema`") && text.ends_with("(nothing was kept)"), "{}", text);
+    // the shapes alone can go
+    let (text, err) = call(json!({ "op": "split_space", "space": "client-initech", "new_space": "agency-base", "names": names(SHAPES), "as_base": true, "description": "The shapes every customer space shares." }));
+    assert!(!err && text.contains("client-initech will build on agency-base and read these through it"), "{}", text);
+    let waiting = a.priya.get("/api/structure")["suggested"].clone();
+    assert!(waiting[0]["words"].as_str().unwrap_or("").contains("shared base") || waiting.to_string().contains("shared base"), "{}", waiting);
+    let id = waiting[0]["id"].as_str().unwrap().to_string();
+    let look = a.priya.ok("/api/structure/suggested/look", json!({ "id": id }));
+    assert_eq!(look["ok"], true, "{}", look);
+    assert!(look["builds"].as_str().unwrap_or("").starts_with("client-initech will build on agency-base"), "{}", look);
+    assert!(!look.to_string().contains("retired stub"), "{}", look);
+    assert!(!top.join("agency-base").exists(), "Look first writes nothing");
+    // client-initech is internal: an Editor doesn't accept it, an owner of it does
+    let (s, j) = a.priya.post("/api/structure/suggested/accept", json!({ "id": id }));
+    assert!(s >= 400 && j["error"].as_str().unwrap_or("").contains("Only an owner of client-initech accepts a shared base split out of it"), "{} {}", s, j);
+    assert!(!top.join("agency-base").exists(), "nothing made");
+    Team::open(&top).unwrap().set_access("Priya", &Access::every(Role::Owner)).unwrap();
+    a.priya.ok("/api/structure/suggested/accept", json!({ "id": id }));
+    // her AI's summary of client-initech on her branch says the errors there clear at Publish
+    let msg = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "summary", "arguments": { "space": "client-initech" } } });
+    let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    assert!(r.body.contains("a shared base split out of it that goes live at Publish") && r.body.contains("Don't fix those"), "{}", r.body);
+    a.priya.ok("/api/structure/publish", json!({}));
+    let internal = lorefile::Workspace::open(&top).unwrap().internal().unwrap();
+    assert!(internal.contains(&"client-initech".to_string()) && !internal.contains(&"agency-base".to_string()), "{:?}", internal);
+    assert!(fs::read_to_string(top.join("client-initech/ontology.yaml")).unwrap().contains("space: agency-base"));
+    a.server.stop().unwrap();
+}
+
+/// 0.4.32, New space's "Builds on": the new space's `ontology.yaml` builds on the spaces named, on the page and on a
+/// branch; one the caller can't open, or that isn't there, is refused; the page marks an internal choice.
+#[test]
+fn a_new_space_builds_on_the_spaces_named() {
+    if !has_git() {
+        return;
+    }
+    let a = start("builds-on", false);
+    let top = a.f.0.clone();
+    a.dana.ok("/api/spaces", json!({ "name": "client-hooli", "builds_on": ["acme-base"] }));
+    let man = fs::read_to_string(top.join("client-hooli/ontology.yaml")).unwrap();
+    assert!(man.contains("space: acme-base"), "{}", man);
+    let (s, j) = a.dana.post("/api/spaces", json!({ "name": "client-x", "builds_on": ["nowhere"] }));
+    assert!(s == 400 && j["error"].as_str().unwrap().contains("nothing to build on"), "{} {}", s, j);
+    assert!(!top.join("client-x").exists());
+    // Mo opens client-northwind only: acme-base isn't there, to him (and he may not make a space anyway)
+    let (s, _) = a.mo.post("/api/spaces", json!({ "name": "client-y", "builds_on": ["acme-base"] }));
+    assert!(s >= 400 && !top.join("client-y").exists());
+    // on Priya's branch
+    a.priya.ok("/api/structure/space", json!({ "name": "client-pied", "builds_on": ["acme-base"] }));
+    assert!(fs::read_to_string(top.join("client-pied/ontology.yaml")).unwrap().contains("space: acme-base"));
+    // from a template too: the template's own ontology.yaml on her branch builds on it (reviews of 0.4.32)
+    a.priya.ok("/api/structure/space", json!({ "name": "client-tmpl", "from": "template:saas", "builds_on": ["acme-base"] }));
+    let tmpl = show(&top.join("client-tmpl"), "drafts/priya:ontology.yaml");
+    assert!(tmpl.contains("space: acme-base"), "{}", tmpl);
+    let (s, j) = a.priya.post("/api/structure/space", json!({ "name": "client-z", "builds_on": ["nowhere"] }));
+    assert!(s >= 400 && j.to_string().contains("nothing to build on"), "{} {}", s, j);
+    // a space whose manifest is ontology.yml keeps one manifest when a shared base is split out of it
+    put(&top, "client-yml/ontology.yml", "name: client-yml\nformat: 5\ndescription: A space with the other spelling.\n");
+    put(&top, "client-yml/types/daily_spend.yaml", "entity: DailySpend\ndescription: Spend per day.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\n");
+    put(&top, "client-yml/types/yml_spend.yaml", "entity: YmlSpend\nextends: DailySpend\ndescription: One customer's spend table.\n");
+    let d = top.join("client-yml");
+    git(&d, &["init", "-q", "-b", "main"]);
+    fs::write(d.join(".gitignore"), ".lorefile/\n").unwrap();
+    git(&d, &["add", "-A"]);
+    git(&d, &["commit", "-q", "-m", "first"]);
+    a.priya.ok("/api/structure/split", json!({ "space": "client-yml", "name": "yml-base", "names": names(&[("entity", "DailySpend")]), "as_base": true }));
+    let yml = show(&d, "drafts/priya:ontology.yml");
+    assert!(yml.contains("name: client-yml") && yml.contains("space: yml-base") && show(&d, "drafts/priya:ontology.yaml").is_empty(), "{}", yml);
+    // the page marks an internal space in the list
+    let page = a.dana.send("GET", "/", None).body;
+    assert!(page.contains("internal: no customer key is made for a space that builds on it") && page.contains("Make it a shared base that"), "the page has Builds on and the split's checkbox");
+    a.server.stop().unwrap();
+}
+
+/// 0.4.32 (reviews): when two of the old space's bases both bring what moves needs, neither alone is needed; the new
+/// base takes the first listed that helps, and never a base that brings nothing it needs (the customer's own).
+#[test]
+fn a_shared_base_takes_only_the_bases_that_help() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("base-two");
+    let market = "entity: Market\ndescription: A country.\nproperties:\n  market_id: { type: string, key: true, description: Its code. }\n";
+    space(&f.0, "own-x", &[("types/brand.yaml", "entity: XBrand\ndescription: One of X's brands.\nproperties:\n  brand_id: { type: string, key: true, description: Its id. }\n")]);
+    space(&f.0, "pack-a", &[("types/market.yaml", market)]);
+    space(&f.0, "pack-b", &[("types/market.yaml", market)]);
+    space(&f.0, "client-x", &[
+        ("ontology.yaml", "name: client-x\nformat: 5\ndescription: X's numbers.\nuses:\n  - { space: own-x }\n  - { space: pack-a }\n  - { space: pack-b }\n"),
+        ("types/daily_spend.yaml", "entity: DailySpend\ndescription: Spend per day and market.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\n  market_id: { type: string, description: The market. }\nrelationships:\n  in_market: { to: Market, cardinality: many-to-one, via: market_id, description: Where it was spent. }\n"),
+        ("types/x_spend.yaml", "entity: XSpend\nextends: DailySpend\ndescription: X's spend table.\n"),
+    ]);
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    a.priya.ok("/api/structure/split", json!({ "space": "client-x", "name": "x-base", "names": names(&[("entity", "DailySpend")]), "as_base": true }));
+    let base = show(&top.join("x-base"), "drafts/priya:ontology.yaml");
+    assert!(base.contains("space: pack-a") && !base.contains("own-x") && !base.contains("pack-b"), "{}", base);
+    let man = show(&top.join("client-x"), "drafts/priya:ontology.yaml");
+    assert!(man.contains("space: x-base") && man.contains("space: own-x") && man.contains("space: pack-b") && !man.contains("space: pack-a"), "{}", man);
     a.server.stop().unwrap();
 }

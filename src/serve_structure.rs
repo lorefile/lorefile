@@ -213,7 +213,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         return match read_suggestion(ctx, &by, str_field(body, "id"), &role_in) {
             Ok((s, _)) => {
                 let opens = if s.op == "split_space" { format!("{} opens for you (its Owner, on your branch), the workspace's owner and everybody set to every space; it goes live at Publish", crate::spaces::slug(&s.new_space)) } else { String::new() };
-                let mut j = structure::moves::look(&ws, &who, &s.op, &s.space, &s.to, &s.new_space, &s.names, &opens);
+                let mut j = structure::moves::look(&ws, &who, &s.op, &s.space, &s.to, &s.new_space, &s.names, &opens, s.as_base);
                 j["id"] = json!(s.id);
                 j["words"] = json!(s.words());
                 json_response_private(200, &j)
@@ -241,7 +241,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         }
     }
     let done: Result<String, String> = match path {
-        "/api/structure/space" => opens(ctx, body).and_then(|o| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space(), str_field(body, "from"))).map(|s| {
+        "/api/structure/space" => opens(ctx, body).and_then(|o| super::bases_named(reg, &reach, body).map(|b| (o, b))).and_then(|(o, b)| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space(), str_field(body, "from"), &b)).map(|s| {
             cleared(req, ctx, &ws, &s.id, body);
             format!("Made {} on your branch: you, the workspace's owner and whoever could accept your branch see it; it goes live at Publish", s.id)
         }),
@@ -254,7 +254,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
             extra = json!({ "move": d.id, "moved": d.moved.len(), "pointed": d.pointed.len(), "stubs": d.moved.iter().filter(|m| m.stub).count() });
             d.said
         }),
-        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space(), Some(str_field(body, "description")))).map(|(s, d)| {
+        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space(), Some(str_field(body, "description")), body.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false))).map(|(s, d)| {
             cleared(req, ctx, &ws, &s.id, body);
             format!("Split {}: {} is new on your branch. {}", space, s.id, d.said)
         }),
@@ -422,7 +422,7 @@ fn suggested(ctx: &Ctx, ws: &Ws, who: &Who, accept: bool, id: &str, may_make: bo
     let words = if accept {
         let done = match s.op.as_str() {
             "merge_space" => structure::shape::merge(ws, who, &s.space, &s.to),
-            "split_space" => structure::shape::split(ws, who, &s.space, &s.new_space, Vec::new(), &s.names, may_make, Some(if s.description.trim().is_empty() { s.reason.as_str() } else { s.description.as_str() })).map(|(n, d)| format!("Split {}: {} is new on your branch. {}", s.space, n.id, d.said)),
+            "split_space" => structure::shape::split(ws, who, &s.space, &s.new_space, Vec::new(), &s.names, may_make, Some(if s.description.trim().is_empty() { s.reason.as_str() } else { s.description.as_str() }), s.as_base).map(|(n, d)| format!("Split {}: {} is new on your branch. {}", s.space, n.id, d.said)),
             _ => structure::moves::move_defs(ws, who, &s.names, &s.space, &s.to, &Default::default()).map(|d| d.said),
         }?;
         format!("Accepted onto your branch: {}", done)

@@ -9,7 +9,7 @@
 //! their counts do. No answer, description or instruction a customer key reads names Lorefile.
 #![cfg(feature = "serve")]
 
-use lorefile::{HostCaller, ServeOptions, Server, TokenLevel, TokenSpec, Tokens, Verified, Workspace};
+use lorefile::{Access, HostCaller, Role, ServeOptions, Server, TokenLevel, TokenSpec, Tokens, Verified, Workspace};
 use serde_json::{json, Value as Json};
 use std::fs;
 use std::io::{Read, Write};
@@ -1032,4 +1032,36 @@ fn kinds_named_after_one_customer_ask_until_the_workspace_shows_customers_read_t
     Workspace::open(&top).unwrap().set_internal("agency-ops", true, "Dana").unwrap();
     let said = summary();
     assert!(said.contains(OWN) && !said.contains(EITHER), "{}", said);
+}
+
+/// 0.4.32: the space switcher's "internal" tag, for whoever owns every space as the owner does: the workspace's owner on
+/// its login, and an app's caller the app gives every space as Owner (how the hosted app passes its workspace's owner);
+/// never one with less.
+#[test]
+fn internal_shows_to_whoever_owns_every_space() {
+    let f = acme("internal-tag");
+    let options = ServeOptions::new().login_token(LOGIN).agent_token(AGENT).identify(|req| {
+        let c = req.header("Cookie")?;
+        let (name, access) = if c.contains("app_session=owner") {
+            ("Maya", Access::every(Role::Owner))
+        } else if c.contains("app_session=editor") {
+            ("Lee", Access::every(Role::Editor))
+        } else if c.contains("app_session=viewer") {
+            // a viewer the app signs in at Read, with no access of its own (reviews of 0.4.32)
+            return Some(HostCaller::new(Verified::new("Vee", "app-sign-in").ok()?, TokenLevel::Read));
+        } else {
+            return None;
+        };
+        Some(HostCaller::new(Verified::new(name, "app-sign-in").ok()?, TokenLevel::Direct).access(access))
+    });
+    let server = Server::start(&f.0, &options).unwrap();
+    let addr = server.addr();
+    let internal_of = |cookie: &str| -> Option<bool> {
+        let r = http(addr, "GET", "/api/spaces", &[("Cookie", cookie)], "");
+        r.json()["spaces"].as_array().unwrap_or(&Vec::new()).iter().find(|s| s["id"] == "acme").map(|s| s["internal"] == true)
+    };
+    assert_eq!(internal_of("app_session=owner"), Some(true), "the app's workspace owner");
+    assert_eq!(internal_of("app_session=editor"), Some(false), "an Editor of every space");
+    assert_eq!(internal_of("app_session=viewer"), Some(false), "a viewer at Read, whom the app passes no access");
+    assert_eq!(internal_of(&owner_cookie(&server)), Some(true), "the owner on the login");
 }

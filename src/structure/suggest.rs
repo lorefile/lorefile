@@ -28,6 +28,9 @@ pub struct Suggestion {
     /// A split's new space, in one line (0.4.31): its description when it is made. Without one, its `reason`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// A split whose new space is a shared base the old one builds on (0.4.32).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub as_base: bool,
     /// The AI, as History names it.
     pub by: String,
     /// The person whose AI it is, when it has one: they see it.
@@ -41,6 +44,7 @@ impl Suggestion {
     pub fn words(&self) -> String {
         let what = match self.op.as_str() {
             "merge_space" => format!("merge {} into {}", self.space, self.to),
+            "split_space" if self.as_base => format!("split a shared base {} out of {} with {}, which {} then builds on", self.new_space, self.space, super::count(self.names.len(), "definition"), self.space),
             "split_space" => format!("split {} into {} with {}", self.space, self.new_space, super::count(self.names.len(), "definition")),
             _ => format!("move {} from {} to {}", self.names.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), self.space, self.to),
         };

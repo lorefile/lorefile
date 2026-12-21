@@ -713,6 +713,9 @@ enum SpaceCmd {
         /// Who opens it once it is live, besides its maker, the owner and everybody set to every space: `Lee=owner`.
         #[arg(long = "open", value_name = "NAME=ROLE")]
         open: Vec<String>,
+        /// A space it builds on (`uses:`), such as a shared base every customer space builds on: `--builds-on acme-base`.
+        #[arg(long = "builds-on", value_name = "SPACE")]
+        builds_on: Vec<String>,
     },
     /// Move definitions to another space, on a person's branch: `lorefile space move client-globex entity:Order
     /// entity:Region --to globex-eu --as Priya`. A move keeps who they are; an entity's guardrails, words and links
@@ -753,6 +756,10 @@ enum SpaceCmd {
         /// The new space's name, as people read it.
         #[arg(long = "new")]
         new_space: String,
+        /// Make the new space a shared base the space split builds on (`uses:`, first): what moves is read through it,
+        /// and no stub stays behind.
+        #[arg(long = "as-base")]
+        as_base: bool,
         /// Whose branch: the person, by name.
         #[arg(long = "as", value_name = "PERSON")]
         person: String,
@@ -3170,18 +3177,18 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
     let names = |list: &[String]| -> Vec<(String, String)> { list.iter().map(|n| match n.split_once(':') { Some((k, v)) => (k.trim().to_string(), v.trim().to_string()), None => ("entity".to_string(), n.trim().to_string()) }).collect() };
     let cfg_for = |d: &Path| EditConfig { allow: true, commit: true, policy: edit::CommitPolicy::Auto, git_silent: false, own: false, reviewed: false }.for_space(d, dir);
     let said: std::result::Result<String, String> = match op {
-        SpaceCmd::New { name, from, open, .. } => {
+        SpaceCmd::New { name, from, open, builds_on, .. } => {
             let mut opens = Vec::new();
             for o in open {
                 let (n, r) = o.split_once('=').ok_or_else(|| anyhow::anyhow!("--open takes NAME=ROLE, such as Lee=owner"))?;
                 let role = crate::api::Role::parse(r.trim()).ok_or_else(|| anyhow::anyhow!("`{}` is not a role: reader, suggester, editor or owner", r.trim()))?;
                 opens.push(structure::Open { name: n.trim().to_string(), role });
             }
-            structure::shape::make_space(&ws, &who, name, opens, true, from).map(|s| format!("Made {} on {}'s branch: it goes live at Publish", s.id, person))
+            structure::shape::make_space(&ws, &who, name, opens, true, from, builds_on).map(|s| format!("Made {} on {}'s branch: it goes live at Publish", s.id, person))
         }
         SpaceCmd::Move { from, names: list, to, .. } => structure::moves::move_defs(&ws, &who, &names(list), from, to, &Default::default()).map(|d| d.said),
         SpaceCmd::Merge { from, into, .. } => structure::shape::merge(&ws, &who, from, into),
-        SpaceCmd::Split { from, names: list, new_space, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true, None).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
+        SpaceCmd::Split { from, names: list, new_space, as_base, .. } => structure::shape::split(&ws, &who, from, new_space, Vec::new(), &names(list), true, None, *as_base).map(|(s, d)| format!("Split {}: {} is new on {}'s branch. {}", from, s.id, person, d.said)),
         SpaceCmd::Update { .. } => structure::update::update(&ws, &who).map(|u| u.words()),
         SpaceCmd::Status { .. } => {
             let card = structure::load(&recs, &draft).map_err(|e| anyhow::anyhow!(e))?.map(|(r, _)| structure::card::card(&ws, &r, true, true, false, &|_: &str| true));
