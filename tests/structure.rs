@@ -207,7 +207,11 @@ fn start(tag: &str, review: bool) -> Acme {
 
 /// `start`, with the server's events told to `events`.
 fn start_with(tag: &str, review: bool, events: Option<Arc<Mutex<Vec<Event>>>>) -> Acme {
-    let f = acme(tag);
+    start_in(acme(tag), review, events)
+}
+
+/// `start`, on a folder made already.
+fn start_in(f: Folder, review: bool, events: Option<Arc<Mutex<Vec<Event>>>>) -> Acme {
     let team = Team::open(&f.0).unwrap();
     let priya = team.add_with("Priya", &Access::every(Role::Editor)).unwrap();
     let lee = team.add_with("Lee", &Access::every(Role::Editor)).unwrap();
@@ -1400,5 +1404,161 @@ fn whoever_may_accept_a_branch_may_cancel_its_publish() {
     assert_eq!(a.lee.get("/api/structure")["may_cancel"], true);
     a.lee.ok("/api/structure/cancel", json!({}));
     assert!(a.priya.get("/api/structure")["publishing"].is_null());
+    a.server.stop().unwrap();
+}
+
+/// The made-up agency's first customer, Initech, whose shapes sit in its own space (0.4.32): `DailySpend` (which links
+/// to `Market`, from the space `shared-pack` it builds on), `DailyRevenue` and `BrandEvent`, with 12 of Initech's
+/// tables kinds of them, and `AccountNote`, which links to `InitechAccount`.
+fn initech(top: &Path) {
+    space(top, "shared-pack", &[("types/market.yaml", "entity: Market\ndescription: A country the agency buys ads in.\nproperties:\n  market_id: { type: string, key: true, description: Its ISO code. }\n")]);
+    let mut files: Vec<(String, String)> = vec![
+        ("ontology.yaml".into(), "name: client-initech\nformat: 5\ndescription: Initech's numbers.\nuses:\n  - { space: shared-pack }\n".into()),
+        ("types/daily_spend.yaml".into(), "entity: DailySpend\ndescription: Spend per day and market.\nproperties:\n  spend_id: { type: string, key: true, description: Its id. }\n  market_id: { type: string, description: The market. }\nrelationships:\n  in_market: { to: Market, cardinality: many-to-one, via: market_id, description: Where it was spent. }\n".into()),
+        ("types/daily_revenue.yaml".into(), "entity: DailyRevenue\ndescription: Revenue per day.\nproperties:\n  revenue_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/brand_event.yaml".into(), "entity: BrandEvent\ndescription: A date in a brand's calendar.\nproperties:\n  event_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/initech_account.yaml".into(), "entity: InitechAccount\ndescription: Initech's ad account.\nproperties:\n  account_id: { type: string, key: true, description: Its id. }\n".into()),
+        ("types/account_note.yaml".into(), "entity: AccountNote\ndescription: A note on an ad account.\nproperties:\n  note_id: { type: string, key: true, description: Its id. }\n  account_id: { type: string, description: The account. }\nrelationships:\n  about: { to: InitechAccount, cardinality: many-to-one, via: account_id, description: The account it is about. }\n".into()),
+    ];
+    for i in 1..=4 {
+        for (shape, k) in [("DailySpend", "Spend"), ("DailyRevenue", "Revenue"), ("BrandEvent", "Event")] {
+            files.push((format!("types/initech_{}_{}.yaml", k.to_lowercase(), i), format!("entity: Initech{}{}\nextends: {}\ndescription: Initech's {} table {}.\n", k, i, shape, k.to_lowercase(), i)));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    space(top, "client-initech", &files);
+}
+
+const SHAPES: &[(&str, &str)] = &[("entity", "DailySpend"), ("entity", "DailyRevenue"), ("entity", "BrandEvent")];
+
+/// What a key reads of a space: its entities' names, through `list`.
+fn read_by_key(addr: SocketAddr, key: &str) -> Vec<String> {
+    let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "list", "arguments": { "kind": "entity", "limit": 500 } } });
+    let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", key)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+    let text = r.json()["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", r.body)).to_string();
+    assert!(text.starts_with("entities: "), "{}", text);
+    let mut out: Vec<String> = text.lines().filter_map(|l| l.strip_prefix("- ")).map(|l| l.split([' ', ':']).next().unwrap_or("").to_string()).collect();
+    out.sort();
+    out
+}
+
+/// 0.4.32, a shared base split out: the shapes move to a new space and the old one builds on it, first, in one
+/// change, with no stub for what moved; the base builds on what the old space built on; every kind still finds its
+/// parent, nothing new breaks, and a customer key for the old space reads the same definitions before and after.
+#[test]
+fn a_shared_base_split_out_holds_the_shapes_and_the_old_space_builds_on_it() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("base");
+    initech(&f.0);
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    let addr = a.server.addr();
+    let maker = lorefile::Tokens::open(&top).unwrap().add("acme-onboarding", &lorefile::TokenSpec::makes_keys()).unwrap();
+    let made = http(addr, "POST", "/api/keys", &[("Authorization", &format!("Bearer {}", maker)), ("Content-Type", "application/json")], &json!({ "name": "initech", "space": "client-initech" }).to_string());
+    assert_eq!(made.status, 200, "{}", made.body);
+    let key = made.json()["key"].as_str().unwrap().to_string();
+    let before = read_by_key(addr, &key);
+    assert!(before.contains(&"DailySpend".to_string()) && before.contains(&"InitechSpend4".to_string()) && before.contains(&"Market".to_string()), "{:?}", before);
+    let done = a.priya.ok("/api/structure/split", json!({ "space": "client-initech", "name": "agency-base", "names": names(SHAPES), "description": "The shapes every customer space shares.", "as_base": true }));
+    let said = done.to_string();
+    assert!(!said.contains("retired stub") && said.contains("client-initech builds on agency-base now. Publish to finish"), "{}", said);
+    let (c, b) = (top.join("client-initech"), top.join("agency-base"));
+    // the base holds the shapes, and builds on what client-initech built on
+    for f in ["types/daily_spend.yaml", "types/daily_revenue.yaml", "types/brand_event.yaml"] {
+        assert!(!show(&b, &format!("drafts/priya:{}", f)).is_empty(), "{} is in the base", f);
+        assert!(show(&c, &format!("drafts/priya:{}", f)).is_empty(), "{} left client-initech, no stub", f);
+    }
+    let base_man = show(&b, "drafts/priya:ontology.yaml");
+    assert!(base_man.contains("space: shared-pack") && base_man.contains("The shapes every customer space shares."), "{}", base_man);
+    // client-initech builds on the base, first, then on shared-pack
+    let man = show(&c, "drafts/priya:ontology.yaml");
+    let (at_base, at_pack) = (man.find("space: agency-base"), man.find("space: shared-pack"));
+    assert!(at_base.is_some() && at_pack.is_some() && at_base < at_pack, "{}", man);
+    // nothing changed on main before Publish; Publish takes both spaces live
+    assert!(!fs::read_to_string(c.join("ontology.yaml")).unwrap().contains("agency-base"));
+    let published = a.priya.ok("/api/structure/publish", json!({}));
+    assert!(published["summary"].as_str().unwrap_or("").starts_with("Published Priya's branch"), "{}", published);
+    // every kind still finds its parent, and no error is new
+    let v = a.dana.ok("/s/client-initech/api/reload", json!({}));
+    let diags = v["diagnostics"].as_array().unwrap_or_else(|| panic!("{}", v));
+    assert!(diags.iter().all(|d| d["level"] != "error") && v["stats"].to_string().contains("18"), "{}", v);
+    // the customer key reads exactly what it read before, now partly through the base
+    std::thread::sleep(Duration::from_millis(2100));
+    assert_eq!(read_by_key(addr, &key), before);
+    a.server.stop().unwrap();
+}
+
+/// 0.4.32: an AI's shared base split is refused when it is sent if what moves needs what stays (a base can't read a
+/// space built on it), and says what to move; one that can go says the new part plainly in its answer, in Look
+/// first and on its card. An internal space may split out a base, which isn't internal.
+#[test]
+fn an_ai_splits_out_a_shared_base_and_look_first_says_it() {
+    if !has_git() {
+        return;
+    }
+    let f = acme("ai-base");
+    initech(&f.0);
+    lorefile::Workspace::open(&f.0).unwrap().set_internal("client-initech", true, "Dana").unwrap();
+    let a = start_in(f, false, None);
+    let top = a.f.0.clone();
+    let addr = a.server.addr();
+    let token = a.priya.ok("/api/tokens", json!({ "app": "ChatGPT", "level": "propose" }))["made"]["token"].as_str().unwrap().to_string();
+    let call = |args: Json| -> (String, bool) {
+        let msg = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "propose_patch", "arguments": args } });
+        let r = http(addr, "POST", "/mcp", &[("Authorization", &format!("Bearer {}", token)), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &msg.to_string());
+        let j = r.json();
+        (j["result"]["content"][0]["text"].as_str().unwrap_or_else(|| panic!("{}", r.body)).to_string(), j["result"]["isError"].as_bool().unwrap_or(false))
+    };
+    // AccountNote links to InitechAccount, which stays
+    let mut more = SHAPES.to_vec();
+    more.push(("entity", "AccountNote"));
+    let (text, err) = call(json!({ "op": "split_space", "space": "client-initech", "new_space": "agency-base", "names": names(&more), "as_base": true }));
+    assert!(err && text.starts_with("This split can't go as it is: In agency-base") && text.contains("InitechAccount stays in client-initech") && text.contains("a base can't read a space built on it") && text.ends_with("(nothing was kept)"), "{}", text);
+    assert!(!top.join("agency-base").exists() && a.priya.get("/api/structure")["suggested"].as_array().unwrap().is_empty());
+    // the shapes alone can go
+    let (text, err) = call(json!({ "op": "split_space", "space": "client-initech", "new_space": "agency-base", "names": names(SHAPES), "as_base": true, "description": "The shapes every customer space shares." }));
+    assert!(!err && text.contains("client-initech will build on agency-base and read these through it"), "{}", text);
+    let waiting = a.priya.get("/api/structure")["suggested"].clone();
+    assert!(waiting[0]["words"].as_str().unwrap_or("").contains("shared base") || waiting.to_string().contains("shared base"), "{}", waiting);
+    let id = waiting[0]["id"].as_str().unwrap().to_string();
+    let look = a.priya.ok("/api/structure/suggested/look", json!({ "id": id }));
+    assert_eq!(look["ok"], true, "{}", look);
+    assert!(look["builds"].as_str().unwrap_or("").starts_with("client-initech will build on agency-base"), "{}", look);
+    assert!(!look.to_string().contains("retired stub"), "{}", look);
+    assert!(!top.join("agency-base").exists(), "Look first writes nothing");
+    a.priya.ok("/api/structure/suggested/accept", json!({ "id": id }));
+    a.priya.ok("/api/structure/publish", json!({}));
+    let internal = lorefile::Workspace::open(&top).unwrap().internal().unwrap();
+    assert!(internal.contains(&"client-initech".to_string()) && !internal.contains(&"agency-base".to_string()), "{:?}", internal);
+    assert!(fs::read_to_string(top.join("client-initech/ontology.yaml")).unwrap().contains("space: agency-base"));
+    a.server.stop().unwrap();
+}
+
+/// 0.4.32, New space's "Builds on": the new space's `ontology.yaml` builds on the spaces named, on the page and on a
+/// branch; one the caller can't open, or that isn't there, is refused; the page marks an internal choice.
+#[test]
+fn a_new_space_builds_on_the_spaces_named() {
+    if !has_git() {
+        return;
+    }
+    let a = start("builds-on", false);
+    let top = a.f.0.clone();
+    a.dana.ok("/api/spaces", json!({ "name": "client-hooli", "builds_on": ["acme-base"] }));
+    let man = fs::read_to_string(top.join("client-hooli/ontology.yaml")).unwrap();
+    assert!(man.contains("space: acme-base"), "{}", man);
+    let (s, j) = a.dana.post("/api/spaces", json!({ "name": "client-x", "builds_on": ["nowhere"] }));
+    assert!(s == 400 && j["error"].as_str().unwrap().contains("nothing to build on"), "{} {}", s, j);
+    assert!(!top.join("client-x").exists());
+    // Mo opens client-northwind only: acme-base isn't there, to him (and he may not make a space anyway)
+    let (s, _) = a.mo.post("/api/spaces", json!({ "name": "client-y", "builds_on": ["acme-base"] }));
+    assert!(s >= 400 && !top.join("client-y").exists());
+    // on Priya's branch
+    a.priya.ok("/api/structure/space", json!({ "name": "client-pied", "builds_on": ["acme-base"] }));
+    assert!(fs::read_to_string(top.join("client-pied/ontology.yaml")).unwrap().contains("space: acme-base"));
+    // the page marks an internal space in the list
+    let page = a.dana.send("GET", "/", None).body;
+    assert!(page.contains("internal: no customer key is made for a space that builds on it") && page.contains("Make it a shared base that"), "the page has Builds on and the split's checkbox");
     a.server.stop().unwrap();
 }

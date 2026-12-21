@@ -86,7 +86,8 @@ impl Hub<'_> {
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
             let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
-            if let Err(e) = crate::structure::moves::check_split(&ws, &who, &names, space, &new_space) {
+            let as_base = args.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Err(e) = crate::structure::moves::check_split(&ws, &who, &names, space, &new_space, as_base) {
                 return Server::text(cant_go("split", &self.shown_to(&loaded, args, &e)), true);
             }
         }
@@ -99,6 +100,7 @@ impl Hub<'_> {
             names,
             reason: get("reason").unwrap_or_default(),
             description: if op == "split_space" { get("description").unwrap_or_default() } else { String::new() },
+            as_base: op == "split_space" && args.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false),
             by: self.author(),
             person: person.clone(),
             at: crate::proposals::now(),
@@ -112,7 +114,7 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys. Once it is accepted, it is finished by Publish: until then {} shows errors on that person's branch, since it reads {} as it is live. Don't fix those errors: Publish clears them.", s.space, s.new_space, s.new_space, s.space, s.new_space) } else { String::new() }),
         });
         Server::text(Server::pretty(&answer), false)
     }

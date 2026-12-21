@@ -5140,8 +5140,17 @@ function newSpaceHtml(first){
   const radio = ([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};ui.ns.picks=[];${again}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`;
   const copying = ns.from !== 'blank' && ns.from !== 'template';
   const copy = `<details class="mt-1" ${copying ? 'open' : ''}><summary>Or copy an example</summary><div class="col mt-1">${copies.map(radio).join('')}${toDownloadHtml(first)}</div></details>`;
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${buildsOnHtml(ns.builds || [], 'nsBuilds')}${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
 }
+// "Builds on" (0.4.32): the spaces a new one reads, as a customer's space reads a shared base; an internal one is marked,
+// as no customer key is made for a space that builds on it
+function buildsOnHtml(picked, on){
+  const bases = (SPACES && SPACES.spaces || []).filter(s => !s.builtin);
+  if (!bases.length) return '';
+  const row = (s) => `<label class="row"><input type="checkbox" class="ns-base" value="${esc(s.id)}" ${picked.includes(s.id) ? 'checked' : ''}${on ? ` onchange="${on}(${jq(s.id)}, this.checked)"` : ''}> ${esc(s.name || s.id)}${s.internal ? ` <span class="hint">internal: no customer key is made for a space that builds on it</span>` : ''}</label>`;
+  return `<label class="self-start pt-2">Builds on</label><div class="col"><div class="hint">Optional. The new space reads what each space ticked holds, the way each customer’s space reads a shared base.</div>${bases.map(row).join('')}</div>`;
+}
+function nsBuilds(id, on){ const b = ui.ns.builds = (ui.ns.builds || []).filter(x => x !== id); if (on) b.push(id); }
 // the large examples this Lorefile can fetch (examples.lock, built into the binary): a row each until it is downloaded, then a normal choice above
 function toDownloadHtml(first){
   const dl = ui.dl || {};
@@ -5169,7 +5178,7 @@ async function downloadExample(id, first){
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
   if (!name) { toast({ error: 'Give the space a name first.' }); return; }
-  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined });
+  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined, builds_on: (ns.builds || []).length ? ns.builds : undefined });
   // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
   if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
@@ -9720,6 +9729,7 @@ async function stLook(id){
       return b;
     }
     b += `<table class="st-ba"><thead><tr><th>Space</th><th>Before</th><th>After</th></tr></thead><tbody>${spaces.map(s => `<tr><td><b>${esc(s.id)}</b>${s.new ? ' <span class="stamp small pc-add">new</span>' : ''}</td><td>${s.new ? '<span class="hint">not there yet</span>' : esc(plural(s.before.entities, 'entity', 'entities') + ' · ' + plural(s.before.questions, 'open question', 'open questions'))}</td><td>${esc(said(s))}</td></tr>`).join('')}</tbody></table>`;
+    if (r.builds) b += `<div class="banner">${esc(r.builds)}</div>`;
     b += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays behind: something still names it)' : '')))}`;
     if ((r.same || []).length) b += `<div>In both spaces: each waits for your choice after Accept</div>${list(r.same)}`;
     if ((r.copied || []).length) b += `<div>Copied there, and kept here too (its open questions stay asked here)</div>${list(r.copied.map(c => 'the source ' + c))}`;
@@ -9757,22 +9767,22 @@ async function stNewSpace(){
   let t = []; try { const j = await api(B + '/api/space_templates'); t = (j && (j.templates || j)) || []; } catch (e) {}
   if (!Array.isArray(t)) t = [];
   const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
-  el.innerHTML = `<b>New space on your branch</b><div class="hint">You, the workspace’s owner and whoever could accept your branch see it; it goes live at Publish.</div><label>Name <input id="st-nm" type="text"></label><div>Start from</div><label><input type="radio" name="st-from" value="blank" checked> Blank</label>${t.map(x => `<label><input type="checkbox" class="st-t" value="${esc(x.name)}"> ${esc(x.title || x.name)}</label>`).join('')}<div><button type="button" class="small" id="st-go">Make it on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  el.innerHTML = `<b>New space on your branch</b><div class="hint">You, the workspace’s owner and whoever could accept your branch see it; it goes live at Publish.</div><label>Name <input id="st-nm" type="text"></label><div>Start from</div><label><input type="radio" name="st-from" value="blank" checked> Blank</label>${t.map(x => `<label><input type="checkbox" class="st-t" value="${esc(x.name)}"> ${esc(x.title || x.name)}</label>`).join('')}<div class="form">${buildsOnHtml([], '')}</div><div><button type="button" class="small" id="st-go">Make it on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#st-no').onclick = () => el.remove();
   const blank = el.querySelector('input[name=st-from]');
   el.querySelectorAll('.st-t').forEach(c => c.onchange = () => { blank.checked = !el.querySelector('.st-t:checked'); });
   blank.onchange = () => { if (blank.checked) el.querySelectorAll('.st-t').forEach(c => { c.checked = false; }); };
-  el.querySelector('#st-go').onclick = () => { const name = el.querySelector('#st-nm').value.trim(); const picked = [...el.querySelectorAll('.st-t:checked')].map(c => c.value); el.remove(); if (name) stDo('space', { name, from: picked.length ? 'template:' + picked.join(',') : 'blank' }); };
+  el.querySelector('#st-go').onclick = () => { const name = el.querySelector('#st-nm').value.trim(); const picked = [...el.querySelectorAll('.st-t:checked')].map(c => c.value); const builds_on = [...el.querySelectorAll('.ns-base:checked')].map(c => c.value); el.remove(); if (name) stDo('space', { name, from: picked.length ? 'template:' + picked.join(',') : 'blank', builds_on }); };
 }
 function stMerge(){ const to = (STRUCT && STRUCT.spaces || []).filter(x => x.id !== SPACE && x.may_move).map(x => x.id); const into = prompt(`Merge ${SPACE} into which space? (${to.join(', ')})\nEverything of its own moves; ${SPACE} is archived at Publish, never deleted.`); if (into) stDo('merge', { space: SPACE, into: into.trim() }); }
 function stSplit(){
   const all = [].concat((O.types || []).filter(t => !t.comes_from).map(t => ['entity', t.name]), (O.glossary || []).filter(g => !g.comes_from).map(g => ['term', g.term]), (O.metrics || []).filter(x => !x.comes_from).map(x => ['metric', x.name]), (O.constraints || []).filter(c => !c.comes_from).map(c => ['guardrail', c.id]), (O.actions || []).filter(a => !a.comes_from).map(a => ['action', a.action]), (O.functions || []).filter(f => !f.comes_from).map(f => ['function', f.name]));
   const el = document.createElement('div'); el.className = 'st-sheet'; el.setAttribute('role', 'dialog');
-  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label><label>What it holds <input id="st-about" type="text" placeholder="One line, e.g. Globex’s own tables and what they mean"></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
+  el.innerHTML = `<b>Split ${esc(SPACE)}</b><div class="hint">A new space on your branch, with the definitions you tick moved into it; an entity’s guardrails, words and links go with it. It goes live at Publish.</div><label>New space <input id="st-new" type="text"></label><label>What it holds <input id="st-about" type="text" placeholder="One line, e.g. Globex’s own tables and what they mean"></label><label><input type="checkbox" id="st-base"> Make it a shared base that ${esc(SPACE)} builds on <span class="hint">${esc(SPACE)} reads what you tick through it, with no retired stubs left, and a space you make later can build on it too. Publish to finish: until then ${esc(SPACE)} shows errors on your branch.</span></label>${all.map(([k, n], i) => `<label><input type="checkbox" id="st-x${i}" data-k="${esc(k)}" data-n="${esc(n)}"> ${esc(n)} <span class="hint">${esc(k === 'term' ? 'word' : k)}</span></label>`).join('')}<div><button type="button" class="small" id="st-go">Split on my branch</button> <button type="button" class="lnk" id="st-no">Cancel</button></div>`;
   document.body.appendChild(el);
   el.querySelector('#st-no').onclick = () => el.remove();
-  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[type=checkbox]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); const description = el.querySelector('#st-about').value.trim(); el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names, description }); };
+  el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[data-k]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); const description = el.querySelector('#st-about').value.trim(); const as_base = el.querySelector('#st-base').checked; el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names, description, as_base }); };
 }
 </script>
 </body>

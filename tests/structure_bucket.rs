@@ -161,3 +161,22 @@ fn an_ask_and_a_not_now_go_into_the_bucket_and_a_second_server_sees_them() {
     std::thread::sleep(std::time::Duration::from_millis(2100));
     assert!(a.get("/api/structure", "Priya")["mine"]["not_now"].to_string().contains("after the audit"), "the first server sees it after its look");
 }
+
+/// 0.4.32: a shared base split out on a bucket: the same two spaces a split writes, one save each. acme builds on
+/// the new base and reads Account through it, with no retired stub left; a second server has it all.
+#[test]
+fn a_shared_base_split_out_on_a_bucket() {
+    let (_b, s, place, a) = acme("st-base");
+    let done = ok(&a, "/api/structure/split", "Priya", json!({ "space": "acme", "name": "acme-shapes", "names": [{ "kind": "entity", "name": "Account" }], "as_base": true, "description": "What every customer's space shares." }));
+    assert!(!done.to_string().contains("retired stub"), "{}", done);
+    let published = ok(&a, "/api/structure/publish", "Priya", json!({}));
+    assert!(published["summary"].as_str().unwrap().starts_with("Published Priya's branch"), "{}", published);
+    let c = Server::start(&s.join("c"), &place);
+    let man = on_main(&c, "acme/ontology.yaml");
+    assert!(man.contains("space: acme-shapes"), "acme builds on the base: {}", man);
+    let base: String = fs::read_dir(c.dir.join("acme-shapes/types")).unwrap().flatten().map(|e| fs::read_to_string(e.path()).unwrap_or_default()).collect();
+    assert!(base.contains("Account"), "{}", base);
+    let customer = on_main(&c, "acme/types/customer.yaml");
+    assert!(!customer.contains("acme-shapes:entity:Account") && !customer.contains("retired"), "no stub: {}", customer);
+    drop((a, c));
+}

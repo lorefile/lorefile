@@ -1079,7 +1079,7 @@ impl Registry {
         if let Err(e) = std::fs::create_dir(&dir) {
             return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { format!("a space called '{}' already exists", id) } else { format!("creating {}: {}", dir.display(), e) });
         }
-        Ok(NewSpace { id, title: name.trim().to_string(), dir, source, root: self.root.clone() })
+        Ok(NewSpace { id, title: name.trim().to_string(), dir, source, root: self.root.clone(), uses: Vec::new() })
     }
 
     /// List a space `NewSpace::make` made, after the other spaces of yours.
@@ -1106,6 +1106,8 @@ pub struct NewSpace {
     dir: PathBuf,
     source: Source,
     root: PathBuf,
+    /// The spaces it builds on (`uses:`, 0.4.32), first in its list.
+    uses: Vec<String>,
 }
 
 impl NewSpace {
@@ -1116,8 +1118,15 @@ impl NewSpace {
     }
 
     /// `make`, its first commit in the name of whoever made it ("Sam via page").
+    /// It builds on these spaces beside it (New space's "Builds on", 0.4.32): `uses: [{space: …}]`, first in its list.
+    pub fn building_on(mut self, on: &[String]) -> Self {
+        self.uses = on.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        self.uses.dedup();
+        self
+    }
+
     pub fn make_by(self, by: &str) -> Result<Space, String> {
-        let NewSpace { id, title, dir, source, root } = self;
+        let NewSpace { id, title, dir, source, root, uses } = self;
         let result = match &source {
             Source::Blank => write_blank(&dir, &id, &title),
             Source::Starter => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, &title)),
@@ -1131,6 +1140,19 @@ impl NewSpace {
         if let Err(e) = result {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("{:#}", e));
+        }
+        // what it builds on, first; what a copy built on already stays after (0.4.32)
+        if !uses.is_empty() {
+            let man = if dir.join("ontology.yaml").is_file() || !dir.join("ontology.yml").is_file() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
+            let text = std::fs::read_to_string(&man).unwrap_or_default();
+            let named = |s: &str| serde_yaml::Value::Mapping(serde_yaml::Mapping::from_iter([(serde_yaml::Value::String("space".into()), serde_yaml::Value::String(s.to_string()))]));
+            let mut list: Vec<serde_yaml::Value> = uses.iter().map(|s| named(s)).collect();
+            let had = serde_yaml::from_str::<serde_yaml::Value>(&text).ok().and_then(|d| d.get("uses").and_then(|u| u.as_sequence()).cloned()).unwrap_or_default();
+            list.extend(had.into_iter().filter(|u| !u.get("space").and_then(|x| x.as_str()).is_some_and(|s| uses.iter().any(|b| b == s))));
+            if let Err(e) = std::fs::write(&man, crate::patch::with_top_key(&text, "uses", Some(&serde_yaml::Value::Sequence(list)))) {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(format!("writing what it builds on: {}", e));
+            }
         }
         // compile it once so a broken copy never becomes a space (a blank one
         // is allowed to fail validation until its first thing is added)

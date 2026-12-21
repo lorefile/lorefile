@@ -1358,6 +1358,28 @@ fn sync_answers(body: &Json) -> Result<Vec<(String, crate::sync::Keep)>, String>
     Ok(out)
 }
 
+/// The spaces a new space builds on (`builds_on`: a name or a list, 0.4.32), each one beside it that the caller opens;
+/// one they can't open is one that isn't there, to them.
+pub(crate) fn bases_named(reg: &Mutex<Registry>, reach: &crate::access::Reach, body: &Json) -> Result<Vec<String>, String> {
+    let asked: Vec<String> = match body.get("builds_on") {
+        Some(Json::String(s)) => vec![s.clone()],
+        Some(Json::Array(a)) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for b in asked.iter().map(|b| b.trim()).filter(|b| !b.is_empty()) {
+        let r = lock(reg);
+        let id = r.resolve(Some(b)).unwrap_or_else(|_| b.to_string());
+        if r.spaces.get(&id).is_none_or(|s| s.builtin) || reach.open_as(&id).is_none() {
+            return Err(format!("nothing to build on: no space named '{}' beside it", b));
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(out)
+}
+
 fn str_field<'a>(body: &'a Json, key: &str) -> &'a str {
     body.get(key).and_then(|v| v.as_str()).unwrap_or("")
 }
@@ -6632,6 +6654,12 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         if path == "/api/spaces" && found.is_some_and(|id| reach.open_as(&id).is_none()) {
             return json_response_private(400, &json!({ "error": format!("nothing to copy: no space named '{}'", from) }));
         }
+        // what it builds on ("Builds on", 0.4.32): spaces they open only
+        if path == "/api/spaces" {
+            if let Err(e) = bases_named(reg, &reach, &body) {
+                return json_response_private(400, &json!({ "error": e }));
+            }
+        }
     }
     // who opens a new space besides its maker, the owner and everybody set to every space (Part 10), checked
     // before anything is made; and an id still on somebody's list is not reused quietly
@@ -6682,7 +6710,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 // the folder is taken under the lock; writing it and starting its history happen
                 // without it. Two statements: a guard lives to the end of its statement, so one
                 // chain would hold the lock through the copy, the compile and `git commit`
-                let plan = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from"));
+                let bases = bases_named(reg, &req.reach(ctx), &body).unwrap_or_default();
+                let plan = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from")).map(|p| p.building_on(&bases));
                 let by = usable_name(&body, req).unwrap_or_else(|| PAGE.to_string());
                 let made = plan.and_then(|plan| plan.make_by(&by));
                 match made {

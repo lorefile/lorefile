@@ -166,6 +166,7 @@ lorefile space move <from>                   a value, required
 lorefile space move <names>                  a value, repeatable, required
 lorefile space new                           command
 lorefile space new --as                      a value, required
+lorefile space new --builds-on               a value, repeatable
 lorefile space new --from                    a value
 lorefile space new --open                    a value, repeatable
 lorefile space new <name>                    a value, required
@@ -181,6 +182,7 @@ lorefile space restore --by                  a value
 lorefile space restore <id>                  a value, required
 lorefile space split                         command
 lorefile space split --as                    a value, required
+lorefile space split --as-base               flag
 lorefile space split --new                   a value, required
 lorefile space split <from>                  a value, required
 lorefile space split <names>                 a value, repeatable, required

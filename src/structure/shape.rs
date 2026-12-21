@@ -20,7 +20,7 @@ pub fn busy(ws: &Ws, draft: &str) -> Result<(), String> {
 ///
 /// Two saves: the record first (so the space is never seen by others before it says it is on a branch), then the
 /// space itself; on a workspace kept in a bucket its list entry says `branch` and whose.
-pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: bool, from: &str) -> Result<NewSpace, String> {
+pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: bool, from: &str, builds_on: &[String]) -> Result<NewSpace, String> {
     if !may_make {
         return Err(crate::access::NO_NEW_SPACE.into());
     }
@@ -61,7 +61,8 @@ pub fn make_space(ws: &Ws, who: &Who, name: &str, open: Vec<Open>, may_make: boo
             // space, never shows it (engineering review S3, security review S7)
             super::list_branch(ws.root, &id, Some(who.person))?;
         }
-        let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?;
+        // what it builds on ("Builds on", 0.4.32), on main with the space, as its name is
+        let planned = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).plan_space(name, "blank")?.building_on(builds_on);
         let space = planned.make_by(who.by)?;
         if space.history.as_deref() != Some("on") {
             let _ = std::fs::remove_dir_all(&space.dir);
@@ -156,7 +157,7 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
 /// move is refused. `about`: one line on what the new space holds, its description (0.4.31); without one, where it
 /// was split from. Its areas come with what moves, so it starts with none of its own.
 #[allow(clippy::too_many_arguments)]
-pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items: &[(String, String)], may_make: bool, about: Option<&str>) -> Result<(NewSpace, moves::Done), String> {
+pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items: &[(String, String)], may_make: bool, about: Option<&str>, as_base: bool) -> Result<(NewSpace, moves::Done), String> {
     if items.is_empty() {
         return Err("say which definitions go to the new space (names: [{kind, name}])".into());
     }
@@ -164,7 +165,7 @@ pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items:
         return Err(no);
     }
     ws.dir_of(from)?;
-    let made = make_space(ws, who, name, open, may_make, "blank")?;
+    let made = make_space(ws, who, name, open, may_make, "blank", &[])?;
     // what it holds, said in its description in place of a blank space's placeholder (0.4.31); a split that can't say
     // it still goes
     let about = about.map(str::trim).filter(|a| !a.is_empty()).map(str::to_string).unwrap_or_else(|| format!("Split from {}.", from.trim()));
@@ -178,7 +179,8 @@ pub fn split(ws: &Ws, who: &Who, from: &str, name: &str, open: Vec<Open>, items:
     // the new space is theirs: on their own branch
     let role = |id: &str| if id == made.id { Some(crate::api::Role::Owner) } else { (who.role)(id) };
     let who2 = Who { draft: who.draft, person: who.person, by: who.by, role: &role, private: who.private };
-    match moves::move_defs(ws, &who2, items, from, &made.id, &How::default()) {
+    // a shared base split out (0.4.32): `from` builds on the new space, first, and keeps no stub of what moved
+    match moves::move_defs(ws, &who2, items, from, &made.id, &How { as_base, ..Default::default() }) {
         Ok(d) => Ok((made, d)),
         Err(e) => {
             let _ = drop_space(ws, &who2, &made.id);

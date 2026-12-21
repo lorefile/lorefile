@@ -51,6 +51,9 @@ pub struct How {
     pub renames: HashMap<(String, String), String>,
     /// (kind, name) it replaces at the new home (a merge's "take theirs").
     pub replaces: Vec<(String, String)>,
+    /// A shared base split out (0.4.32): the new home becomes a base that the old one builds on (`uses:`, first), so
+    /// what moves is read there through it, and no stub is left behind.
+    pub as_base: bool,
 }
 
 /// What a move did.
@@ -208,6 +211,18 @@ fn retarget_use(text: &str, wanted: &str, now: &str) -> Option<String> {
     let re = regex::Regex::new(&pattern).ok()?;
     let out = re.replace_all(text, |c: &regex::Captures| format!("{}\"{}\"{}", &c[1], now, &c[2]));
     (out != text).then(|| out.into_owned())
+}
+
+/// What a shared base split out says until Publish (0.4.32, a known gap): on the person's branch the old space reads
+/// the base as it is live, still without what moved, until both go live together.
+pub fn publish_to_finish(from: &str, base: &str) -> String {
+    format!("{} builds on {} now. Publish to finish: until you do, {} shows errors on your branch, since it reads {} as it is live, without them yet. Publish takes both live together.", from, base, from, base)
+}
+
+/// A manifest's `uses:` list, as written; `None` when it doesn't parse.
+fn uses_of(manifest: &str) -> Option<Vec<Yaml>> {
+    let doc: Yaml = serde_yaml::from_str(manifest).ok()?;
+    Some(doc.get("uses").and_then(|u| u.as_sequence()).cloned().unwrap_or_default())
 }
 
 /// A file's text with the source `conn` taken out: `None` when nothing is left in the file.
@@ -606,7 +621,7 @@ pub fn plan_move(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to:
 /// never made, the way `shape::split` moves them into the one it makes. A split that can't go says why at once,
 /// never only when a person accepts it. Nothing is written in the workspace: the blank space is a scratch folder
 /// outside it, taken away after.
-pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, new_space: &str) -> Result<(), String> {
+pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, new_space: &str, as_base: bool) -> Result<(), String> {
     let from = from.trim();
     if items.is_empty() {
         return Err("say which definitions go to the new space (names: [{kind, name}])".into());
@@ -623,21 +638,66 @@ pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, n
         }
     }
     let vf = View::of(ws, from, who.draft)?;
-    into_blank(&vf, &id, |vt| plan_between(ws, who, items, from, &id, &vf, vt, &How::default()).map(|_| ()))
+    into_blank(&vf, &id, as_base, |vt| plan_between(ws, who, items, from, &id, &vf, vt, &How { as_base, ..Default::default() }).map(|_| ()))
 }
 
 /// `then` with a blank space called `id` that is never made: a scratch folder outside the workspace, taken away after.
 /// A plan never reads the new home's repository, so the old home's (`vf`'s) stands in for one the blank space hasn't.
-fn into_blank<T>(vf: &View, id: &str, then: impl FnOnce(&View) -> Result<T, String>) -> Result<T, String> {
+fn into_blank<T>(vf: &View, id: &str, as_base: bool, then: impl FnOnce(&View) -> Result<T, String>) -> Result<T, String> {
     let scratch = std::env::temp_dir().join(format!("lorefile-split-check-{}-{}", std::process::id(), super::new_id("s")));
     let dir = scratch.join(id);
     let made = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("ontology.yaml"), format!("name: {}\nformat: 5\n", id)));
+    // a shared base split out builds on what `vf` builds on (0.4.32): those spaces are copied beside the blank one,
+    // their definitions' files only, so the check reads them there as it will beside the space when it is made
+    let made = made.and_then(|_| {
+        if as_base {
+            for d in spaces_under(vf) {
+                copy_definitions(&d, &scratch.join(d.file_name().unwrap_or_default()))?;
+            }
+        }
+        Ok(())
+    });
     let out = made.map_err(|e| e.to_string()).and_then(|_| {
         let ont = crate::edit::compile_many(&dir, &Default::default()).map_err(|e| format!("{:#}", e))?;
         then(&View { id: id.to_string(), dir: dir.clone(), repo: vf.repo.clone(), draft: None, ont })
     });
     let _ = std::fs::remove_dir_all(&scratch);
     out
+}
+
+/// The spaces beside `v` it builds on, straight or through another: as its `uses:` names them on its branch.
+fn spaces_under(v: &View) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    for u in uses_of(&v.text("ontology.yaml").unwrap_or_default()).unwrap_or_default() {
+        let Some(d) = u.get("space").and_then(|s| s.as_str()).and_then(|s| crate::compose::beside(&v.dir, s)) else { continue };
+        for d in std::iter::once(d.clone()).chain(crate::compose::base_dirs(&d)) {
+            if d != v.dir && !out.contains(&d) {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// A space's definitions' files (YAML, outside `data/`, `target/` and folders starting with a dot), copied to `to`.
+fn copy_definitions(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    for e in walkdir::WalkDir::new(from).into_iter().filter_entry(|e| {
+        let n = e.file_name().to_string_lossy();
+        e.depth() == 0 || !(n == "data" || n.starts_with('.') || n == "target")
+    }) {
+        let Ok(e) = e else { continue };
+        let ext = e.path().extension().and_then(|x| x.to_str()).unwrap_or("");
+        if !e.file_type().is_file() || !(ext == "yaml" || ext == "yml") {
+            continue;
+        }
+        let rel = e.path().strip_prefix(from).unwrap_or(e.path());
+        let at = to.join(rel);
+        if let Some(p) = at.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::copy(e.path(), at)?;
+    }
+    Ok(())
 }
 
 /// The most entities `look` lists for one space's picture: the ones that move first.
@@ -650,7 +710,7 @@ const LOOK_ENTITIES: usize = 300;
 /// never made, as `check_split` does; a merge as its Accept moves what `into` hasn't, the rest waiting for a choice.
 /// One that can't go says why and what it needs moved with it, as the preview does.
 #[allow(clippy::too_many_arguments)]
-pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str, items: &[(String, String)], opens: &str) -> serde_json::Value {
+pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str, items: &[(String, String)], opens: &str, as_base: bool) -> serde_json::Value {
     use serde_json::json;
     let from = from.trim();
     let failed = |e: String, items: &[(String, String)]| -> serde_json::Value {
@@ -669,9 +729,14 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
             if taken {
                 return failed(format!("`{}` can't be the new space's name: pick another (nothing was written)", id), items);
             }
-            into_blank(&vf, &id, |vt| {
-                let p = plan_between(ws, who, items, from, &id, &vf, vt, &How::default())?;
-                Ok(looked(&p, &[(&vf, false, false), (vt, true, false)], &[], opens))
+            into_blank(&vf, &id, as_base, |vt| {
+                let p = plan_between(ws, who, items, from, &id, &vf, vt, &How { as_base, ..Default::default() })?;
+                let mut j = looked(&p, &[(&vf, false, false), (vt, true, false)], &[], opens);
+                // a shared base split out (0.4.32): said plainly
+                if as_base {
+                    j["builds"] = json!(format!("{} will build on {} and read these through it. Every space built on {} reads what it holds, and so does each of their customer keys. After you accept, publish to finish: until then {} shows errors on your branch, since it reads {} as it is live.", from, id, id, from, id));
+                }
+                Ok(j)
             })
         }
         "merge_space" => (|| {
@@ -943,6 +1008,16 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             to_files.push(("ontology.yaml".into(), Some(t)));
         }
     }
+    // a shared base split out builds on what the old space built on (0.4.32): what moves may read an older base or a
+    // pack, and still does from its new home
+    if how.as_base {
+        if let Some(uses) = uses_of(&vf.text("ontology.yaml").unwrap_or_default()).filter(|u| !u.is_empty()) {
+            let man = to_files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(|| vt.text("ontology.yaml")).unwrap_or_default();
+            let t = crate::patch::with_top_key(&man, "uses", Some(&Yaml::Sequence(uses)));
+            to_files.retain(|(f, _)| f != "ontology.yaml");
+            to_files.push(("ontology.yaml".into(), Some(t)));
+        }
+    }
     // the new home checks with them
     let after_t = errors(&vt.dir, &vt.with(&to_files))?;
     let bad = new_errors(&before_t, &after_t);
@@ -951,7 +1026,7 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             .into_iter()
             .filter(|(k, n, _)| !found.iter().any(|(fk, fname, _)| fk == k && fname == n))
             .find(|(_, n, _)| e.1.contains(n.as_str()))
-            .map(|(k, n, _)| format!(" {} stays in {}: move the {} {} too.", n, from, kind_words(&k), n))
+            .map(|(k, n, _)| format!(" {} stays in {}: move the {} {} too{}.", n, from, kind_words(&k), n, if how.as_base { " (a base can't read a space built on it)" } else { "" }))
             .unwrap_or_default();
         return Err(format!("In {}, after the move: {} {}.{} (nothing was written)", to, e.0, e.1.trim_end_matches('.'), hint));
     }
@@ -988,14 +1063,37 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             Ok(out)
         };
         let before_f = errors(&vf.dir, &vf.with(&[]))?;
-        let plain = outs(&none)?;
-        let after_f = errors(&vf.dir, &vf.with(&plain))?;
+        // a shared base split out (0.4.32): the old space builds on the new one, first, and reads what moved through
+        // it. It is checked with the base as it will be when the base is a space beside it (accepting it); a plan into
+        // a blank space that is never made (when an AI sends it, Look first) can't, and the base's own check stands
+        // in, as the old space then reads the same definitions it did
+        let with_base = |files: &[(String, Option<String>)], to_files: &[(String, Option<String>)]| -> Result<Vec<(String, String, String)>, String> {
+            if !how.as_base {
+                return errors(&vf.dir, &vf.with(files));
+            }
+            if crate::compose::beside(&vf.dir, to).is_none() {
+                return Ok(before_f.clone());
+            }
+            crate::compose::as_if(&vt.dir, &vt.with(to_files), || errors(&vf.dir, &vf.with(files)))
+        };
+        let builds_on = |mut files: Vec<(String, Option<String>)>| -> Vec<(String, Option<String>)> {
+            if how.as_base {
+                let man = files.iter().find(|(f, _)| f == "ontology.yaml").and_then(|(_, t)| t.clone()).or_else(|| vf.text("ontology.yaml")).unwrap_or_default();
+                let mut uses = vec![Yaml::Mapping(Mapping::from_iter([(Yaml::String("space".into()), Yaml::String(to.to_string()))]))];
+                uses.extend(uses_of(&man).unwrap_or_default());
+                files.retain(|(f, _)| f != "ontology.yaml");
+                files.push(("ontology.yaml".into(), Some(crate::patch::with_top_key(&man, "uses", Some(&Yaml::Sequence(uses))))));
+            }
+            files
+        };
+        let plain = builds_on(outs(&none)?);
+        let after_f = with_base(&plain, &to_files)?;
         let broken = new_errors(&before_f, &after_f);
         // a stub for what is still named in `from` (an error without it), for everything when a space builds on
-        // `from`, and for what a rule the person can't change names
-        let keep = |k: &str, n: &str| stubbable(k) && (built_on || unseen.iter().any(|(uk, un)| uk == k && un == n) || broken.iter().any(|e| e.1.contains(n)));
-        from_files = if broken.is_empty() && !built_on && unseen.is_empty() { plain } else { outs(&keep)? };
-        let after_s = errors(&vf.dir, &vf.with(&from_files))?;
+        // `from`, and for what a rule the person can't change names; never for what goes to a base it builds on
+        let keep = |k: &str, n: &str| !how.as_base && stubbable(k) && (built_on || unseen.iter().any(|(uk, un)| uk == k && un == n) || broken.iter().any(|e| e.1.contains(n)));
+        from_files = if how.as_base || (broken.is_empty() && !built_on && unseen.is_empty()) { plain } else { builds_on(outs(&keep)?) };
+        let after_s = with_base(&from_files, &to_files)?;
         if let Some(e) = new_errors(&before_f, &after_s).first() {
             if e.0 == "E000" {
                 return Err(format!("{} would have no entity left, and a space needs one: merge {} into {} instead, or keep an entity in {}. (nothing was written)", from, from, to, from));
@@ -1023,7 +1121,8 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             };
             // never a file kept in private/ (it never leaves this computer) or a base's, and the new home named only to
             // whoever opens it too (`to_named`, as a stub names it): otherwise it is left as written (0.4.31 reviews)
-            if !to_named || crate::private::under_private(&r.file) || vf.ont.layer_of(&r.file).is_some() {
+            // nor when what it names is read here through a shared base split out (0.4.32): it still names it
+            if how.as_base || !to_named || crate::private::under_private(&r.file) || vf.ont.layer_of(&r.file).is_some() {
                 continue;
             }
             if found.iter().any(|(k, n, _)| k == kind && n.eq_ignore_ascii_case(&r.name)) || from_files.iter().any(|(f, t)| *f == r.file && t.is_none()) {
@@ -1054,7 +1153,8 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
             let mut trial = from_files.clone();
             trial.retain(|(f, _)| *f != file);
             trial.push((file.clone(), take_source_out(&current, &file, &conn)?));
-            if new_errors(&before_f, &errors(&vf.dir, &vf.with(&trial))?).is_empty() {
+            // checked with the base in place for a shared base split out (0.4.32): this space reads the source through it
+            if new_errors(&before_f, &with_base(&trial, &to_files)?).is_empty() {
                 from_files = trial;
                 copied.retain(|c| *c != conn);
                 moved_sources.push(conn);
@@ -1156,7 +1256,7 @@ fn plan_between(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: 
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
-    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to);
+    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!(" {}", publish_to_finish(from, to)) } else { String::new() });
     Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
 }
 

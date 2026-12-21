@@ -700,7 +700,7 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         // own branch (`structure`, called by the MCP hub)
         "move" => (&["names", "to"], &[]),
         "merge_space" => (&["into"], &[]),
-        "split_space" => (&["new_space", "names"], &["description"]),
+        "split_space" => (&["new_space", "names"], &["description", "as_base"]),
         // 0.4.31: what an AI tidying a space could not do. A source nothing reads taken out, an open question asked
         // elsewhere now taken out (never a decided one), and the space's own description
         "remove_source" => (&["connection"], &[]),
