@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.4.35 (2026-12-22)
+
+**A save shows the rules it might contradict.** When your AI changes a kind of a shared shape, the answer quotes what the shape says (`parent_says`). When it writes about a field, the answer lists up to 3 rules elsewhere in the workspace that name the same field (`see_also`). Two rules that disagree get fixed, or recorded as a conflict, before anyone publishes. The file format is still 5, no check's verdict changes, and no warning is added.
+
+A person's own AI made two saves a minute apart (in made-up names). In acme's own space it wrote a rule on `Mapping.region`: "Tables with the same region tag are one channel." Then it changed 9 kinds in a client space that all build on `acme-base · DailyOrders`, which already said the opposite: "Do not combine distinct channels merely because they share a region tag." Lorefile said 0 new warnings, the AI never saw the older rule, and only a person reading both spaces caught it. Left alone, the next AI would have added up tables that hold the same money cut three ways.
+
+```
+BEFORE (the answer)                         AFTER
+"note": "saved to Sam's branch as …"        "note": "saved to Sam's branch as … What your change builds on says this
+                                              (`parent_says`). Does your change agree with it? If not, fix one of
+                                              them, or record a `conflict` decision that names both.",
+                                            "parent_says": [{ "entity": "DailyOrders", "space": "acme-base",
+                                              "kinds": "These 9 build on acme-base · DailyOrders, which says:",
+                                              "says": "… Do not combine distinct channels merely because they share
+                                                       a region tag. Do not sum overlapping representations." }]
+
+"note": "written to types/mapping.yaml …"   "see_also": [{ "space": "acme-base", "item": "DailyOrders",
+                                              "says": "Do not combine distinct channels merely because they share
+                                                       a region tag." }]
+```
+
+- **What a kind's parent says (`parent_says`, Check A).** When a save changes or adds a kind (an entity that `extends` another) in the files it writes, the answer quotes what the kind's parents say, nearest first, two at most. Each parent is listed once however many of its kinds the save changes: "These 9 build on acme-base · DailyOrders, which says:", or with one kind, "GlobexOrdersEu builds on acme-base · DailyOrders, which says:". A parent in a space this one builds on is named by that space. `says` is the parent's description, cut after the last whole sentence that fits in 400 characters, then its newest 3 decisions still in force ("Decided: …"); a parent that says nothing is left out. A parent the save changes itself is not quoted: who reads a shared shape is said already (0.4.33: `propose_patch`'s "is shared" line, `describe`'s `shared`).
+- **Rules elsewhere about the same field (`see_also`, Check B).** When a save gives or changes a field's description, or adds a decision on a field (`add_decision` with `field`, or `decided` on a field), the answer lists up to 3 rules that name that field: in the rest of the space and the spaces it builds on, then in the other spaces of the workspace its caller may open. The field's name is matched as a whole word, in any case, with `_` read as a space (`region_code` matches "region code"; "regional" does not match `region`). The best come first: a field of the same name on another entity, then decisions and guardrails' words, then a shared shape's description, then any other description. Each says its space, the item (`DailyOrders`, `Mapping.region`, `guardrail SUP-002`) and the one sentence that names the field, at most 200 characters. Never listed: the field itself, a text the save wrote, and a parent `parent_says` quotes. Entity-level edits don't look: there is no exact word to match, and guessing words gives noise.
+- **What the AI is told.** The answer's `note` (`say`, for `learn_run`) says once what each list is and what to do: "What your change builds on says this (`parent_says`). Does your change agree with it? If not, fix one of them, or record a `conflict` decision that names both." and "Other rules name the same field (`see_also`). Check they agree. If one is out of date, fix it in its own space, or record a `conflict` decision naming both." The server's instructions, and the descriptions of `propose_patch`, `propose_change`, `propose_bundle` and `learn_run`, say: "When a save's answer shows `parent_says` or `see_also`, read them. If your change disagrees with one, fix the older rule in its own space, or record a `conflict` decision that names both sides. Never leave two rules that disagree."
+- **Not a warning.** Lorefile can't tell whether two sentences agree: it puts them side by side, and the AI reads both.
+- **Only what the caller may read.** To an AI that doesn't see private definitions, neither list names one: not a private parent, nor a private kind (it is counted), field, guardrail, decision or word; it is read without what the space keeps private after the save, as `stops_more` is, and an item that would still name one is left out. Another space is quoted only when the caller opens it (its list of spaces, its role in each), never an archived space or a shipped example, and its own private definitions are left out unless the caller asked with `include_private` and may. A connection that serves one space reads that space and the spaces it builds on only. Nothing of either list goes in a save's commit message. A customer key never saves, so it never sees them.
+- **Bounded on every save.** Check A reads the kinds in the files the save writes. Check B reads the space after the save once, and each other space already loaded on the server once, never loading one for it, 50 at most ("50 spaces looked at, more not" in the note), with the field names indexed once per call; it keeps the best 3 as it goes.
+
+### Upgrading from 0.4.34
+
+- New experimental answer keys on the four save tools, `propose_patch`, `propose_change`, `propose_bundle` and `learn_run`: `parent_says` (a list of `{entity, space, kinds, says}`) and `see_also` (a list of `{space, item, says}`), only when not empty. A client that doesn't know them can skip them. `stability/mcp.txt` lists them. `learn_file` and `learn_schema` save the same way, so their answers carry them too.
+- A save's `note` (`learn_run`'s `say`) gains one sentence for each list it carries.
+- `initialize`'s instructions, to an AI that may suggest, gain three sentences after the ones on `stops_more`, and so do the four save tools' descriptions.
+- No format change and no new warning code.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The known issues of 0.4.34 still hold.
+- `see_also` reads only the spaces already loaded on the server (the space switcher, the `spaces` tool and any call to a space load it). One nobody has read since the server started is not looked at, and the answer doesn't say so.
+- Other spaces are read as they are on `main`: a person's unpublished branch of another space is not.
+- A field's name is matched as a word, so a common one (`name`, `date`, `status`) can list rules that only use the word, 3 at most. A plural ("regions") is another word.
+- `see_also` looks only when a field of an entity changes: a field of a link or of a field set, and a decision on a binding, a row or the entity itself, don't.
+- Which spaces count as shared bases (a shared shape's rank) is read from the manifests of the spaces loaded on the server.
+- `parent_says` quotes a kind's parents, not the guardrails it gets from them: those are in `describe` and in `stops_more` when they stop something.
+
 ## 0.4.34 (2026-12-22)
 
 **House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. Also **five page fixes**, seen on a space with actions named in CamelCase, long guardrail names and entities with no data yet: action names read as words, stamps stay in their column, long names wrap, and each Build badge says what it counts at the top of the page it opens. And **five fixes found by checking an AI's save**: JSON sent for a YAML file is written as YAML, the Publish screen and a save's answer say what new guardrails stop, a corrected save's card says what the save does now, and `summary` tells a person's own AI it reads their branch. The file format is still 5, no check's verdict changes, and no warning is added.

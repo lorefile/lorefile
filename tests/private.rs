@@ -505,6 +505,47 @@ fn a_saves_stops_more_never_names_what_is_private_to_a_caller_who_does_not_see_i
     }
 }
 
+/// 0.4.35: what a save may contradict never names what is private to a caller who doesn't see it. A kind of the private
+/// Patron (Sponsor) quotes no parent (`parent_says`); a new description of `Engagement.hours` lists the shown guardrail
+/// EN-001, whose words name hours (then an action and a metric that do), but neither Patron's own `hours` field nor the
+/// private guardrail EN-009 (`see_also`).
+/// Asked with include_private by a caller that may (stdio), both are said, a field of the same name first.
+#[test]
+fn what_a_save_may_contradict_never_names_what_is_private_to_a_caller_who_does_not_see_it() {
+    for asked in [false, true] {
+        let (_s, dir) = Scratch::fixture("clash");
+        fs::write(dir.join("types/sponsor.yaml"), "entity: Sponsor\nextends: Patron\ndescription: Someone who pays upfront.\n").unwrap();
+        let patron = fs::read_to_string(dir.join("types/patron.yaml")).unwrap().replace("  vetted:", "  hours: { type: number, description: Hours a patron may book each week. }\n  vetted:");
+        fs::write(dir.join("types/patron.yaml"), patron).unwrap();
+        let rules = fs::read_to_string(dir.join("constraints.yaml")).unwrap().replace("    rule: engagement.hours > 0\n", "    rule: engagement.hours > 0\n    rationale: Logged hours are never below zero.\n").replace("    rule: engagement.hourly_secret < 500\n", "    rule: engagement.hourly_secret < 500\n    rationale: Past the cap the hours need a partner's yes.\n");
+        fs::write(dir.join("constraints.yaml"), rules).unwrap();
+        let mut kind = json!({ "op": "set_type_description", "type": "Sponsor", "text": "Someone who pays before the work starts.", "reason": "r" });
+        let mut field = json!({ "op": "set_property_description", "type": "Engagement", "property": "hours", "text": "Hours worked, as the timesheet says.", "reason": "r" });
+        if asked {
+            kind["include_private"] = json!(true);
+            field["include_private"] = json!(true);
+        }
+        let r = tools(&dir, true, &[("propose_patch", kind), ("propose_patch", field)]);
+        let (a, b): (Json, Json) = (serde_json::from_str(&answer(&r[0])).unwrap_or_else(|_| panic!("{}", r[0])), serde_json::from_str(&answer(&r[1])).unwrap_or_else(|_| panic!("{}", r[1])));
+        let seen: Vec<&str> = b["see_also"].as_array().unwrap_or_else(|| panic!("no see_also: {}", b)).iter().map(|i| i["item"].as_str().unwrap()).collect();
+        if asked {
+            assert_eq!(a["parent_says"][0]["entity"], "Patron", "{}", a);
+            assert!(a["parent_says"][0]["says"].as_str().unwrap().contains("Someone who pays for the work."), "{}", a);
+            assert_eq!(seen, vec!["Patron.hours", "guardrail EN-001", "guardrail EN-009"], "{}", b);
+            continue;
+        }
+        let all = format!("{}{}", r[0], r[1]);
+        assert!(leaks(&all).is_empty(), "shows {:?}: {}", leaks(&all), all);
+        assert!(a.get("parent_says").is_none() && !a["note"].as_str().unwrap_or("").contains("parent_says"), "{}", a);
+        for hidden in ["Someone who pays for the work", "Hours a patron may book", "EN-009", "partner's yes"] {
+            assert!(!all.contains(hidden), "shows {}: {}", hidden, all);
+        }
+        // what it may read is still said: a shown guardrail's words, then other descriptions
+        assert_eq!(seen, vec!["guardrail EN-001", "action log_hours", "metric hours_logged"], "{}", b);
+        assert_eq!(b["see_also"][0]["says"], "Logged hours are never below zero.", "{}", b);
+    }
+}
+
 #[test]
 fn propose_patch_and_propose_change_refuse_a_private_definition_and_turning_private_off_waits_for_a_person() {
     let (_s, dir) = Scratch::fixture("held");

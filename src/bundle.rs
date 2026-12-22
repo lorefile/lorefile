@@ -51,6 +51,10 @@ pub struct Queued {
     pub format: Option<String>,
     /// What it stops that went through before (0.4.34, `review::stops_more`): said in the answer, never warned.
     pub stops_more: Vec<String>,
+    /// What the shapes its kinds build on say, and the rules elsewhere about the fields it writes about (0.4.35,
+    /// `clash`): said in the answer, never warned.
+    pub parent_says: Vec<Json>,
+    pub see_also: Vec<Json>,
 }
 
 /// The size limits, in words, before anything is read further: at most `MAX_FILES` files and
@@ -155,13 +159,14 @@ fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats)
 /// bring new errors.
 #[allow(clippy::too_many_arguments)] // the space, the files, and who and why; a struct would only rename them
 pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool) -> Result<Queued, String> {
-    queue_within(ont, before, spaces_root, files, reason, via, summary, kind, branch, MAX_BYTES, None)
+    queue_within(ont, before, spaces_root, files, reason, via, summary, kind, branch, MAX_BYTES, None, None)
 }
 
 /// `queue`, with at most `max_bytes` of text in the bundle (#128): a server that allows larger uploads. `hide`: the
-/// private definitions its caller may not read, which what it stops (`stops_more`) never names (0.4.34 review).
+/// private definitions its caller may not read, which what it stops (`stops_more`) never names (0.4.34 review), nor
+/// what it may contradict (`parent_says`, `see_also`, 0.4.35). `around`: the other spaces its caller may open.
 #[allow(clippy::too_many_arguments)] // `queue`'s, the limit and who asks
-pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool, max_bytes: usize, hide: Option<&crate::private::PrivateSet>) -> Result<Queued, String> {
+pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool, max_bytes: usize, hide: Option<&crate::private::PrivateSet>, around: Option<&crate::clash::Around>) -> Result<Queued, String> {
     let root = ont.root.as_path();
     check_size_within(files, max_bytes)?;
     let files = check_paths(root, files, kind == IMPORT)?;
@@ -203,6 +208,8 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let loosens = !crate::review::lets_through(ont, &after_ont, &whole).is_empty();
     // a bundle always waits for a person: what it stops, it stops once accepted
     let stops_more = crate::mcp::Server::stops_of(ont, &after_ont, &whole, crate::review::Takes::Accepted, hide);
+    // what it may contradict (0.4.35): what the shapes its kinds build on say, and the rules elsewhere about its fields
+    let (parent_says, see_also) = crate::mcp::Server::clash_of(ont, &after_ont, &files, hide, around);
     // its counts the review's way, for Needs you (0.4.14): the review counts this same list
     let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
@@ -235,7 +242,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
     let fixes = out.fixes.clone();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more, parent_says, see_also })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -281,6 +288,13 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     // what it stops that went through before (0.4.34, experimental): only when there is any
     if !q.stops_more.is_empty() {
         j["stops_more"] = json!(edit::stops_shown(&q.stops_more));
+    }
+    // what it may contradict (0.4.35, experimental): only when there is any
+    if !q.parent_says.is_empty() {
+        j["parent_says"] = json!(q.parent_says);
+    }
+    if !q.see_also.is_empty() {
+        j["see_also"] = json!(q.see_also);
     }
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {

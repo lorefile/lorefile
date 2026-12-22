@@ -979,6 +979,12 @@ impl Registry {
         Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db, space.shipped().then(|| space.name.clone()), changed))).clone())
     }
 
+    /// A space's state as last read or saved, without reading it: `None` for one nobody read yet (0.4.35: what a save's
+    /// answer quotes from the other spaces, `clash::see_also`, never loads a space for it).
+    pub fn kept(&self, id: &str) -> Option<Arc<Loaded>> {
+        self.loaded.get(id).and_then(|s| s.kept())
+    }
+
     /// Tell `f` each time a new state of a space replaces the one kept (`OnChange`). Slots made
     /// before are let go (a request holding one keeps it), so every space read from now on tells.
     pub fn on_change(&mut self, f: OnChange) {

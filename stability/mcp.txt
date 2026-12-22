@@ -59,6 +59,8 @@ learn_file replaces                                              text
 learn_file row_count                                             whole number
 learn_file skip_because                                          text
 learn_run                                                        experimental, may change the space (a person accepts)
+learn_run (answer) parent_says                                   [experimental] list of {entity, space, kinds, says}: what the shapes the save's kinds build on say, nearest first, two at most, each with how many of its kinds the save changes
+learn_run (answer) see_also                                      [experimental] list of {space, item, says}: up to three rules elsewhere in the workspace (in spaces its caller may open) that name a field the save writes about, each with the sentence that names it
 learn_run (answer) stops_more                                    [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 learn_run answers                                                [experimental] {by, confirmed}
 learn_run answers.by                                             [experimental] text
@@ -177,6 +179,8 @@ path release                                                     [experimental] 
 path to                                                          text, required
 propose_bundle                                                   experimental, may change the space (a person accepts)
 propose_bundle (answer) as_yaml                                  [experimental] list of text: each file that came as JSON and was written as YAML
+propose_bundle (answer) parent_says                              [experimental] list of {entity, space, kinds, says}: what the shapes the save's kinds build on say, nearest first, two at most, each with how many of its kinds the save changes
+propose_bundle (answer) see_also                                 [experimental] list of {space, item, says}: up to three rules elsewhere in the workspace (in spaces its caller may open) that name a field the save writes about, each with the sentence that names it
 propose_bundle (answer) stops_more                               [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_bundle files                                             list of {path, content}, required
 propose_bundle files[]                                           {path, content}
@@ -186,6 +190,8 @@ propose_bundle reason                                            text
 propose_bundle replaces                                          text
 propose_change                                                   experimental, may change the space (a person accepts)
 propose_change (answer) as_yaml                                  [experimental] list of text: the file, when it came as JSON and was written as YAML
+propose_change (answer) parent_says                              [experimental] list of {entity, space, kinds, says}: what the shapes the save's kinds build on say, nearest first, two at most, each with how many of its kinds the save changes
+propose_change (answer) see_also                                 [experimental] list of {space, item, says}: up to three rules elsewhere in the workspace (in spaces its caller may open) that name a field the save writes about, each with the sentence that names it
 propose_change (answer) stops_more                               [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_change answers_flag                                      [experimental] text
 propose_change content                                           text, required
@@ -195,6 +201,8 @@ propose_change reason                                            text
 propose_change replaces                                          text
 propose_change seen                                              [experimental] text
 propose_patch                                                    stable, may change the space (a person accepts)
+propose_patch (answer) parent_says                               [experimental] list of {entity, space, kinds, says}: what the shapes the save's kinds build on say, nearest first, two at most, each with how many of its kinds the save changes
+propose_patch (answer) see_also                                  [experimental] list of {space, item, says}: up to three rules elsewhere in the workspace (in spaces its caller may open) that name a field the save writes about, each with the sentence that names it
 propose_patch (answer) stops_more                                [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_patch answers_flag                                       [experimental] text
 propose_patch decided                                            map | list of map
