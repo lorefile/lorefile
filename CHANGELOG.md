@@ -49,12 +49,18 @@ BEFORE (0.4.34, save 2)               AFTER
 - **Bounded on every save.** Check A reads the kinds in the files the save writes. Check B reads the space after the save once, and each other space already loaded on the server once, never loading one for it, 50 at most, for 100 field names at most, indexed once per call by their whole words (one lookup a name, however many share a first word or a length); each text's words are looked at once, without a new string, before any sentence is read, and only the best 3 are kept as it goes. A field save in a workspace of 60 loaded spaces of 400 entities each takes about 0.4 s in a debug build, and an entity's own words on an entity of 32,000 fields add about 0.1 s.
 - **A space deleted while the server runs is gone.** Deleting a space from the command line or the library (`Workspace::delete`) left a running server holding it, readable by everybody who opens every space (a 0.4.34 bug). The server now forgets a space whose folder is gone, from its next request.
 
+
+### Fixed
+
+- **A private field set's fields no longer show through the entities that include it.** A field set marked private was hidden itself, but every entity that included it kept the set's fields, so a caller who may not read private items saw them and their descriptions in `describe` and in an export without `--include-private`, found the entity by them in `search` and `can_answer`, and got `see_also` for them (older than 0.4.35). Every field an entity takes from a private field set is now private as a private entity's fields are: left out of every answer, export and customer key's view to that caller, and to one who may read it tagged "private, because the field set perks is". A public field set with one private field works as before.
+
 ### Upgrading from 0.4.34
 
 - New experimental answer keys on the save tools, `propose_patch`, `propose_change`, `propose_bundle`, `learn_run`, `learn_file` and `learn_schema`: `parent_says` (a list of `{entity, space, lead, says}`, and `private` for a private one, to a caller who may read it) and `see_also` (a list of `{space, item, says}`, and `private`), only when not empty. A client that doesn't know them can skip them. `stability/mcp.txt` lists them.
 - A save's `note` (`learn_run`'s `say`) starts with one "Before you go on: …" line for each list it carries, and the rest of the note follows, its first letter a capital. A save in a workspace with spaces nobody has opened since the server started may start with such a line with no list.
 - `initialize`'s instructions, to an AI that may suggest, gain five sentences after the ones on `stops_more`, and so do the four save tools' descriptions.
 - A space deleted while a server runs answers as one that isn't there, from the server's next request.
+- A field an entity takes from a private field set is private, so an export without `--include-private` leaves it out and counts it among the private fields it left out.
 - No format change and no new warning code.
 
 ### Checks whose answer changes

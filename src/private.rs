@@ -474,7 +474,7 @@ impl PrivateSet {
         }
 
         // 5. a copy of a private field is private: a kind's field from its parent, an entity's from
-        // a field set it includes
+        // a field set it includes, and every field it takes from a private field set (0.4.35)
         loop {
             let mut more: Vec<(Item, Item, String)> = Vec::new();
             for t in ont.types.values() {
@@ -483,7 +483,8 @@ impl PrivateSet {
                     if s.has_item(&item) {
                         continue;
                     }
-                    if let Some(origin) = copied_from(ont, &t.name, f).map(|o| Item::new(Kind::Field, o)).filter(|o| s.has_item(o)) {
+                    let set = t.from_set.get(f).and_then(|n| ont.field_set(n)).map(|fs| Item::new(Kind::FieldSet, fs.name.clone())).filter(|i| s.has_item(i));
+                    if let Some(origin) = set.or_else(|| copied_from(ont, &t.name, f).map(|o| Item::new(Kind::Field, o)).filter(|o| s.has_item(o))) {
                         more.push((item, origin, t.file.clone()));
                     }
                 }
@@ -2464,9 +2465,11 @@ pub fn tag_words(set: &PrivateSet, kind: Kind, name: &str) -> Option<String> {
     Some(match set.entry(kind, name).map(|e| &e.why) {
         Some(Why::Folder) => "private: under private/, it stays on this computer".to_string(),
         Some(Why::Base(b)) => format!("private: from {}, which uses: marks private", b),
+        Some(Why::With(i)) if i.kind == Kind::FieldSet => format!("private, because the field set {} is", i.name),
         Some(Why::With(i)) => format!("private, because {} is", i.words()),
         Some(Why::Key) => "private".to_string(),
         None => match name.rsplit_once('.') {
+            Some((owner, _)) if kind == Kind::Field && set.has(Kind::FieldSet, owner) && !set.has(Kind::Entity, owner) => format!("private, because the field set {} is", owner),
             Some((owner, _)) => format!("private, because {} is", owner),
             None => "private".to_string(),
         },
@@ -3376,6 +3379,33 @@ mod tests {
         assert_eq!(Kind::parse("Entities"), Some(Kind::Entity));
         assert_eq!(Kind::parse("sources"), Some(Kind::Source));
         assert_eq!(Kind::parse("sub-area"), Some(Kind::Area));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 0.4.35: every field an entity takes from a private field set is private, under a prefix too, and so is a kind's
+    /// copy of it; a public field set's private field is private on its entities, its other fields are not.
+    #[test]
+    fn an_entitys_fields_from_a_private_field_set_are_private() {
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("fields/sets.yaml", "field_sets:\n  - field_set: perks\n    description: p\n    private: true\n    properties:\n      gym_pass: { type: boolean, description: g }\n  - field_set: contact\n    description: c\n    properties:\n      phone: { type: string, description: p }\n      home_address: { type: string, description: h, private: true }\n"),
+            ("types/perkful.yaml", "entity: Perkful\ndescription: p\nproperties:\n  perkful_id: { type: string, key: true, description: id }\nincludes: [{ set: perks, prefix: staff }, contact]\n"),
+            ("types/intern.yaml", "entity: Intern\ndescription: i\nextends: Perkful\n"),
+        ]);
+        let ont = compile(&d);
+        let s = PrivateSet::of(&ont);
+        let private = |n: &str| s.is_private(Kind::Field, n);
+        assert!(private("Perkful.staff_gym_pass") && private("Intern.staff_gym_pass"));
+        assert_eq!(tag_words(&s, Kind::Field, "Perkful.staff_gym_pass").as_deref(), Some("private, because the field set perks is"));
+        assert_eq!(tag_words(&s, Kind::Field, "perks.gym_pass").as_deref(), Some("private, because the field set perks is"));
+        assert!(private("Perkful.home_address") && private("Intern.home_address"));
+        assert_eq!(tag_words(&s, Kind::Field, "Perkful.home_address").as_deref(), Some("private, because contact.home_address is"));
+        assert!(!private("Perkful.phone") && !private("Intern.phone") && !private("Perkful.perkful_id"));
+        let view = public_view(&ont, &s);
+        for e in ["Perkful", "Intern"] {
+            let fields: Vec<&str> = view.types[e].properties.keys().map(String::as_str).collect();
+            assert!(fields.contains(&"phone") && !fields.contains(&"staff_gym_pass") && !fields.contains(&"home_address"), "{}: {:?}", e, fields);
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
