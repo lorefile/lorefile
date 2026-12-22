@@ -157,11 +157,14 @@ pub fn lines(answer: &Json, note: &Json) -> Vec<String> {
     if fields_more > 0 {
         tail.push_str(&format!(" (looked for {} of the fields you wrote about, not the other {})", MAX_FIELDS, fields_more));
     }
+    let capped = note["spaces_more"].as_bool() == Some(true);
     if has("see_also") {
-        let stop = if note["spaces_more"].as_bool() == Some(true) { format!("; {} spaces looked at, the rest not", MAX_SPACES) } else { String::new() };
+        let stop = if capped { format!("; {} spaces looked at, the rest not", MAX_SPACES) } else { String::new() };
         out.push(format!("Before you go on: other rules name this field (`see_also`{}). If one says the opposite of your change, tell the user both and ask which is right, then fix the wrong one in its own space. Until they say, add an open question on your field that names both.{}", stop, tail));
-    } else if !tail.is_empty() {
-        out.push(format!("Before you go on: no rule elsewhere that names {} was found in the spaces looked at{}.", or_words(&words), tail));
+    } else if capped || !tail.is_empty() {
+        // past the stop, nothing found says only that nothing was found where it looked (the 0.4.35 re-check, N9)
+        let stop = if capped { format!(" ({} spaces looked at, the rest not)", MAX_SPACES) } else { String::new() };
+        out.push(format!("Before you go on: no rule elsewhere that names {} was found in the spaces looked at{}{}.", or_words(&words), stop, tail));
     }
     out
 }
@@ -202,7 +205,32 @@ fn own_text(t: &TypeDef) -> Json {
             props.retain(|k, _| !t.inherited.contains_key(k));
         }
     }
+    without_questions(&mut v);
     v
+}
+
+/// Whether a decision is a rule: decided. An open question, or a conflict a person still has to settle, is no rule: a
+/// save that only adds one (as the note asks for) starts neither check again (the 0.4.35 re-check).
+fn is_rule(d: &Decision) -> bool {
+    d.status_word() == "decided"
+}
+
+/// A definition's value with every decision that is no rule taken out of each `decided:` list in it, its fields' too.
+fn without_questions(v: &mut Json) {
+    match v {
+        Json::Object(m) => {
+            if let Some(Json::Array(list)) = m.get_mut("decided") {
+                list.retain(|d| d.get("status").and_then(|s| s.as_str()).is_none_or(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("decided")));
+                // an empty list reads as none, as it is written
+                if list.is_empty() {
+                    m.remove("decided");
+                }
+            }
+            m.values_mut().for_each(without_questions);
+        }
+        Json::Array(a) => a.iter_mut().for_each(without_questions),
+        _ => {}
+    }
 }
 
 /// Whether the save changes this entity's own text, or adds it.
@@ -327,17 +355,18 @@ fn parent_words(t: &TypeDef, held: Option<&PrivateSet>, space: &str) -> String {
     parts.join(" ")
 }
 
-/// Whether a space's text may be quoted into a save in `here`: always its own and a pack's it uses; another (or a space
-/// it builds on) only when the workspace's list was read, and, when that space is internal, only into a save in an
-/// internal space.
-fn quotable(id: &str, here: &str, internal: Option<&HashSet<String>>) -> bool {
+/// Whether a space's text may be quoted into a save in `here`: always its own and a pack's it uses; another only when
+/// the workspace's list was read (fail closed); then always a space `here` builds on (`bases`: its words are this
+/// space's already, for whoever reads it, and no customer key reads a space built on an internal one), and any other
+/// one only when it isn't internal, or `here` is internal too.
+fn quotable(id: &str, ctx: &Ctx<'_>) -> bool {
     // a pack (`pack personal`) is no space: what it brings is read in this one
-    if id == here || id.starts_with("pack ") {
+    if id == ctx.here || id.starts_with("pack ") {
         return true;
     }
-    match internal {
+    match ctx.internal {
         None => false,
-        Some(marks) => !marks.contains(id) || marks.contains(here),
+        Some(marks) => ctx.bases.contains(id) || !marks.contains(id) || marks.contains(ctx.here),
     }
 }
 
@@ -365,7 +394,7 @@ fn parent_says(before: &Ontology, after: &Ontology, own: &HashSet<String>, ctx: 
             continue;
         }
         let space = home(after, &pt.file, ctx.here);
-        if !quotable(&space, ctx.here, ctx.internal) {
+        if !quotable(&space, ctx) {
             continue;
         }
         let says = parent_words(pt, ctx.held, &space);
@@ -395,7 +424,10 @@ fn parent_says(before: &Ontology, after: &Ontology, own: &HashSet<String>, ctx: 
 /// extension in these files adds to (`added`), and, when it changes the entity's own description or adds a decision on
 /// the entity, each of the entity's fields (its parent's too) that the new words name. Never the fields of an entity
 /// it adds: their names are a new entity's, mostly common ones.
-fn written_fields(before: &Ontology, after: &Ontology, own: &HashSet<String>) -> Vec<(String, String)> {
+fn written_fields(before: &Ontology, after: &Ontology, own: &HashSet<String>, held: Option<&PrivateSet>) -> Vec<(String, String)> {
+    // a field its caller may not read is never looked for, so never named back (the 0.4.35 re-check, B3): its own, a
+    // copy from a private parent or field set, a field of a private entity
+    let readable = |e: &str, f: &str| !held.is_some_and(|s| s.is_private(P::Field, &format!("{}.{}", e, f)));
     let mut out: Vec<(String, String)> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut push = |e: &str, f: &str, out: &mut Vec<(String, String)>| {
@@ -411,13 +443,16 @@ fn written_fields(before: &Ontology, after: &Ontology, own: &HashSet<String>) ->
                 continue;
             }
             let PropertySpec::Full(p) = spec else { continue };
+            if !readable(&t.name, f) {
+                continue;
+            }
             let (existed, old_text, old_said): (bool, String, HashSet<String>) = match was.properties.get(f) {
                 Some(PropertySpec::Full(q)) => (true, plain(&q.description), q.decided.iter().map(|d| plain(&d.statement)).collect()),
                 Some(PropertySpec::Short(_)) => (true, String::new(), HashSet::new()),
                 None => (false, String::new(), HashSet::new()),
             };
             let described = existed && !p.description.trim().is_empty() && plain(&p.description) != old_text;
-            let decided = p.decided.iter().any(|d| !d.statement.trim().is_empty() && !old_said.contains(&plain(&d.statement)));
+            let decided = p.decided.iter().filter(|d| is_rule(d)).any(|d| !d.statement.trim().is_empty() && !old_said.contains(&plain(&d.statement)));
             if described || decided {
                 push(&t.name, f, &mut out);
             }
@@ -431,11 +466,11 @@ fn written_fields(before: &Ontology, after: &Ontology, own: &HashSet<String>) ->
             new.push(plain(&t.description));
         }
         let old_said: HashSet<String> = was.decided.iter().map(|d| plain(&d.statement)).collect();
-        new.extend(t.decided.iter().map(|d| plain(&d.statement)).filter(|s| !s.is_empty() && !old_said.contains(s)));
+        new.extend(t.decided.iter().filter(|d| is_rule(d)).map(|d| plain(&d.statement)).filter(|s| !s.is_empty() && !old_said.contains(s)));
         if new.is_empty() {
             continue;
         }
-        let names: Vec<&str> = t.properties.keys().map(String::as_str).collect();
+        let names: Vec<&str> = t.properties.keys().map(String::as_str).filter(|f| readable(&t.name, f)).collect();
         let w = Words::new(&names);
         let mut found: Vec<usize> = Vec::new();
         for text in &new {
@@ -515,7 +550,8 @@ impl Words {
             }
             w.keys.insert(key, w.names.len());
             w.sizes[name[0].len().min(FIRST_LENS)] = true;
-            if name[0].len() <= FIRST_LENS && !w.by_len[name[0].len()].contains(&name[0]) {
+            // a first word met for the first time, by the map: one lookup a name, however many share its length
+            if name[0].len() <= FIRST_LENS && !w.lens.contains_key(&name[0]) {
                 w.by_len[name[0].len()].push(name[0].clone());
             }
             let lens = w.lens.entry(name[0].clone()).or_default();
@@ -845,6 +881,8 @@ struct Ctx<'c> {
     tags: Option<&'c PrivateSet>,
     /// The spaces marked internal (`None`: unknown, so nothing from another space).
     internal: Option<&'c HashSet<String>>,
+    /// The spaces the saved space builds on, by id (`uses:`, its bases' too): quoted, internal or not.
+    bases: &'c HashSet<String>,
 }
 
 /// One space as Check B reads it.
@@ -941,7 +979,7 @@ impl Found<'_> {
                 return true;
             }
             let space = if base_file { home(p.ont, x.file, p.id) } else { p.id.to_string() };
-            if base_file && !quotable(&space, ctx.here, ctx.internal) {
+            if base_file && !quotable(&space, ctx) {
                 return true;
             }
             let key = (space, x.of.label());
@@ -989,14 +1027,15 @@ pub fn check(before: &Ontology, after: &Ontology, files: &[(String, String)], he
             beside.as_ref()
         }
     };
-    let ctx = Ctx { here: &here, held, tags, internal };
+    let based: HashSet<String> = after.used.iter().filter_map(|l| l.strip_prefix("space ")).map(str::to_string).collect();
+    let ctx = Ctx { here: &here, held, tags, internal, bases: &based };
     let (parents, more) = parent_says(before, after, &own, &ctx);
     said.parents = parents;
     said.parents_more = more;
     if around.is_some_and(|a| a.no_fields) {
         return said;
     }
-    let mut fields = written_fields(before, after, &own);
+    let mut fields = written_fields(before, after, &own, held);
     if fields.is_empty() {
         return said;
     }
@@ -1032,12 +1071,12 @@ pub fn check(before: &Ontology, after: &Ontology, files: &[(String, String)], he
         // the spaces this one builds on are read in it, as above
         let bases: HashSet<&str> = after.used.iter().filter_map(|l| l.strip_prefix("space ")).collect();
         said.spaces_more = a.more;
-        said.unloaded = a.unloaded.iter().filter(|id| !bases.contains(id.as_str()) && quotable(id, &here, internal)).cloned().collect();
+        said.unloaded = a.unloaded.iter().filter(|id| !bases.contains(id.as_str()) && quotable(id, &ctx)).cloned().collect();
         for (id, l) in &a.spaces {
             if found.done() {
                 break;
             }
-            if *id == here || bases.contains(id.as_str()) || !quotable(id, &here, internal) {
+            if *id == here || bases.contains(id.as_str()) || !quotable(id, &ctx) {
                 continue;
             }
             let set = l.private_set();
@@ -1111,6 +1150,13 @@ mod tests {
         assert!(found.is_empty(), "\"the\" alone is no name here");
         assert_eq!(w.lens.get("the").map(Vec::len), Some(1), "one length to try, however many names start so");
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        // 32,000 names of one byte length, each its own first word: one lookup each, never a scan of the others
+        let names: Vec<String> = (0..32_000).map(|i| format!("f{:05}", i)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let w = Words::new(&refs);
+        assert_eq!((w.names.len(), w.by_len[6].len()), (32_000, 32_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]

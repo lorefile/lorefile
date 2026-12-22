@@ -357,6 +357,9 @@ fn a_save_reads_fifty_other_spaces_and_says_so() {
     assert_eq!(said[0]["space"], "s001", "{}", j);
     assert!(!j.to_string().contains("s200"), "{}", j);
     assert!(note(&j).contains("(`see_also`; 50 spaces looked at, the rest not)"), "{}", note(&j));
+    // nothing found says where it looked too (the re-check, N9)
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "acme", "op": "set_property_description", "type": "Mapping", "property": "mapping_id", "text": "Its id, as Dana keeps it.", "reason": "x" }));
+    assert!(j.get("see_also").is_none() && note(&j).starts_with("Before you go on: no rule elsewhere that names `mapping_id` was found in the spaces looked at (50 spaces looked at, the rest not)."), "{}", note(&j));
     server.stop().unwrap();
 }
 
@@ -415,7 +418,13 @@ fn the_incident_end_to_end() {
     // what the note asks for is taken as it is: an open question that names both rules by space and name
     let ask = json!({ "space": "acme", "op": "add_decision", "kind": "entity", "name": "Mapping", "field": "region", "decided": { "by": "Dana", "at": "2026-12-23", "status": "open", "statement": "Does acme · Mapping.region agree with acme-base · DailyOrders about tables that share a region tag?" }, "reason": "the save's answer showed both rules" });
     let j = save(addr, AGENT, "propose_patch", ask);
+    eprintln!("INCIDENT the open question the note asks for:\n{}", serde_json::to_string_pretty(&json!({ "written": j["written"], "warnings": j["warnings"], "see_also": j.get("see_also"), "note": j["note"] })).unwrap());
     assert!(j["ok"] == true && j["written"] == true && j["warnings"] == 0 && j["diagnostics"].as_array().is_some_and(|d| d.is_empty()), "{}", j);
+    // and it is no new rule: it starts neither check again, so the note asks for nothing more (the re-check, S-A)
+    assert!(j.get("see_also").is_none() && j.get("parent_says").is_none() && !note(&j).contains("Before you go on"), "{}", j);
+    let ask = json!({ "space": "globex", "op": "add_decision", "kind": "entity", "name": "GlobexOrdersEu", "decided": { "by": "Dana", "at": "2026-12-23", "status": "open", "statement": "Does globex · GlobexOrdersEu agree with acme-base · DailyOrders about tables that share a region tag?" }, "reason": "the save's answer showed both rules" });
+    let j = save(addr, AGENT, "propose_patch", ask);
+    assert!(j["written"] == true && j.get("parent_says").is_none() && j.get("see_also").is_none() && !note(&j).contains("Before you go on"), "{}", j);
     server.stop().unwrap();
 }
 
@@ -468,5 +477,112 @@ fn a_space_deleted_while_the_server_runs_is_gone() {
     rule["decided"]["statement"] = json!("Each region tag is one channel.");
     let j = save(addr, &lee_ai, "propose_patch", rule);
     assert!(!j.to_string().contains("hooli"), "{}", j);
+    server.stop().unwrap();
+}
+
+/// The re-check's blocker (B3): a caller who may not read private definitions names a private field in an entity's own
+/// words; Lorefile never looks for it, so the answer neither lists rules about it nor says its name back. A caller who
+/// may read them gets the rules, each private one tagged, another space's too; one who may not never sees another
+/// space's private field either.
+#[test]
+fn a_private_fields_name_never_comes_back() {
+    let f = folder("private-name");
+    let top = f.0.clone();
+    space(&top, "globex", "", &[
+        ("types/invoice.yaml", "entity: Invoice\ndescription: An invoice.\nproperties:\n  invoice_id: { type: string, key: true, description: Its number. }\n  zone: { type: string, description: Where it is billed. }\n  secret_note: { type: string, description: What only finance reads., private: true }\n"),
+        ("types/ledger.yaml", "entity: Ledger\ndescription: The books.\nprivate: true\nproperties:\n  ledger_id: { type: string, key: true, description: Its id. }\n  secret_note: { type: string, description: The secret note of a ledger line. }\n"),
+    ], false);
+    space(&top, "initech", "", &[
+        ("types/thing.yaml", "entity: Thing\ndescription: Each thing keeps a secret note. Each thing has a zone.\nproperties:\n  thing_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/vault.yaml", "entity: Vault\ndescription: Where things are kept.\nprivate: true\nproperties:\n  vault_id: { type: string, key: true, description: Its id. }\n  secret_note: { type: string, description: A vault's secret note. }\n  zone: { type: string, description: The vault's zone. }\n"),
+    ], false);
+    space(&top, "late", "", &[("types/item.yaml", "entity: Item\ndescription: An item with a secret note.\nproperties:\n  item_id: { type: string, key: true, description: Its id. }\n")], false);
+    let prop = Tokens::open(&top).unwrap().add("prop-all", &TokenSpec::propose()).unwrap();
+    let server = start(&top);
+    let addr = server.addr();
+    // initech is opened; late never is
+    let (_, bad) = call(addr, AGENT, "summary", json!({ "space": "initech" }));
+    assert!(!bad);
+    let words = json!({ "space": "globex", "op": "set_type_description", "type": "Invoice", "text": "An invoice, filed with its Secret Note.", "reason": "r" });
+    for who in [prop.as_str(), AGENT] {
+        let (t, bad) = call(addr, who, "propose_patch", words.clone());
+        assert!(!bad, "{}", t);
+        eprintln!("PRIVATE NAME, a caller who may not read it:\n{}", t);
+        let low = t.to_lowercase();
+        assert!(!low.contains("secret_note") && !low.contains("see_also") && !t.contains("Before you go on") && !low.contains("ledger") && !low.contains("vault"), "nothing of the private field: {}", t);
+    }
+    // a caller who may read private definitions: the rules about it, the private ones tagged, another space's too
+    let mut seen = words.clone();
+    seen["text"] = json!("An invoice, filed with its secret note and its zone.");
+    seen["include_private"] = json!(true);
+    let j = save(addr, AGENT, "propose_patch", seen);
+    eprintln!("PRIVATE NAME, a caller who may read it:\n{}", serde_json::to_string_pretty(&json!({ "see_also": j["see_also"], "note": j["note"] })).unwrap());
+    let said = items(&j, "see_also");
+    assert_eq!(listed(&j), vec![pair("globex", "Ledger.secret_note"), pair("initech", "Vault.secret_note"), pair("initech", "Vault.zone")], "{}", j);
+    assert!(said.iter().all(|i| i["private"].is_string()), "{}", j);
+    assert!(note(&j).contains("(1 space not looked at, late: nobody has opened it since the server started; `search` it for `zone` or `secret_note` before you go on)"), "{}", note(&j));
+    // one who may not, on a public field: another space's private field never, its public words yes
+    let zone = json!({ "space": "globex", "op": "set_property_description", "type": "Invoice", "property": "zone", "text": "Where it is billed, by zone.", "reason": "r" });
+    for who in [prop.as_str(), AGENT] {
+        let j = save(addr, who, "propose_patch", zone.clone());
+        assert!(listed(&j).contains(&pair("initech", "Thing")) && !listed(&j).contains(&pair("initech", "Vault.zone")), "{}", j);
+        assert!(items(&j, "see_also").iter().all(|i| i.get("private").is_none()) && !j.to_string().to_lowercase().contains("vault"), "{}", j);
+    }
+    server.stop().unwrap();
+}
+
+/// A shared base marked internal is still quoted into the spaces built on it (the re-check, S-B): their AIs read it
+/// there anyway, and no customer key reads a space built on an internal one. An internal space they don't build on
+/// stays out.
+#[test]
+fn an_internal_base_is_still_quoted_into_the_spaces_built_on_it() {
+    let f = folder("internal-base");
+    let top = f.0.clone();
+    space(&top, "core", "", &[("types/shape.yaml", "entity: Shape\ndescription: One row per day. Never add two region tags together.\nproperties:\n  day: { type: date, key: true, description: The day. }\n  region: { type: string, key: true, description: The region tag of the row. }\n")], false);
+    space(&top, "client", "uses:\n  - space: core\n", &[("types/shape_eu.yaml", "entity: ShapeEu\nextends: Shape\ndescription: The EU table.\n")], false);
+    space(&top, "ops", "", &[("types/thing.yaml", "entity: Thing\ndescription: Ops' own list.\nproperties:\n  thing_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: Each region tag is one channel, in ops. }\n")], false);
+    let ws = lorefile::Workspace::open(&top).unwrap();
+    ws.set_internal("core", true, "Dana").unwrap();
+    ws.set_internal("ops", true, "Dana").unwrap();
+    let server = start(&top);
+    let addr = server.addr();
+    load_all(addr);
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "client", "op": "set_type_description", "type": "ShapeEu", "text": "The EU table, one region tag a row.", "reason": "x" }));
+    assert_eq!(items(&j, "parent_says").first().and_then(|p| p["space"].as_str()), Some("core"), "{}", j);
+    assert!(items(&j, "parent_says")[0]["says"].as_str().unwrap().contains("Never add two region tags together."), "{}", j);
+    assert_eq!(listed(&j), vec![pair("core", "Shape.region")], "the base's field, never ops: {}", j);
+    assert!(!j.to_string().contains("ops"), "{}", j);
+    server.stop().unwrap();
+}
+
+/// What else Check B looks for, and what it doesn't: a field an extension adds; at most 100 fields, said so; never the
+/// fields of an entity the save adds, nor what `learn_schema` drafts.
+#[test]
+fn check_b_looks_for_extension_fields_and_100_at_most_never_a_new_entitys() {
+    let f = folder("triggers");
+    let top = f.0.clone();
+    space(&top, "acme-base", "", &[("types/daily_orders.yaml", DAILY_ORDERS)], false);
+    space(&top, "globex", "preview: [extend@1]\nuses:\n  - space: acme-base\n", &[("types/daily_orders_ext.yaml", "entity: DailyOrders\nextend: true\nproperties:\n  sales_market: { type: string, description: The market Globex files the table under. }\n")], false);
+    space(&top, "umbrella", "", &[("types/account.yaml", "entity: Account\ndescription: A customer account.\nproperties:\n  account_id: { type: string, key: true, description: Its id. }\n  sales_market: { type: string, description: Sales markets are never merged across brands. }\n  region: { type: string, description: The sales region of the account. }\n")], false);
+    let wide: String = (1..=150).map(|i| format!("  f{:03}: {{ type: string, description: Column {}. }}\n", i, i)).collect();
+    space(&top, "acme", "", &[("types/wide.yaml", &format!("entity: Wide\ndescription: A wide table.\nproperties:\n  wide_id: {{ type: string, key: true, description: Its id. }}\n{}", wide))], false);
+    let server = start(&top);
+    let addr = server.addr();
+    load_all(addr);
+    // a field an extension adds, its description changed
+    let ext = "entity: DailyOrders\nextend: true\nproperties:\n  sales_market: { type: string, description: The market Globex files the table under; one market a tag. }\n";
+    let j = save(addr, AGENT, "propose_change", json!({ "space": "globex", "file": "types/daily_orders_ext.yaml", "content": ext, "reason": "x" }));
+    assert_eq!(listed(&j), vec![pair("umbrella", "Account.sales_market")], "{}", j);
+    // 150 field descriptions in one save: 100 looked for, said so
+    let changed: String = (1..=150).map(|i| format!("  f{:03}: {{ type: string, description: Column {} as sent. }}\n", i, i)).collect();
+    let j = save(addr, AGENT, "propose_change", json!({ "space": "acme", "file": "types/wide.yaml", "content": format!("entity: Wide\ndescription: A wide table.\nproperties:\n  wide_id: {{ type: string, key: true, description: Its id. }}\n{}", changed), "reason": "x" }));
+    assert!(note(&j).contains("(looked for 100 of the fields you wrote about, not the other 50)"), "{}", note(&j));
+    // a new entity's fields: nothing looked for
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "acme", "op": "add_type", "name": "Store", "description": "A shop.", "properties": { "store_id": { "type": "string", "key": true, "description": "Its id." }, "region": { "type": "string", "description": "The region tag of the shop." } }, "reason": "x" }));
+    assert!(j.get("see_also").is_none() && !note(&j).contains("Before you go on"), "{}", j);
+    // nor what learn_schema drafts
+    let draft = json!({ "space": "acme", "source": { "kind": "bigquery", "project": "acme-data", "dataset": "acme_ops" }, "tables": [{ "name": "regions", "comment": "One row per region tag.", "rows": 10, "columns": [{ "name": "region_id", "type": "STRING", "key": true, "comment": "The region's id." }, { "name": "region", "type": "STRING", "comment": "The region tag a client sends." }] }], "answers": { "area": "Ops", "by": "Dana" } });
+    let (t, bad) = call(addr, AGENT, "learn_schema", draft);
+    assert!(!bad && !t.contains("see_also") && !t.contains("Before you go on"), "{}", t);
     server.stop().unwrap();
 }
