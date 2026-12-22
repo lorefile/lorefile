@@ -291,6 +291,8 @@ fn the_fold_code_runs_in_node() {
     };
     let folds = cut("// ---------- the Entities list folds by area (0.4.28)", "async function renderThings(v){");
     let lst_box = cut("const lstBox = ", "\nfunction lstType");
+    // a row's name breaks between its words (0.4.34), as the page writes it
+    let break_name = cut("const breakName = ", "\n");
     let stubs = r#"
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const jq = (s) => esc(JSON.stringify(String(s ?? '')));
@@ -365,7 +367,7 @@ const has = (h, re) => re.test(h);
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 "#;
-    let script = format!("{}\n{}\n{}\n{}", stubs, lst_box, folds, body);
+    let script = format!("{}\n{}\n{}\n{}\n{}", stubs, break_name, lst_box, folds, body);
     let out = std::process::Command::new("node").arg("-e").arg(&script).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let got: Json = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{}: {}", e, String::from_utf8_lossy(&out.stdout)));

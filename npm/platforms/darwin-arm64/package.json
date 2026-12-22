@@ -1,6 +1,6 @@
 {
   "name": "@lorefile/darwin-arm64",
-  "version": "0.4.33",
+  "version": "0.4.34",
   "description": "Lorefile's native file for macOS on Apple silicon: the Rust library and the lorefile program. The lorefile package installs it; use that one.",
   "homepage": "https://github.com/lorefile/lorefile#readme",
   "bugs": "https://github.com/lorefile/lorefile/issues",

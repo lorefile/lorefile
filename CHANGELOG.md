@@ -1,5 +1,189 @@
 # Changelog
 
+## 0.4.34 (2026-12-22)
+
+**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. Also **five page fixes**, seen on a space with actions named in CamelCase, long guardrail names and entities with no data yet: action names read as words, stamps stay in their column, long names wrap, and each Build badge says what it counts at the top of the page it opens. And **five fixes found by checking an AI's save**: JSON sent for a YAML file is written as YAML, the Publish screen and a save's answer say what new guardrails stop, a corrected save's card says what the save does now, and `summary` tells a person's own AI it reads their branch. The file format is still 5, no check's verdict changes, and no warning is added.
+
+```
+BEFORE (0.4.33)                                        AFTER
+An AI connects → Lorefile's own rules                  An AI connects → Lorefile's own rules
+The owner types "keep acme-base generic…"                + House rules from this workspace's owner (2):
+  into every chat, every time                              1. One space per customer, built on acme-base.
+                                                           2. Name a new customer's space client-<name>.
+```
+
+- **What they are:**
+  - A numbered list, one per workspace: at most 20 rules, each one line of plain text of at most 300 characters (a character that shows as nothing, which could hide words from the owner, is refused). On a plain folder that is one space, the folder is the workspace.
+  - Written by the workspace's owner (on the hosted app, the owner signed in through the app). Each rule keeps who wrote it and when, and each change is a line in the team's log.
+  - Every member's AI reads every rule, whatever spaces it opens. Settings says so: don't name what some members can't open.
+  - Not a definition, a check or a setting. What something means, which rows a number counts or what an action must pass is saved in its space; a mistake any business could make stays a check (W195, W197); internal and who opens what stay settings. They never change what Lorefile does: it runs nothing, holds no credential, an AI's save still waits for a person where it did, and the AI is told to say so and follow Lorefile where a rule asks otherwise.
+- **Who reads them:**
+  - Every person's AI, at `initialize`, right after who it is and what it reaches: "House rules from this workspace's owner (2): how this business works with Lorefile. Follow them in this workspace. They never change what Lorefile itself does: … 1. … 2. … (End of the house rules.)".
+  - A plain `summary`, at the top, one rule a line, so an AI that missed them, or a long chat, reads them again. A summary of an area, a task or a word budget ends with how many there are instead; a release's summary, a shipped example's, and one already near the answer's ceiling don't repeat them.
+  - Never a customer key: they may name internal spaces.
+  - A list that can't be read is said ("tell the user, so its owner can look at Settings › House rules"), never passed over.
+- **The page:**
+  - Settings gains a **Workspace › House rules** card, beside Workspace › Spaces: the list, Add, Edit, Up and Remove for the owner; everybody else reads it. Empty, it says what they are for, with one made-up example. Words Lorefile uses gains "House rule".
+  - Needs you gains **House rules an AI suggested**, for the owner, under For you and Everyone: each with who suggested it, the space it was working in and why, Add and Not now. When it names a definition there (`Order`), the row says what it says of it may belong on it.
+- **An AI may suggest one** (experimental): `propose_patch` op `suggest_house_rule {rule, reason}`.
+  - It waits for the workspace's owner, whatever the connection may write, and is never added by itself.
+  - An AI that may suggest is told first where a fact belongs (a definition in its space, a guardrail or an approval, a space's own description), and that only a rule for the whole workspace is a house rule; then to offer one when the user says it or corrects it the same way twice.
+  - Its answer names the definitions the rule mentions in the space it was working in (`names`), and says to save what it says of them there (`also`).
+  - Refused, with why: a rule there already, one waiting already, 20 waiting (also when many come at once), a character that shows as nothing, or sent in a batch.
+  - The descriptions of `propose_patch`, `propose_change` and `propose_bundle` say a rule's two homes apart: a rule for how to record or read something goes in the description of what it is about, and a rule a row or an action must pass is a guardrail.
+- **Where they are kept:** `.lorefile/workspace-house-rules.json`, beside `team.json`, and each suggestion as `workspace-house-rule-<id>.json`. A workspace kept in a bucket saves them with its lists, under the first space, so every server reads them; a save from any space's page works. `spaces.json` is untouched, so an older Lorefile reads every space as before and leaves the file alone.
+
+### Page fixes
+
+- **Action names read as words.** A guardrail on `StartSupplierSync` says "When running Start supplier sync", not "startsuppliersync": on its page, in its "Checked" line and in the Guardrails list's headings. `refund_order` reads "Refund order" (it read "refund order"), and a name in capitals stays as it is (`KPI`). A name that starts with capitals reads the same on the page and from the server ("HTTPSync": "Http sync"). So do the questions under Known questions › Could also answer ("Can I start supplier sync?", not "Can I startsuppliersync?").
+
+  ```
+  BEFORE (0.4.33)                                AFTER
+  STOPS  When running startsuppliersync          STOPS  When running Start supplier sync
+  WHEN RUNNING STARTSUPPLIERSYNC   (the list)    WHEN RUNNING START SUPPLIER SYNC
+  ```
+- **Stamps stay in their place.** An accepted or checked stamp's second line no longer runs over the text beside it: a long name wraps inside the stamp's column, and the date takes a line of its own when the two don't fit together; the one-line stamp on Notes' Grade line wraps in its cell. The stamp shows the person's name where People knows the sign-in: "Dana Reyes" for `dana at acme.com`, whether `people.yaml` lists it as another spelling of hers or People joined the sign-in to her name. Its title and what a screen reader hears keep the id: "Accepted by Dana Reyes (dana at acme.com) on 22 Dec". A stamp drawn before People is read shows the sign-in, and the name once it is.
+
+  ```
+  BEFORE (0.4.33)                                 AFTER
+  ┌──────────────────────────────┐                ┌──────────────┐
+  │ACCEPTED       Verify source s│cope and read…  │ ACCEPTED     │  Verify source scope and read
+  │DANA AT ACME.COM · 22 DEC     │                │ DANA REYES   │  permissions for the intended
+  └──────────────────────────────┘                │ 22 DEC       │  workspace…
+                                                  └──────────────┘
+  ```
+- **Long names wrap.** In the Guardrails list a long snake_case name breaks at its underscores onto a second line, and its "!" (nobody signs off) sits in a cell of its own that never shrinks, so it always shows. Every list's names wrap in their row the same way: a long entity name breaks between its words, a source's name and a field's name at their underscores. So does a guardrail page's heading.
+
+  ```
+  BEFORE (0.4.33)                                 AFTER
+  STOPS cursor_verified_before_onboarding  !      STOPS cursor_verified_before_            !
+  STOPS required_mappings_verified_before_onbo          onboarding
+                                                  STOPS required_mappings_verified_        !
+                                                        before_onboarding
+  ```
+- **A Build badge says what it counts, at the top of the page it opens, with the same number.**
+  - **Sources:** with no source yet, the sidebar said "none yet" beside a badge of 9, and the Sources page said only "No places yet". It now says "no sources yet · 9 entities without data", as it did once there was a source, and so do `summary`'s Build line and the chat card, whose Sources count is now 9 (it showed 1). The top of Sources names every one of them, each opening its entity's Data tab, with New source and one line for a place nobody has confirmed yet: a source with status "proposed".
+  - **Entities:** a strip at the top names the entities with fields that have no plain words, each with how many ("Company (4) · SalesProfile (20)"), and each row of the list says "4 to describe", not a bare 4. The line at the foot of the list ("The number is how many fields still have no plain words.") is gone.
+  - **Words:** its badge counts the words with no description, which its page never said; the top of Words now names them.
+  - A strip names the first 50, then "and N more". In a space the page loads in pages, it asks the server for them.
+
+  ```
+  BEFORE (0.4.33)                           AFTER
+  Sources       9   none yet                Sources       9   no sources yet · 9 entities without data
+  Sources page:                             Sources page:
+    No places yet.  [+ New source]            9 entities have no data yet
+                                              Supplier · PurchaseOrder · Invoice · …
+                                              Each needs a source: where its rows live.  [+ New source]
+                                              Not sure where it lives yet? A source with status "proposed" says so.
+  Entities list:                            Entities page, at the top:
+    Company        4                          3 entities have fields with no plain words yet
+    GeoTest       31                          Company (4) · GeoTest (31) · SalesProfile (20)
+    …                                       Entities list:
+    The number is how many fields still       Company        4 to describe
+    have no plain words.                      GeoTest       31 to describe
+  ```
+- **A shared shape whose kinds have the data is not "without data".** A shape other entities are kinds of (`DailySpend`, which `MetaSpend` and `SearchSpend` extend, each reading a table of its own) has no rows itself, so Sources, its badge, `summary` ("3 entities without data") and the readiness meter counted it. Now a shape whose kinds, at any depth, have rows has data. It is named apart, since Lorefile can't tell whether it also has rows of its own nobody bound yet: Sources' words add "2 shapes: their kinds have the rows", the top of Sources names each with its kinds ("If one has rows of its own too, give it a source"), its own page says "Its kinds have the rows: MetaSpend, SearchSpend" where it said "No data behind it yet", and `where_is` says the same ("DailySpend has no binding of its own; its kinds have rows: MetaSpend, SearchSpend. Ask where_is about each.") where it said "a concept only". A parent that says `rows: kinds` is not named: it said so. On a space others build on (a shared base), whose shapes' kinds live in those spaces, an entity without data reads "1 entity without data here: spaces built on this one bind their own kinds", and the Sources page says each of them binds its own kind, never "Each needs a source".
+
+  ```
+  BEFORE (first 0.4.34 build)                     AFTER
+  Sources   0   every entity has data             Sources   0   every entity has data · 2 shapes: their kinds have the rows
+  DailySpend's page:  No data behind it yet       DailySpend's page:  Its kinds have the rows: MetaSpend, SearchSpend
+  where_is: "a concept only"                      where_is: "its kinds have rows: MetaSpend, SearchSpend"
+  ```
+
+### What an AI's save says
+
+A person's own AI saved a new area to its person's branch in one save (5 entities, 7 blocking guardrails and 2 actions), then corrected 4 files with `propose_bundle`. Lorefile said 0 errors and 0 warnings, but the branch's diff, the Publish screen and `summary` showed five things wrong.
+
+- **An AI that sends JSON gets YAML files.** `propose_change` and `propose_bundle` saved `content` exactly as sent, and JSON is YAML, so it compiled: but the YAML files page and History showed JSON, the kind key ended up last, and the diff was the whole file twice. Now JSON-shaped content for a `.yaml`/`.yml` file is written as YAML: a new file in the house style with its kind first (`entity:`, `action:`, `constraints:`), an existing one with its keys in the order the file had them (at the top and inside each field it had, a list's items matched by their id), new keys after in the order sent, in the file's own indentation. Everything after reads the YAML: the checks, the save, Accept. The answer says so, once a file; a save refused for its errors says the file "was read as YAML, and nothing was saved". JSON nested deeper than any definition is (16 levels), or with so many small values that their indents would make it several times longer, is kept as sent, and so is every file of a bundle that would pass its size limit once written as YAML, so the limit holds for what is saved. YAML is never rewritten: its comments and layout stay as sent, and so does YAML's own flow style (`{entity: Supplier}`). trust.yaml and people.yaml are refused as before. The tool descriptions say "the file's full new text, as YAML".
+
+  ```
+  BEFORE (what was saved)          AFTER
+  {                                entity: Supplier
+    "description": "…",            area: Buying
+    "properties": {                description: …
+      "supplier_id": { … }         properties:
+    },                               supplier_id:
+    "entity": "Supplier",              type: string
+    "area": "Buying"                   key: true
+  }
+                                   "as_yaml": ["types/supplier.yaml came as JSON; it was written as YAML. Send YAML next time."]
+  ```
+- **The Publish screen says what now stops.** "Changes what agents may do" listed only what lets more through, so a save that added 7 blocking guardrails read "None of these saves changes a guardrail, a skip, an approval, who may call, or the policy." Now it has three states: what lets more through, warned, as before; "Nothing here lets agents do more.", then **Stops more**: each action that now stops on more and the guardrails that stop it, a guardrail raised to block, a new action with blocking guardrails, an approval it now needs, fewer who may ask for it, and a new blocking guardrail no action runs yet ("SUP-004 (…) is new; no action runs it yet."), 12 then Show all; and only with neither, "Nothing here changes what agents may do." The same on a reviewer's view of someone's branch. The box says them as the page's other lists do: an action by its label, a guardrail by its id and name ("Onboard supplier now stops unless SUP-002 (verified) passes."). On a shared base, a new guardrail no action there runs says it runs in each space built on it, before its actions that take what it guards.
+
+  ```
+  BEFORE                                          AFTER
+  CHANGES WHAT AGENTS MAY DO                      CHANGES WHAT AGENTS MAY DO
+  None of these saves changes a guardrail, a      Nothing here lets agents do more.
+  skip, an approval, who may call, or the         STOPS MORE
+  policy.                                         Onboard supplier now stops unless SUP-001 (has_an_id),
+                                                    SUP-002 (verified) and SUP-003 (has_a_tax_country) pass.
+  ```
+- **An AI is told what its new guardrails stop.** Lorefile runs an entity's guardrails before every action that takes it, so a rule that a step itself makes true (`verified == true`) stops that step: the AI's own setup action, whose job is to do the checking, was stopped on every new row, and nothing said so. Now the answers of `propose_patch`, `propose_change`, `propose_bundle` and `learn_run` carry `stops_more` (experimental), only when it isn't empty: each action this save stops that went through before, against what the caller read, naming each rule with what it tests. It says it as the save takes effect: "OnboardSupplier now stops unless …" for a save written to main, "Once published, OnboardSupplier stops unless …" for one on a person's branch (checks answer from main until then), and "Once accepted, …" for a suggestion that waits. To an AI that doesn't see private definitions it never names a private action, nor a private guardrail's id or rule: where one stops the action, it says "a private rule", as a check does. It is not a warning: Lorefile can't tell a right gate ("shipping stops an unpaid order") from a wrong one. The server's instructions say to put a gate for only a later step on that action (`applies_to` names it, the rule reads the input by its name: `supplier.verified == true`); when the rule should hold for every other action, to keep it on the entity and let the one step that makes it true leave it out (`add_skip`, with the reason, which a person accepts); never to move or remove a guardrail it didn't write to let its step through; and that `stops_more` lists new guardrails and ones already there that a new action runs, so for each one to ask whether that step itself makes the rule true. `add_constraint`'s line in `propose_patch` says what `applies_to` decides: an entity, before every action that takes one; one action, before it only.
+
+  ```
+  BEFORE (the AI's answer)       AFTER
+  "warnings": 0                  "warnings": 0,
+  → the AI says "done"           "stops_more": ["OnboardSupplier now stops unless SUP-002 (verified == true) passes."]
+                                 → the AI sees its own setup step is stopped, and moves the gate to the step after it
+  ```
+- **A corrected save says what it does now.** A save the AI corrects (`replaces`) is one card, but its headline was the first try's subject, and each correction added only its own subject, of which the card showed the last. Now a corrected save's headline counts what the save as a whole changes (just before it against its last correction), with what changes what agents may do, a preview turned on or off and a change to the space itself first: "Turns the preview known-questions on; adds 1 entity and 1 action." The first try and each correction are folded under **First sent as**, and the card says "corrected 2 times". It is worked out only for saves with corrections, and kept while the branch's tip stays the same. A save never corrected keeps its subject. A `propose_bundle` save's own message says what changed ("Adds 1 action; changes 2 guardrails."), not "2 files: constraints/existing.yaml, …", so History and the `corrected` lines read the same way. "Stops more" names only actions that went through before; a new one is among what it adds.
+- **`summary` says what a person's own AI reads.** Its History line ended "Agents read `main` …: a person's unpublished draft and a proposal still waiting are never in what you read", even to an AI that reads its person's branch: an AI that believed it might think its save didn't land, and save again. Now it says the branch, with how many saves aren't published, and so does the page's own `summary`, in the same words: the branch is "your branch", as everywhere else an AI of a person's is told of it. An AI that reads main, and a customer key, read the old line.
+
+  ```
+  BEFORE (a person's own AI, 1 unpublished save)        AFTER
+  … Agents read `main`, the branch the folder has       … You read `main` with your branch over it: its 1 unpublished
+  checked out: a person's unpublished draft and a       save is in what you read. Other people's branches and
+  proposal still waiting are never in what you read.    suggestions still waiting are not.
+  ```
+  With none: "Your branch has nothing unpublished: you read `main`." With none here and some in a space it builds on: "Your branch has nothing unpublished in this space: you read `main` here, with its unpublished changes in the spaces this one builds on." With both: "…: its 2 unpublished saves are in what you read, and so are its unpublished changes in the spaces this one builds on. …"
+
+### Upgrading from 0.4.33
+
+- **`GET /api/house-rules`** is new: `rules` (`text`, `by`, `at` each), `version`, `may_edit`, `max_rules`, `max_chars`, and for the owner `suggested` (`id`, `rule`, `reason`, `by`, `person`, `at`, `space`, `names` each). Anybody signed in on the page reads it, from any space's page; an AI's token never does (403).
+- **`POST /api/house-rules`** `{rules: [words, …], version}` sets the whole list in its order, over the version read (`null`: none yet; left out: whatever is there now). The owner only; 400 for what the list holds, 409 when it changed since. A list an edit by hand left slightly off is read cleaned and can be saved over.
+- **`POST /api/house-rules/suggested/add`** and **`/not_now`** `{id}` decide an AI's suggestion. The owner only.
+- **`initialize`**'s instructions carry the rules after the scope line, and, to an AI that may suggest and is offered every op, one sentence on `suggest_house_rule`. **`summary`**'s text starts with them. An app that compares either with a fixed text sees the difference only in a workspace that has rules.
+- **`propose_patch`** gains the op `suggest_house_rule` (experimental). Its answer is `{suggested, rule, waits_for, note}`, with `names` and `also` when the rule names a definition.
+- **`GET /api/list`** takes `without`, what a Build badge counts: `data` or `words` on entities (the entities with no data behind them, or with fields that have no plain words), `description` on words. Any other is refused (400).
+- **An entity's `has_source`** (in `/api/summary`'s `types` and `/api/list`'s rows) is true for a shape whose kinds have rows, and the counts of entities without data (`unbound`, Sources' `todo`, the readiness meter) leave it out. The rows gain `has_rows` (rows of its own) and `rows_in_kinds` (a shape named apart: no rows of its own, its kinds have them, and it doesn't say `rows: kinds`). A large space's facts (`/api/summary`'s `paged.facts`) gain `shapes` and `shapes_sample`. `/api/summary` gains `built_on: true` on a space others build on.
+- **A guardrail's `when` and `group`** (`/api/list?kind=guardrail`) name its action in words, as the page does: "when running Refund order" and "When running Start supplier sync", where 0.4.33 said "when running refund order" and "When running startsuppliersync".
+- **`propose_change` and `propose_bundle`** write JSON-shaped content for a `.yaml`/`.yml` file as YAML, and their answers gain `as_yaml` (experimental): a sentence for each such file. YAML content is saved as sent, as before.
+- **The answers of `propose_patch`, `propose_change`, `propose_bundle` and `learn_run`** gain `stops_more` (experimental), only when it isn't empty: at most 12 sentences, then "… and N more.". A sentence starts "Once published, " on a person's branch and "Once accepted, " for a suggestion (a bundle always waits); to a caller that doesn't see private definitions a private guardrail reads "a private rule", and a private action is left out. `stability/mcp.txt` lists both keys as experimental. A refused save's `as_yaml` reads "… came as JSON; it was read as YAML, and nothing was saved. Send YAML next time."
+- **`GET /api/draft/saves`** gains `stops_more`, a list of sentences beside `lets_through`, on a reviewer's view (`?draft=`) too, in the page's words (an action by its label, a guardrail by its id and name). A save with corrections has its `summary` worked out from the whole save, and `first_summary` holds the first try's subject.
+- **A `propose_bundle` save's commit message** (and History's line) says what changed, not "N files: …"; its "stops more" names only actions that went through before, and never a private one, whoever saved it: Push takes the message off the computer.
+- **`summary`'s History line** ends with what its reader reads: a person's own AI, and their page's `summary`, are told their branch ("your branch", both), how many saves aren't published, and whether it reads their unpublished changes in a space it builds on. Its first sentences are unchanged, and so is the line for every other caller.
+- **`initialize`**'s instructions, to an AI that may suggest, gain five sentences on where a guardrail goes (on the entity, on one action, or on the entity with `add_skip` for the step that makes it true), that a guardrail it didn't write is someone's decision, and `stops_more`. `propose_patch`'s `add_constraint` line says what `applies_to` decides. The three save tools' descriptions word a rule's two homes as above.
+- **Sources' words with no source yet** are "no sources yet · 9 entities without data" (`/api/summary`'s `build`, and `summary`'s "At a glance" line, where 0.4.33 said "none yet"); "no sources yet" when there are no entities without data. They add "· 2 shapes: their kinds have the rows" when there are shapes named apart, and on a space others build on an entity without data reads "1 entity without data here: spaces built on this one bind their own kinds". The page's sidebar shows the server's words. The chat card reads a step's count from the first number in its words.
+- **`where_is`** on an entity with no binding whose kinds have rows says "X has no binding of its own; its kinds have rows: A, B. Ask where_is about each." where it said "This type has no data binding; it is a concept only."
+- **`suggest_house_rule`'s `names`** holds a private entity or metric only when the caller asked with `include_private` and may read them (it went by "may" alone).
+- **House rules** refuse every format character (Unicode's Cf), U+FFF9 to U+FFFB among them.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The known issues of 0.4.33 still hold.
+- MCP's `needs_you` doesn't count suggested house rules: the page's Needs you does.
+- There is no command and no library call for them yet: the owner sets them on the page (`lorefile serve`).
+- In a workspace folder inside a git repository that keeps `.lorefile/` itself, the workspace's own files (house rules, the team's log, branch records) are read beside `team.json`, which moves into the git folder when the first person is added: rules set before that are no longer read. Set them again after adding people.
+- Links, Logic and Guardrails say their badge's number in Notes beside the page (Look at, in this step), not at its top. People's badge adds three things (pairs that may be one person, what someone who left still owns, owners written another way), and no line on its page says that number.
+- A single suggestion's review (Agents › Review) says what lets more through, as before, but not yet what now stops: `stops_more` is on the Publish screen and in a save's answer.
+- `stops_more` is read from each action's check as `check_plan` plans it. A stricter rule written in place of a looser one under the same id is not said, as `lets_through` doesn't say a looser one.
+- A save's answer says what it stops, not what it lets through: `lets_through` (a guardrail moved off an action, or taken out) is on the Publish screen and a suggestion's review only. Its sentences would need the same care for private definitions and renames as `stops_more` got, so it waits for a release of its own.
+- `stops_more` names every blocking guardrail a new action runs, those other people accepted included, so a new area with many actions fills its 12 lines with what was always true there.
+- On a shared base, `stops_more` says a new guardrail runs in the spaces built on it without running their checks: it doesn't name which of their actions it stops, nor the spaces (a caller of the base may not open them).
+- On a shared base, a shape whose kinds live in the spaces built on it is still counted among the entities without data: its words say so ("without data here: spaces built on this one bind their own kinds"), but counting would read every space built on it.
+- `summary`'s "At a glance" line names a step's words only while it has something to do, so once every entity has data it doesn't name the shapes.
+- A corrected save's headline is worked out again after every new save on the branch (it is kept by the branch's tip), a reviewer's is kept while a base's main moves, and the 512 kept for the whole process are let go together when full. Each is two compiles of the space, worked out only for saves with corrections.
+- A corrected card's headline counts from just before the save, and its folded first try from main: "(2 changes)" above "(5 changes)".
+- `summary` still calls guardrails "rules" ("## Rules", "3 types · 0 relationships · 2 rules") beside the house rules: its layout is pinned (tests/fixtures/summary-0.3.5). Its last line, the house rules' pointer, is not counted in `max_words`.
+- The Entities and Words strips say what their number counts, not what to do about it, as Sources' does.
+- `/api/list?without=description` looks each word up again in the glossary, and the Words strip matches each word against every other: both grow with the square of a very large glossary. A `propose_change` of a 1,500-term glossary already spends minutes keeping its decisions (`decisions::keep`), YAML or JSON alike, as in 0.4.33.
+- The chat card reads a step's count from the first plain number in its words: "1,234 entities" would read as 1. No count is written with a comma there yet.
+
 ## 0.4.33 (2026-12-22)
 
 **Your branch reads your own branch of the spaces it builds on.** Until now a space on your branch read the spaces it builds on as they are live. So after you split a shared base out (0.4.32), the old space showed "invalid · 12 errors" on your branch until Publish, and a change you made to a base on your branch didn't reach the spaces built on it until then. Now your view, your AI's and the page's read your branch of each base wherever you have one. Also **one customer's words in a shared shape are caught**: W197, a `shared` line on `describe`, and a Publish screen that shows changes to shared shapes first, with before and after. The file format is still 5, no check's verdict changes, and one warning is added (W197).

@@ -1,6 +1,6 @@
 {
   "name": "lorefile",
-  "version": "0.4.33",
+  "version": "0.4.34",
   "description": "A team's business knowledge in plain YAML files, for AI agents: check an action against its guardrails from Node, and the lorefile program (MCP server, command line, web page) in the same install.",
   "keywords": [
     "ontology",
@@ -42,11 +42,11 @@
     "NOTICE"
   ],
   "optionalDependencies": {
-    "@lorefile/darwin-arm64": "0.4.33",
-    "@lorefile/darwin-x64": "0.4.33",
-    "@lorefile/linux-x64-gnu": "0.4.33",
-    "@lorefile/linux-arm64-gnu": "0.4.33",
-    "@lorefile/win32-x64-msvc": "0.4.33"
+    "@lorefile/darwin-arm64": "0.4.34",
+    "@lorefile/darwin-x64": "0.4.34",
+    "@lorefile/linux-x64-gnu": "0.4.34",
+    "@lorefile/linux-arm64-gnu": "0.4.34",
+    "@lorefile/win32-x64-msvc": "0.4.34"
   },
   "engines": {
     "node": ">=18"

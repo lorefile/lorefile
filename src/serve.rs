@@ -642,7 +642,8 @@ fn space_write(path: &str) -> bool {
     if path.starts_with("/api/structure") {
         return false;
     }
-    let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers", "/api/workspace"];
+    // the house rules are the workspace's: changed from any space's page, an archived one's too (0.4.34)
+    let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers", "/api/workspace", "/api/house-rules"];
     !(own.iter().any(|p| path == *p || path.starts_with(&format!("{}/", p))) || matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal" | "/api/spaces" | "/api/examples/add" | "/mcp" | "/api/flags"))
 }
 
@@ -2253,6 +2254,23 @@ fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (O
     (repo, tips)
 }
 
+/// How many saves a person's branch here holds that aren't published, and whether the page reads their branch of a
+/// space this one builds on (0.4.33, as `view_for` lays it over main): what the page's own `summary` says they read
+/// (0.4.34). `None` when they have neither, and read main.
+fn page_branch_saves(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str) -> Option<(usize, bool)> {
+    let bases = !crate::compose::branch_tips(dir, draft).is_empty();
+    let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
+    let here = repo.filter(|_| tips.contains_key(draft)).and_then(|repo| {
+        let d = crate::branch::draft(&repo, draft).ok().flatten()?;
+        crate::mine::saves(&repo, &d).ok().map(|s| crate::mine::unpublished(&s))
+    });
+    match (here, bases) {
+        (Some(n), _) => Some((n, bases)),
+        (None, true) => Some((0, true)),
+        (None, false) => None,
+    }
+}
+
 /// After a draft save, Publish, Discard, Update or Start history: look at git again next time.
 fn forget_drafts(ctx: &Ctx, space_id: &str) {
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
@@ -3009,10 +3027,29 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
             }
         }
     }
-    let (lets, after) = match viewed {
-        Ok((v, _)) => (crate::review::lets_through(&main.ont, &v.ont, &crate::review::compare_whole(&main.ont, &v.ont)), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count())),
-        Err(_) => (vec![], None),
+    // what the branch lets agents do that main doesn't, and what it stops that went through (0.4.34)
+    let (lets, stops, after) = match viewed {
+        Ok((v, _)) => {
+            let whole = crate::review::compare_whole(&main.ont, &v.ont);
+            // in the page's words (0.4.34 review): an action by its label, a guardrail by its id and name, as the box's
+            // other list says them; "now stops", since the box says what publishing does
+            let page = crate::review::StopsFor { page: true, ..Default::default() };
+            (crate::review::lets_through(&main.ont, &v.ont, &whole), crate::review::stops_more(&main.ont, &v.ont, &whole, page), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count()))
+        }
+        Err(_) => (vec![], vec![], None),
     };
+    // a corrected save says what it does as a whole, its first try kept beside it (0.4.34): worked out for those alone,
+    // and kept while the branch's tip stays the same. A reviewer's, against each base as it is live
+    let corrected: Vec<&crate::mine::Save> = all.iter().filter(|s| s.live() && !s.corrected.is_empty()).collect();
+    let tips = if corrected.is_empty() { String::new() } else { crate::mine::headline_tips(&main, &d, asked.is_none()) };
+    for s in corrected {
+        if let Some(words) = crate::mine::save_headline(&main, &repo, &d, s, asked.is_none(), &tips) {
+            if let Some(c) = cards.iter_mut().find(|c| c["id"] == s.id.as_str()) {
+                c["first_summary"] = json!(s.summary);
+                c["summary"] = json!(words);
+            }
+        }
+    }
     let seen = asked.as_ref().and(ask.as_ref()).and_then(|a| crate::asks::shown(&space.dir, &repo, a).ok().flatten()).map(|s| s.seen);
     json_response(200, &json!({
         "on": true,
@@ -3023,6 +3060,7 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         "unpublished": crate::mine::unpublished(&all),
         "saves": cards,
         "lets_through": lets,
+        "stops_more": stops,
         "warnings_after": after,
         "review_required": ctx.require_review || req.suggests_only(),
         "seen": seen,
@@ -5241,6 +5279,70 @@ fn owner_name(req: &Asked, body: &Json) -> String {
     }
 }
 
+/// Settings › House rules (0.4.34): `GET /api/house-rules` gives the workspace's house rules to anybody signed in here
+/// (every member's AI reads them), and to its owner what AIs suggested; `POST /api/house-rules` `{rules: [words, …],
+/// version}` sets the whole list in its order, over the version read; `POST /api/house-rules/suggested/add` and
+/// `/not_now` `{id}` decide an AI's suggestion. Only the workspace's owner, or whoever owns every space as the owner
+/// does (an app's own sign-in passes its owner so, 0.4.32), changes them. An AI's token never reaches this route.
+fn house_rules_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
+    // an AI's token, where the page lets one through (a server with nobody to sign in): an AI reads the rules when it
+    // connects, never here, and never what other AIs suggested (the 0.4.34 security review, N1)
+    if !matches!(req.me, Me::Host(_)) && bearer(req).is_some_and(|t| !ctx.token.as_deref().is_some_and(|want| same_token(&t, want))) {
+        return json_response_private(403, &json!({ "error": "An AI reads the house rules when it connects, and at the top of summary: this route is the page's." }));
+    }
+    let owner = matches!(req.me, Me::Owner | Me::Nobody) || req.reach(ctx).owns_every_space();
+    let root = &ctx.root;
+    let listing = || {
+        let mut j = match crate::house_rules::read(root) {
+            Ok((r, v)) => json!({ "rules": r.rules, "version": v }),
+            // why, to the owner, who can fix it; never a server's path to anybody else (security review, N4)
+            Err(e) if owner => json!({ "rules": [], "version": null, "error": e }),
+            Err(_) => json!({ "rules": [], "version": null, "error": "The house rules can't be read right now: the workspace's owner sees why here." }),
+        };
+        j["may_edit"] = json!(owner);
+        j["max_rules"] = json!(crate::house_rules::MAX_RULES);
+        j["max_chars"] = json!(crate::house_rules::MAX_CHARS);
+        if owner {
+            j["suggested"] = json!(crate::house_rules::suggested(root).iter().map(|s| s.json()).collect::<Vec<_>>());
+        }
+        j
+    };
+    let done = |r: Result<String, String>| match r {
+        Ok(said) => {
+            ctx.changes.other();
+            let mut j = listing();
+            j["ok"] = json!(true);
+            j["said"] = json!(said);
+            json_response_private(200, &j)
+        }
+        Err(e) => json_response_private(crate::house_rules::status_of(&e), &json!({ "error": e })),
+    };
+    match method {
+        Method::Get if path == "/api/house-rules" => json_response_private(200, &listing()),
+        Method::Get => json_response(404, &json!({ "error": "not found" })),
+        Method::Post if !owner => json_response_private(403, &json!({ "error": "Only the workspace's owner changes the house rules, and adds or sets aside what an AI suggested." })),
+        Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
+        Method::Post if path == "/api/house-rules" => {
+            let Some(list) = body.get("rules").and_then(|r| r.as_array()) else {
+                return json_response_private(400, &json!({ "error": "rules is the whole list, in order: [\"One space per customer.\", …]" }));
+            };
+            let Some(texts) = list.iter().map(|t| t.as_str().map(str::to_string)).collect::<Option<Vec<String>>>() else {
+                return json_response_private(400, &json!({ "error": "each house rule is a line of text" }));
+            };
+            // the version read: absent, the list as it is now; null, there must be none yet
+            let was = match body.get("version") {
+                None => None,
+                Some(Json::Null) => Some(None),
+                Some(Json::String(v)) => Some(Some(v.as_str())),
+                Some(_) => return json_response_private(400, &json!({ "error": "version is the one GET /api/house-rules gave, or null when there are none yet" })),
+            };
+            done(crate::house_rules::set(root, &texts, &owner_name(req, body), was))
+        }
+        Method::Post if path == "/api/house-rules/suggested/add" || path == "/api/house-rules/suggested/not_now" => done(crate::house_rules::decide(root, str_field(body, "id"), path.ends_with("/add"), &owner_name(req, body))),
+        _ => json_response(404, &json!({ "error": "not found" })),
+    }
+}
+
 /// Settings › Team's note when a person is given a space without a base it builds on (customer keys, Part 4.2):
 /// "Priya will also read 36 definitions from customer-base, through customer-globex." None for somebody who opens every
 /// space.
@@ -6624,6 +6726,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return workspace_spaces(req, reg, ctx, &method, &path, &body);
     }
 
+    // Settings › House rules (0.4.34): read by everybody signed in, changed by the workspace's owner
+    if path == "/api/house-rules" || path.starts_with("/api/house-rules/") {
+        return house_rules_api(req, ctx, &method, &path, &body);
+    }
+
     // Settings › Team (#108)
     if path == "/api/team" || path.starts_with("/api/team/") {
         return team_api(req, reg, ctx, &method, &path, &body);
@@ -7292,14 +7399,22 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         },
         None => None,
     };
+    let mut branch_read: Option<(usize, bool)> = None;
     let st = match (&reading, header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
         (Some((v, _, _)), _, _) => v.clone(),
-        (None, Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
+        (None, Some(n), false) => {
+            // `summary` through the page's own tool says what the person reads: their branch, and how many of its
+            // saves aren't published (0.4.34)
+            if path == "/api/tool" && str_field(&body, "name") == "summary" {
+                branch_read = page_branch_saves(ctx, &space_id, &space.dir, &spaces_root, &draft_key(req, &n));
+            }
+            view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n))
+        }
         _ => st,
     };
 
     let ont = &st.ont;
-    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) }).with_private(&st);
+    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) }).with_private(&st).with_branch_read(branch_read);
     // the whole plane of this version of the space: kept per space, worked out once (WP 2, 5)
     let plane_conns = || -> Vec<Json> { ctx.oauth.as_ref().map(|o| o.connections_json(req.me.id())["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default() };
     let plane_version = || crate::plane::version(&st.dir, &st.fp, &plane_conns());
@@ -7402,6 +7517,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
             // MCP `summary` and `needs_you`, and their cards read the same numbers
             j["build"] = json!(crate::needs::build(ont));
+            // a space others build on (a shared base): its Sources page says each of them binds its own kinds, and never
+            // asks for a customer's table here (0.4.34 review)
+            if !space.builtin && !crate::compose::built_on(&ont.named).is_empty() {
+                j["built_on"] = json!(true);
+            }
             // known questions (preview `known-questions@1`): the sidebar's count, and whether the page keeps them
             if crate::questions::is_on(ont) {
                 j["questions"] = json!(crate::questions::counts(ont));

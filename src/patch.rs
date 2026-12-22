@@ -439,6 +439,168 @@ pub(crate) fn write_yaml(before: &str, value: &Yaml) -> Result<String, String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// JSON sent as a YAML file's text (0.4.34)
+// ---------------------------------------------------------------------------
+
+/// The key a file of each kind starts with, as Lorefile's own create ops write it: the first one a file has.
+const KIND_FIRST: [&str; 18] = ["entity", "entities", "relationship", "relationships", "action", "actions", "constraints", "connection", "sources", "metric", "metrics", "function", "functions", "field_set", "terms", "questions", "question", "name"];
+
+/// The kinds of file that hold a list of definitions: nothing but the list is put first.
+const LIST_FILES: [&str; 9] = ["entities", "relationships", "actions", "constraints", "sources", "metrics", "functions", "terms", "questions"];
+
+/// What follows the kind in a file of one definition Lorefile creates, when the file has it (`add_type`,
+/// `add_source`, `add_action`).
+const KIND_THEN: [&str; 6] = ["kind", "server", "extends", "where", "area", "description"];
+
+/// The key an item of each top-level list starts with.
+const ITEM_KEY: [(&str, &str); 8] = [("constraints", "id"), ("terms", "term"), ("entities", "entity"), ("actions", "action"), ("metrics", "metric"), ("functions", "function"), ("sources", "connection"), ("questions", "question")];
+
+/// The keys an item of a list is told apart by: a guardrail's id, a word's term.
+const ITEM_IDS: [&str; 11] = ["id", "term", "entity", "action", "metric", "function", "connection", "relationship", "question", "field_set", "name"];
+
+/// The deepest JSON `json_as_yaml` writes as YAML: a definition, its fields, a field's decisions and their source are
+/// six levels; deeper is no file Lorefile reads, and is kept as sent.
+const MAX_YAML_DEPTH: usize = 16;
+
+/// How many values a JSON value holds, keys and items included, and how deep it goes.
+fn json_shape(v: &Json) -> (usize, usize) {
+    let (mut values, mut depth) = (0usize, 0usize);
+    let mut todo: Vec<(&Json, usize)> = vec![(v, 1)];
+    while let Some((x, d)) = todo.pop() {
+        values += 1;
+        depth = depth.max(d);
+        match x {
+            Json::Object(m) => {
+                values += m.len();
+                todo.extend(m.values().map(|c| (c, d + 1)));
+            }
+            Json::Array(a) => todo.extend(a.iter().map(|c| (c, d + 1))),
+            _ => {}
+        }
+    }
+    (values, depth)
+}
+
+/// JSON an AI sent as a YAML file's whole text (`propose_change`, `propose_bundle`), written as YAML: `None` for
+/// anything else, which is kept exactly as sent. YAML text, its comments and layout with it, is never rewritten, and
+/// YAML's own flow style (`{entity: Supplier}`) is YAML, not JSON. An existing file keeps the order its keys had, at
+/// the top and inside each one it had (an item of a list matched by its id), with new keys after, in the order sent,
+/// and is written in its own style (`YamlStyle::of`). A new file is written in the house style, the kind first.
+/// trust.yaml and people.yaml are never touched: only Lorefile writes them, and they are refused as before.
+pub(crate) fn json_as_yaml(path: &str, content: &str, old: Option<&str>) -> Option<String> {
+    let p = path.trim().replace('\\', "/").to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or("");
+    if !(p.ends_with(".yaml") || p.ends_with(".yml")) || edit::is_trust_file(name) || name.starts_with("people.") {
+        return None;
+    }
+    let t = content.trim_start();
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return None;
+    }
+    // JSON, and read as YAML for its value: the keys in the order they were sent
+    let json = serde_json::from_str::<Json>(content).ok()?;
+    // what writing it as YAML costs stays in step with what was sent (0.4.34 review): nested deeper than any
+    // definition is, or with so many values that their indents would make the text grow several times over, it is
+    // kept as sent, and read as JSON as before
+    let (values, depth) = json_shape(&json);
+    if depth > MAX_YAML_DEPTH || values.saturating_mul(2 * depth + 4) > content.len().saturating_mul(3) + 64 * 1024 {
+        return None;
+    }
+    let sent: Yaml = serde_yaml::from_str(content).ok()?;
+    let had = old.filter(|o| !o.trim().is_empty());
+    let value = match had.and_then(|o| serde_yaml::from_str::<Yaml>(o).ok()).filter(|v| v.is_mapping() || v.is_sequence()) {
+        Some(was) => ordered_like(&was, sent),
+        None => kind_first(sent),
+    };
+    write_yaml(had.unwrap_or(""), &value).ok()
+}
+
+/// `now` with its keys in the order `was` has them, at every depth: what `was` has first, in its order, then what
+/// is new, in the order sent. An item of a list goes by the item of `was` it is the same as (`same_item`). Each key
+/// and each item is looked up once (0.4.34 review): matched one by one, a long list cost the square of its length.
+fn ordered_like(was: &Yaml, now: Yaml) -> Yaml {
+    match (was, now) {
+        (Yaml::Mapping(w), Yaml::Mapping(n)) => {
+            let mut slots: Vec<Option<(Yaml, Yaml)>> = n.into_iter().map(Some).collect();
+            let at: HashMap<Yaml, usize> = slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|(k, _)| (k.clone(), i))).collect();
+            let mut out = Mapping::new();
+            for (k, wv) in w {
+                if let Some((k, v)) = at.get(k).and_then(|&i| slots[i].take()) {
+                    out.insert(k, ordered_like(wv, v));
+                }
+            }
+            for (k, v) in slots.into_iter().flatten() {
+                out.insert(k, v);
+            }
+            Yaml::Mapping(out)
+        }
+        (Yaml::Sequence(w), Yaml::Sequence(n)) => {
+            // the first item of `was` with each id, by the id's key and value
+            let mut by_id: HashMap<(&str, &Yaml), usize> = HashMap::new();
+            for (i, m) in w.iter().enumerate().filter_map(|(i, x)| x.as_mapping().map(|m| (i, m))) {
+                for k in ITEM_IDS {
+                    if let Some(v) = m.get(k) {
+                        by_id.entry((k, v)).or_insert(i);
+                    }
+                }
+            }
+            Yaml::Sequence(
+                n.into_iter()
+                    .map(|item| {
+                        let found = item.as_mapping().and_then(|m| ITEM_IDS.iter().filter_map(|k| m.get(*k).and_then(|v| by_id.get(&(*k, v)))).copied().filter(|&i| same_item(&w[i], &item)).min());
+                        match found {
+                            Some(i) => ordered_like(&w[i], item),
+                            None => item,
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        (_, n) => n,
+    }
+}
+
+/// Two items of a list that are one definition: the first of `ITEM_IDS` both have, with the same value.
+fn same_item(a: &Yaml, b: &Yaml) -> bool {
+    let (Some(a), Some(b)) = (a.as_mapping(), b.as_mapping()) else { return false };
+    ITEM_IDS.iter().find_map(|k| Some((a.get(*k)?, b.get(*k)?))).is_some_and(|(x, y)| x == y)
+}
+
+/// A new file's value with its kind first, then what Lorefile's own create ops write after it (`KIND_THEN`), then
+/// the rest in the order sent; each item of a top-level list with its own key first (a guardrail's `id`).
+fn kind_first(v: Yaml) -> Yaml {
+    let Yaml::Mapping(mut m) = v else { return v };
+    let Some(kind) = KIND_FIRST.iter().find(|k| m.contains_key(**k)).copied() else { return Yaml::Mapping(m) };
+    let then: &[&str] = if LIST_FILES.contains(&kind) { &[] } else { &KIND_THEN };
+    let mut out = Mapping::new();
+    for k in std::iter::once(kind).chain(then.iter().copied()) {
+        if let Some(x) = m.shift_remove(k) {
+            out.insert(key(k), x);
+        }
+    }
+    for (k, x) in m {
+        out.insert(k, x);
+    }
+    for (list, first) in ITEM_KEY {
+        if let Some(Yaml::Sequence(items)) = out.get_mut(list) {
+            for item in items.iter_mut() {
+                if let Yaml::Mapping(im) = item {
+                    if let Some(x) = im.shift_remove(first) {
+                        let mut o = Mapping::new();
+                        o.insert(key(first), x);
+                        for (k, v) in std::mem::take(im) {
+                            o.insert(k, v);
+                        }
+                        *im = o;
+                    }
+                }
+            }
+        }
+    }
+    Yaml::Mapping(out)
+}
+
 /// A metric source from the flat fields of a request: connection + table or tool, params, filter, measure.
 fn metric_source(ont: &Ontology, body: &Json, what: &str) -> Result<Mapping, String> {
     let connection = field(body, "connection");
@@ -706,13 +868,15 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "remove_source" => (&["connection"], &[]),
         "remove_question" => (&["kind", "name", "decision"], &["when", "field", "link", "row", "binding", "statement"]),
         "describe_space" => (&["text"], &[]),
+        // 0.4.34: a house rule an AI suggests, kept for the workspace's owner (`house_rules`, called by the MCP hub)
+        "suggest_house_rule" => (&["rule"], &[]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 57] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space",
+pub const OPS: [&str; 58] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -720,7 +884,7 @@ pub const OPS: [&str; 57] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 12] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space"];
+pub const EXPERIMENTAL_OPS: [&str; 13] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule"];
 
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
@@ -3224,6 +3388,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
         // queued in another space by the MCP hub or `lorefile propose promote`, never planned here
         "promote" => Err("promote is queued in the space it goes up into: send it on its own through `propose_patch` (not in a batch), or use `lorefile propose promote`".into()),
         "move" | "merge_space" | "split_space" => Err(format!("{} changes which space definitions live in, and waits for a person: send it on its own through `propose_patch` (not in a batch)", op)),
+        "suggest_house_rule" => Err("suggest_house_rule is the workspace's, not a space's: send it on its own through `propose_patch` to a Lorefile server (lorefile serve), never in a batch, and it waits for the workspace's owner".into()),
         "set_type_description" => {
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();
@@ -5720,5 +5885,81 @@ mod tests {
             lists += was.len();
         }
         assert!(lists > 1000, "only {} list lines checked", lists);
+    }
+
+    /// 0.4.34: JSON an AI sent as a YAML file's text is written as YAML; YAML is never rewritten.
+    #[test]
+    fn json_sent_for_a_yaml_file_is_written_as_yaml_and_yaml_is_kept_as_sent() {
+        // a new file: the kind first, then its area and description, then the rest as sent, in the house style
+        let sent = r#"{"description": "Who acme buys from.", "properties": {"supplier_id": {"type": "string", "key": true}, "verified": {"type": "boolean"}}, "entity": "Supplier", "area": "Buying"}"#;
+        let y = json_as_yaml("types/supplier.yaml", sent, None).unwrap();
+        assert_eq!(y, "entity: Supplier\narea: Buying\ndescription: Who acme buys from.\nproperties:\n  supplier_id:\n    type: string\n    key: true\n  verified:\n    type: boolean\n");
+        assert_eq!(parse(&y), serde_yaml::from_str::<Yaml>(sent).unwrap(), "the same value");
+        // a list file: each guardrail with its id first
+        let rules = r#"{"constraints": [{"name": "verified", "applies_to": "Supplier", "rule": "verified == true", "id": "SUP-002", "severity": "block"}]}"#;
+        assert!(json_as_yaml("constraints/supplier.yaml", rules, Some("")).unwrap().starts_with("constraints:\n  - id: SUP-002\n    name: verified\n"));
+        // an existing file: its keys keep their order, at the top and inside each field it had; new keys come after,
+        // in the order sent; four spaces stay four spaces
+        let old = "entity: Supplier\ndescription: Who acme buys from.\nproperties:\n    supplier_id:\n        type: string\n        key: true\n    name:\n        type: string\nowner: Dana\n";
+        let sent = r#"{"owner": "Dana", "properties": {"name": {"description": "As on the invoice.", "type": "string"}, "supplier_id": {"key": true, "type": "string"}, "country": {"type": "string"}}, "area": "Buying", "description": "Who acme buys from.", "entity": "Supplier"}"#;
+        let y = json_as_yaml("types/supplier.yml", sent, Some(old)).unwrap();
+        assert_eq!(y, "entity: Supplier\ndescription: Who acme buys from.\nproperties:\n    supplier_id:\n        type: string\n        key: true\n    name:\n        type: string\n        description: As on the invoice.\n    country:\n        type: string\nowner: Dana\narea: Buying\n");
+        // a list item keeps its keys' order by its id, wherever it is in the list now
+        let old = "constraints:\n  - id: SUP-001\n    applies_to: Supplier\n    rule: name != \"\"\n    severity: block\n";
+        let sent = r#"{"constraints": [{"severity": "block", "rule": "verified == true", "id": "SUP-002", "applies_to": "Supplier"}, {"rule": "name != \"\"", "severity": "block", "applies_to": "Supplier", "id": "SUP-001"}]}"#;
+        let y = json_as_yaml("constraints/supplier.yaml", sent, Some(old)).unwrap();
+        let v = parse(&y);
+        let keys = |i: usize| v["constraints"][i].as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(keys(0), ["severity", "rule", "id", "applies_to"], "a new item as sent: {}", y);
+        assert_eq!(keys(1), ["id", "applies_to", "rule", "severity"], "an item it had, in its order: {}", y);
+        // YAML is never rewritten, flow style included; nor what isn't a YAML file, nor Lorefile's own files
+        for (path, text) in [("types/supplier.yaml", "# who we buy from\nentity: Supplier\n"), ("types/supplier.yaml", "{entity: Supplier, description: Who acme buys from.}"), ("types/supplier.yaml", "{\"entity\": \"Supplier\""), ("data/supplier.json", "{\"entity\": \"Supplier\"}"), ("trust.yaml", "{\"types\": {}}"), ("people.yaml", "{\"people\": []}")] {
+            assert_eq!(json_as_yaml(path, text, None), None, "{} {}", path, text);
+        }
+        // spaces before it are fine
+        assert!(json_as_yaml("glossary.yaml", "  \n {\"terms\": [{\"means\": \"Supplier\", \"term\": \"vendor\"}]}", None).unwrap().starts_with("terms:\n  - term: vendor\n    means: Supplier\n"));
+    }
+
+    /// The 0.4.34 review (security S1, engineering 8): JSON sent over a file with a long list is put in the file's order
+    /// in time in step with the list, not its square; each item still goes by its id.
+    #[test]
+    fn a_long_list_sent_as_json_is_ordered_in_step_with_its_length() {
+        let n = 20_000;
+        let was: Vec<Yaml> = (0..n).map(|i| serde_yaml::from_str(&format!("{{ id: R-{}, applies_to: Part, rule: \"qty > {}\", severity: block }}", i, i)).unwrap()).collect();
+        let now: Vec<Yaml> = (0..n).rev().map(|i| serde_yaml::from_str(&format!("{{ severity: block, rule: \"qty > {}\", applies_to: Part, id: R-{} }}", i, i)).unwrap()).collect();
+        let started = std::time::Instant::now();
+        let out = ordered_like(&Yaml::Sequence(was), Yaml::Sequence(now));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?} for {} items over {}", started.elapsed(), n, n);
+        let items = out.as_sequence().unwrap();
+        assert_eq!(items.len(), n);
+        let keys = |i: usize| items[i].as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!((keys(0), keys(n - 1)), (vec!["id".to_string(), "applies_to".into(), "rule".into(), "severity".into()], vec!["id".to_string(), "applies_to".into(), "rule".into(), "severity".into()]));
+        assert_eq!(items[0]["id"], Yaml::from("R-19999"), "the order sent stays");
+        // a mapping with many keys, too
+        let w: Mapping = (0..n).map(|i| (Yaml::from(format!("k{}", i)), Yaml::from(i as u64))).collect();
+        let m: Mapping = (0..n).rev().map(|i| (Yaml::from(format!("k{}", i)), Yaml::from(i as u64))).collect();
+        let started = std::time::Instant::now();
+        let out = ordered_like(&Yaml::Mapping(w), Yaml::Mapping(m));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(out.as_mapping().unwrap().keys().next(), Some(&Yaml::from("k0")));
+    }
+
+    /// The 0.4.34 review (engineering 3): writing JSON as YAML costs no more than the JSON's own size allows. Nested past
+    /// any definition, or with values whose indents would make it grow several times over, it is kept as sent.
+    #[test]
+    fn json_too_deep_or_growing_too_much_as_yaml_is_kept_as_sent() {
+        let deep = format!("{}1{}", "{\"a\":".repeat(40), "}".repeat(40));
+        assert_eq!(json_as_yaml("types/x.yaml", &deep, None), None);
+        let ok = format!("{{\"entity\": \"X\", \"extra\": {}1{}}}", "{\"a\":".repeat(10), "}".repeat(10));
+        assert!(json_as_yaml("types/x.yaml", &ok, None).is_some(), "a dozen levels is fine");
+        // tiny values deep down: their indents would be most of the text
+        let wide = format!("{{\"entity\": \"X\", \"extra\": {}[{}]{}}}", "{\"a\":".repeat(12), vec!["1"; 40_000].join(","), "}".repeat(12));
+        let started = std::time::Instant::now();
+        assert_eq!(json_as_yaml("types/x.yaml", &wide, None), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        // a real list of many rows still comes out as YAML
+        let rows: Vec<String> = (0..5_000).map(|i| format!("{{\"part_id\": \"P-{}\", \"qty\": {}, \"name\": \"Part {}\"}}", i, i, i)).collect();
+        let part = format!("{{\"entity\": \"Part\", \"properties\": {{\"part_id\": {{\"type\": \"string\", \"key\": true}}}}, \"instances\": [{}]}}", rows.join(", "));
+        assert!(json_as_yaml("types/part.yaml", &part, None).is_some_and(|y| y.starts_with("entity: Part\n")));
     }
 }

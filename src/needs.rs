@@ -19,7 +19,7 @@ pub fn build(ont: &Ontology) -> Vec<Json> {
     let (unbound, gap, no_sentence, no_owner, words_bare, unsigned) = (n("unbound"), n("gap_types"), n("links_without_sentence"), n("metrics_without_owner"), n("words_without_description"), n("guardrails_without_owner"));
     let step = |i: usize, step: &str, todo: usize, words: String| json!({ "step": step, "n": i, "todo": todo, "words": words });
     vec![
-        step(1, "Sources", unbound, if sources == 0 { "none yet".into() } else if unbound > 0 { format!("{} without data", plural(unbound, "entity", "entities")) } else if types > 0 { "every entity has data".into() } else { "no entities yet".into() }),
+        step(1, "Sources", unbound, sources_words(ont, sources, types, unbound, n("shapes"))),
         step(2, "Entities", if types == 0 { 1 } else { gap }, if types == 0 { "none yet: start here".into() } else if gap > 0 { format!("{} need plain words", plural(gap, "entity", "entities")) } else { "every field described".into() }),
         step(3, "Links", no_sentence, if links == 0 { "none yet".into() } else if no_sentence > 0 { format!("{} without a sentence", plural(no_sentence, "link", "links")) } else { "every link explained".into() }),
         step(4, "Logic", no_owner, if no_owner > 0 { format!("{} with no owner", plural(no_owner, "metric", "metrics")) } else { format!("{} · {}", plural(metrics, "metric", "metrics"), plural(functions, "function", "functions")) }),
@@ -28,6 +28,30 @@ pub fn build(ont: &Ontology) -> Vec<Json> {
         step(7, "Actions", 0, if actions == 0 { "none yet".into() } else { format!("{} agents may do", plural(actions, "thing", "things")) }),
         people_step(ont),
     ]
+}
+
+/// Step 1's words (0.4.34 and its review): "no sources yet · 9 entities without data", "every entity has data". A shape
+/// whose kinds have the rows is named apart ("2 shapes: their kinds have the rows"). On a space others build on (a
+/// shared base), an entity without data may be a shape whose kinds live in those spaces: said so, so nobody binds a
+/// customer's table in the base.
+fn sources_words(ont: &Ontology, sources: usize, types: usize, unbound: usize, shapes: usize) -> String {
+    let without = || {
+        let base = !crate::compose::built_on(&ont.named).is_empty();
+        let n = plural(unbound, "entity", "entities");
+        if base { format!("{} without data here: spaces built on this one bind their own kinds", n) } else { format!("{} without data", n) }
+    };
+    let words = match (sources, unbound) {
+        (0, 0) => "no sources yet".to_string(),
+        (0, _) => format!("no sources yet · {}", without()),
+        (_, 0) if types > 0 => "every entity has data".to_string(),
+        (_, 0) => "no entities yet".to_string(),
+        _ => without(),
+    };
+    match shapes {
+        0 => words,
+        1 => format!("{} · 1 shape: its kinds have the rows", words),
+        n => format!("{} · {} shapes: their kinds have the rows", words, n),
+    }
 }
 
 /// Step 8, People (0.4.21): it fills itself from steps 1 to 7, so it reads last. Its count is what only a person can

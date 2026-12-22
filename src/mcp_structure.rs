@@ -120,6 +120,66 @@ impl Hub<'_> {
     }
 }
 
+impl Hub<'_> {
+    /// `suggest_house_rule` (0.4.34): an AI's suggested house rule, kept for the workspace's owner, who adds it or sets
+    /// it aside in Needs you. Never added by itself, whatever this connection may write.
+    pub(super) fn suggest_house_rule(&mut self, args: &Json) -> Json {
+        if self.customer || !self.may_suggest_somewhere() {
+            return Server::text("This connection may only read: it can't suggest a house rule (nothing was written)", true);
+        }
+        let get = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
+        let rule = get("rule");
+        if rule.is_empty() {
+            return Server::text("suggest_house_rule needs `rule`: the rule in one line, 300 characters at most (nothing was written)", true);
+        }
+        let root = self.reg().root.clone();
+        let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.roles.as_ref().and_then(|r| r.person.clone()));
+        // the space the AI was working in, for the owner's context, and the definitions there the rule names: what it
+        // says of them may belong on them (the 0.4.34 ontology review, 1)
+        let want = Some(get("space")).filter(|s| !s.is_empty());
+        let space = self.pick(want.as_deref()).ok().filter(|id| self.reg().info(id).is_some_and(|s| !s.builtin));
+        // a private name only to a caller who asked for private definitions and may read them, as every other answer
+        // (the 0.4.34 security review, N3)
+        let asked = args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")));
+        let names = space.as_deref().and_then(|id| self.reg().get(id).ok()).map(|l| names_in(&rule, &l.ont, asked && self.may_private)).unwrap_or_default();
+        match crate::house_rules::suggest(&root, &rule, &get("reason"), &self.author(), person, space.clone(), names.clone()) {
+            Ok(s) => {
+                let mut answer = json!({
+                    "suggested": s.id,
+                    "rule": s.rule,
+                    "waits_for": "the workspace's owner, in Needs you",
+                    "note": "Suggested, not added yet: it waits for the workspace's owner in Needs you. Keep following it in this chat, and if part of it says what something means, save that part in its space too.",
+                });
+                if !names.is_empty() {
+                    let them = names.join(", ");
+                    answer["names"] = json!(names);
+                    answer["also"] = json!(format!("It names {} in {}: if it says what {} means, which rows count, or what an action on it needs, save that there instead (set_type_description, set_filter, add_constraint, add_term), and keep the house rule to what is left.", them, space.as_deref().unwrap_or(""), them));
+                }
+                Server::text(Server::pretty(&answer), false)
+            }
+            Err(e) => Server::text(format!("{} (nothing was written)", e), true),
+        }
+    }
+}
+
+/// The entities and metrics of `ont` a rule names, as words (`Order`, `orders`, `revenue`): a private one only to a
+/// caller who asked for private definitions and may read them (`shows_private`).
+fn names_in(rule: &str, ont: &crate::ontology::Ontology, shows_private: bool) -> Vec<String> {
+    let words: Vec<String> = rule.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    let says = |name: &str| {
+        let n = name.to_lowercase();
+        words.iter().any(|w| *w == n || w.strip_suffix('s') == Some(n.as_str()))
+    };
+    let private = crate::private::PrivateSet::of(ont);
+    let entities = ont.types.keys().filter(|n| shows_private || !private.is_private(crate::private::Kind::Entity, n));
+    let metrics = ont.metrics.keys().filter(|n| shows_private || !private.is_private(crate::private::Kind::Metric, n));
+    let mut out: Vec<String> = entities.chain(metrics).filter(|n| says(n)).cloned().collect();
+    out.sort();
+    out.dedup();
+    out.truncate(8);
+    out
+}
+
 /// "This split can't go as it is: …" (0.4.31 reviews): what it needs moved with it is asked for only when that is why.
 fn cant_go(what: &str, e: &str) -> String {
     let e = e.trim().trim_end_matches("(nothing was written)").trim().trim_end_matches('.');

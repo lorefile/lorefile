@@ -1996,7 +1996,12 @@ impl<'a> DataLayer<'a> {
                 j["readable_here"] = json!(!t.instances.is_empty());
                 j["row_count"] = json!(t.instances.len());
                 if t.instances.is_empty() {
-                    j["hint"] = json!("This type has no data binding; it is a concept only.");
+                    // a shape whose kinds have the rows says where to ask (0.4.34 review), as the page does
+                    let kinds = crate::page::kinds_with_rows(self.ont, &t.name, 9);
+                    j["hint"] = json!(match kinds.len() {
+                        0 => "This type has no data binding; it is a concept only.".to_string(),
+                        n => format!("{} has no binding of its own; its kinds have rows: {}{}. Ask where_is about each.", t.name, kinds.iter().take(8).cloned().collect::<Vec<_>>().join(", "), if n > 8 { ", …" } else { "" }),
+                    });
                 } else {
                     #[cfg(feature = "duckdb")]
                     {

@@ -230,6 +230,21 @@ pub struct Outcome {
     pub open_questions_more: usize,
     /// The commit a save on a branch made (`apply_draft`), never said in the answer: what a save's id comes from.
     pub branch_commit: Option<String>,
+    /// What this save stops that went through before, against what its caller read (0.4.34, `review::stops_more`):
+    /// each action that now stops on more, and the rules that stop it. Said in the answer (`stops_more`), never warned.
+    pub stops_more: Vec<String>,
+}
+
+/// How many of a save's `stops_more` its answer lists: the rest are counted on one more line.
+pub const SHOWN_STOPS: usize = 12;
+
+/// `stops_more` as an answer lists it: the first `SHOWN_STOPS`, then how many more.
+pub fn stops_shown(all: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = all.iter().take(SHOWN_STOPS).cloned().collect();
+    if all.len() > SHOWN_STOPS {
+        out.push(format!("… and {} more.", all.len() - SHOWN_STOPS));
+    }
+    out
 }
 
 /// The warnings `before` has that `after` doesn't, by code (0.4.19), one per warning, matched by code and the
@@ -408,6 +423,10 @@ impl Outcome {
         // what it fixes of the warnings the space had (0.4.19)
         if let Some(w) = fixes_words(&self.fixes) {
             j["fixes"] = json!(w);
+        }
+        // what it stops that went through before (0.4.34, experimental): only when there is any
+        if self.ok && !self.stops_more.is_empty() {
+            j["stops_more"] = json!(stops_shown(&self.stops_more));
         }
         // what a chat card draws (0.4.20): every value of it is here, in the text
         if let (Some(n), true) = (self.warnings_after, self.ok) {
@@ -3350,8 +3369,40 @@ fn is_ssh_address(url: &str) -> bool {
 pub const UNDO_ON_PAGE: &str = "; a person can see and undo them on the History page";
 pub const START_ON_PAGE: &str = " (a person can start it in the web page, Settings)";
 
-/// One line for an agent: "History: on, 14 changes, last: Described Order.basket (2 hours ago)."
-pub fn history_line(root: &Path, spaces_root: &Path) -> String {
+/// What the reader of `summary` reads, for its History line's last sentence (0.4.34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// `main`, as every agent but a person's own reads it.
+    Main,
+    /// `main` with a person's branch over it, as their own AI and their page read it: how many of the branch's saves in
+    /// this space are not published yet, and whether it reads their unpublished changes in a space it builds on
+    /// (0.4.33). Both are told of "your branch", as every other answer to a person's own AI says it (0.4.34 review).
+    Branch { saves: usize, bases: bool },
+}
+
+impl Reads {
+    /// The History line's last sentence: what is in what the reader reads, and what is not.
+    pub fn words(self) -> String {
+        const NOT: &str = "Other people's branches and suggestions still waiting are not.";
+        match self {
+            Reads::Main => "Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.".into(),
+            Reads::Branch { saves: 0, bases: false } => "Your branch has nothing unpublished: you read `main`.".into(),
+            Reads::Branch { saves: 0, bases: true } => "Your branch has nothing unpublished in this space: you read `main` here, with its unpublished changes in the spaces this one builds on.".into(),
+            Reads::Branch { saves, bases } => format!(
+                "You read `main` with your branch over it: its {} unpublished save{} {} in what you read{}. {}",
+                saves,
+                if saves == 1 { "" } else { "s" },
+                if saves == 1 { "is" } else { "are" },
+                if bases { ", and so are its unpublished changes in the spaces this one builds on" } else { "" },
+                NOT
+            ),
+        }
+    }
+}
+
+/// One line for an agent: "History: on, 14 changes, last: Described Order.basket (2 hours ago)." `reads`: what the
+/// reader reads, `main` or a person's branch over it, which its last sentence says.
+pub fn history_line(root: &Path, spaces_root: &Path, reads: Reads) -> String {
     let unknown = || format!("History: unknown right now: git did not answer within {}, so Lorefile asks it again in {}. Until it answers, a change that would be committed is refused and nothing is written.", secs_words(git_wait()), secs_words(git_retry()));
     match home(root, spaces_root) {
         Home::Own(repo) => {
@@ -3362,7 +3413,7 @@ pub fn history_line(root: &Path, spaces_root: &Path) -> String {
             if history::silent_about(&repo) {
                 return unknown();
             }
-            format!("History: on, {} change{}{}. Every accepted change is a commit{}. Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) }, UNDO_ON_PAGE)
+            format!("History: on, {} change{}{}. Every accepted change is a commit{}. {}", n, if n == 1 { "" } else { "s" }, if last.is_empty() { String::new() } else { format!(", last: {}", last) }, UNDO_ON_PAGE, reads.words())
         }
         Home::Other(repo) => format!("History: kept by the repository at {}, outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.", repo.display()),
         Home::Nowhere => format!("History: off, no repository yet{}.", START_ON_PAGE),
@@ -4692,6 +4743,19 @@ pub fn git_pull_with(root: &Path, spaces_root: &Path, ask: NetAsk) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The History line's words for a person's branch (0.4.34 and its review): "your branch" for their AI and their page
+    /// alike, with or without saves here, and their changes in a base said too.
+    #[test]
+    fn the_history_line_says_when_a_branch_reads_a_bases_unpublished_changes() {
+        assert_eq!(Reads::Branch { saves: 0, bases: true }.words(), "Your branch has nothing unpublished in this space: you read `main` here, with its unpublished changes in the spaces this one builds on.");
+        assert_eq!(Reads::Branch { saves: 0, bases: false }.words(), "Your branch has nothing unpublished: you read `main`.");
+        assert_eq!(Reads::Branch { saves: 2, bases: true }.words(), "You read `main` with your branch over it: its 2 unpublished saves are in what you read, and so are its unpublished changes in the spaces this one builds on. Other people's branches and suggestions still waiting are not.");
+        assert_eq!(Reads::Branch { saves: 1, bases: false }.words(), "You read `main` with your branch over it: its 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not.");
+        for r in [Reads::Branch { saves: 0, bases: true }, Reads::Branch { saves: 0, bases: false }, Reads::Branch { saves: 3, bases: true }] {
+            assert!(!r.words().contains("person's"), "{}", r.words());
+        }
+    }
 
     #[test]
     fn a_save_takes_the_line_ends_of_the_text_it_replaces_in_the_folder_or_a_draft() {
@@ -6173,7 +6237,7 @@ mod tests {
         assert_eq!(home(&dir, &dir).word(), HISTORY_UNKNOWN);
         assert!(git_status(&dir).is_none());
         assert_eq!(git_info(&dir, &dir)["history"], HISTORY_UNKNOWN);
-        assert!(history_line(&dir, &dir).starts_with("History: unknown right now"), "{}", history_line(&dir, &dir));
+        assert!(history_line(&dir, &dir, Reads::Main).starts_with("History: unknown right now"), "{}", history_line(&dir, &dir, Reads::Main));
         assert!(git_log(&dir, 10, None).unwrap_err().starts_with("git did not answer"));
 
         // commits are on by default, so whether this save would commit is unknown: refused, nothing written
@@ -6628,7 +6692,7 @@ mod tests {
             let _ = git_show_page(&dir, &one, 0, None);
             let _ = git_show_page(&dir, &two, 0, Some("types/customer.yaml"));
             let _ = git_status(&dir);
-            let _ = history_line(&dir, &dir);
+            let _ = history_line(&dir, &dir, Reads::Main);
             assert_eq!(ran(&mark), "", "{}: the History, the Share card or the History line fetched through the folder's program", shape);
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::remove_dir_all(&bin);
@@ -9014,7 +9078,7 @@ mod tests {
         assert_eq!(info["history"], HISTORY_UNREADABLE);
         assert_eq!(info["unreadable"], said);
         assert_eq!(info["repo"], false);
-        assert_eq!(history_line(&dir, &dir), said);
+        assert_eq!(history_line(&dir, &dir, Reads::Main), said);
         assert_eq!(own_repo(&dir, &dir).unwrap_err(), said);
         assert_eq!(git_log(&dir, 5, None).unwrap_err(), said);
         assert_eq!(init_space(&dir, &dir, PAGE), HISTORY_UNREADABLE, "never started over it");

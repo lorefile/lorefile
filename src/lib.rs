@@ -231,6 +231,8 @@ mod structure;
 mod team;
 mod templates;
 #[cfg(feature = "serve")]
+mod house_rules;
+#[cfg(feature = "serve")]
 mod keys;
 #[cfg(feature = "serve")]
 mod tokens;
