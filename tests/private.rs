@@ -509,7 +509,7 @@ fn a_saves_stops_more_never_names_what_is_private_to_a_caller_who_does_not_see_i
 /// Patron (Sponsor) quotes no parent (`parent_says`); a new description of `Engagement.hours` lists the shown guardrail
 /// EN-001, whose words name hours (then an action and a metric that do), but neither Patron's own `hours` field nor the
 /// private guardrail EN-009 (`see_also`).
-/// Asked with include_private by a caller that may (stdio), both are said, a field of the same name first.
+/// Asked with include_private by a caller that may (stdio), both are said, rules first, each private one tagged.
 #[test]
 fn what_a_save_may_contradict_never_names_what_is_private_to_a_caller_who_does_not_see_it() {
     for asked in [false, true] {
@@ -531,7 +531,11 @@ fn what_a_save_may_contradict_never_names_what_is_private_to_a_caller_who_does_n
         if asked {
             assert_eq!(a["parent_says"][0]["entity"], "Patron", "{}", a);
             assert!(a["parent_says"][0]["says"].as_str().unwrap().contains("Someone who pays for the work."), "{}", a);
-            assert_eq!(seen, vec!["Patron.hours", "guardrail EN-001", "guardrail EN-009"], "{}", b);
+            // rules first: the two guardrails' words, then the field of the same name; each private one tagged, as `search`
+            // tags them (0.4.35 review)
+            assert_eq!(seen, vec!["guardrail EN-001", "guardrail EN-009", "Patron.hours"], "{}", b);
+            assert!(b["see_also"][0].get("private").is_none() && b["see_also"][1]["private"].is_string() && b["see_also"][2]["private"].is_string(), "{}", b);
+            assert!(a["parent_says"][0]["private"].is_string(), "{}", a);
             continue;
         }
         let all = format!("{}{}", r[0], r[1]);

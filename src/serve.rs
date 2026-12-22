@@ -1988,7 +1988,7 @@ fn suggest_templates(req: &Asked, st: &mut State<'_>, edit: EditConfig, body: &J
 
 /// The write endpoints. Takes the write lock, applies the change, reloads.
 #[allow(clippy::too_many_arguments)] // one call site per transport; a struct would only rename the arguments
-fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Resp {
+fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, space_id: &str, builtin: bool, edit: EditConfig, spaces_root: &Path, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, as_tool: bool) -> Resp {
     if builtin {
         return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY, "editable": false, "builtin": true }));
     }
@@ -2005,7 +2005,8 @@ fn mutate(req: &Asked, ctx: &Ctx, st: &mut State<'_>, builtin: bool, edit: EditC
             // whose page it was sent from (#108), and nothing straight to main while a review is required
             let via = req.me.person().map(|p| format!("agent via API (for {})", p.name)).unwrap_or_else(|| "agent via API".to_string());
             let edit = if ctx.require_review { EditConfig { allow: false, commit: false, reviewed: true, ..edit } } else { edit };
-            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st).with_max_bundle(ctx.uploads.bundle());
+            // what a save may contradict reads this space and its bases only here, named by its id (0.4.35 review, N6)
+            let srv = McpServer::with_data(&st.ont, st.data()).with_edit(edit).with_via(&via).with_private(st).with_max_bundle(ctx.uploads.bundle()).with_around(Some(crate::clash::Around::alone(space_id, &st.dir)));
             let r = srv.call_tool(str_field(body, "name"), &args);
             (r, srv.reload_needed.get(), srv.saved.take())
         };
@@ -6914,6 +6915,8 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         let Some(space_id) = want else {
             return json_response(404, &json!({ "error": "no space yet: create one in the page (or start the server on an ontology folder)", "no_spaces": true }));
         };
+        // a space deleted while this server held it is one that isn't there (the 0.4.35 security review, S2)
+        r.forget_if_gone(&space_id);
         let Some(space) = reach.open_as(&space_id).and_then(|_| r.info(&space_id).cloned()) else {
             let ids: Vec<&String> = r.spaces.keys().filter(|id| reach.open_as(id).is_some()).collect();
             return json_response(404, &json!({ "error": format!("no space named '{}'", space_id), "spaces": ids }));
@@ -7348,11 +7351,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                     Ok(None) if edits_wait(req, ctx) => review_first(no_draft(ctx, false)),
                     Ok(None) => {
                         let mut w = w;
-                        mutate(req, ctx, &mut w, space.builtin, cfg, &spaces_root, &method, &path, params, &body, as_tool)
+                        mutate(req, ctx, &mut w, &space_id, space.builtin, cfg, &spaces_root, &method, &path, params, &body, as_tool)
                     }
                     Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
                 },
-                (Ok(mut w), None) => mutate(req, ctx, &mut w, space.builtin, cfg, &spaces_root, &method, &path, params, &body, as_tool),
+                (Ok(mut w), None) => mutate(req, ctx, &mut w, &space_id, space.builtin, cfg, &spaces_root, &method, &path, params, &body, as_tool),
                 (Err(e), _) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
             }
         };

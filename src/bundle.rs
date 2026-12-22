@@ -52,9 +52,8 @@ pub struct Queued {
     /// What it stops that went through before (0.4.34, `review::stops_more`): said in the answer, never warned.
     pub stops_more: Vec<String>,
     /// What the shapes its kinds build on say, and the rules elsewhere about the fields it writes about (0.4.35,
-    /// `clash`): said in the answer, never warned.
-    pub parent_says: Vec<Json>,
-    pub see_also: Vec<Json>,
+    /// `clash::check`): said in the answer, never warned.
+    pub clash: crate::clash::Said,
 }
 
 /// The size limits, in words, before anything is read further: at most `MAX_FILES` files and
@@ -207,9 +206,11 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let whole = crate::review::compare_whole(ont, &after_ont);
     let loosens = !crate::review::lets_through(ont, &after_ont, &whole).is_empty();
     // a bundle always waits for a person: what it stops, it stops once accepted
-    let stops_more = crate::mcp::Server::stops_of(ont, &after_ont, &whole, crate::review::Takes::Accepted, hide);
-    // what it may contradict (0.4.35): what the shapes its kinds build on say, and the rules elsewhere about its fields
-    let (parent_says, see_also) = crate::mcp::Server::clash_of(ont, &after_ont, &files, hide, around);
+    // and what it may contradict (0.4.35): what the shapes its kinds build on say, the rules elsewhere about its fields.
+    // What its caller may not read is worked out once for both
+    let held = crate::mcp::Server::held_for(&after_ont, hide);
+    let stops_more = crate::review::stops_more(ont, &after_ont, &whole, crate::review::StopsFor { takes: crate::review::Takes::Accepted, hide: held.as_ref(), page: false });
+    let clash = crate::mcp::Server::clash_of(ont, &after_ont, &files, held.as_ref(), around);
     // its counts the review's way, for Needs you (0.4.14): the review counts this same list
     let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
@@ -242,7 +243,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
     let fixes = out.fixes.clone();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more, parent_says, see_also })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more, clash })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -290,12 +291,7 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
         j["stops_more"] = json!(edit::stops_shown(&q.stops_more));
     }
     // what it may contradict (0.4.35, experimental): only when there is any
-    if !q.parent_says.is_empty() {
-        j["parent_says"] = json!(q.parent_says);
-    }
-    if !q.see_also.is_empty() {
-        j["see_also"] = json!(q.see_also);
-    }
+    q.clash.put(&mut j);
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {
         j["diagnostics"] = json!(q.added.iter().take(SHOWN_WARNINGS).map(edit::with_fix).collect::<Vec<_>>());

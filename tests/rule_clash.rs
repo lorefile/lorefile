@@ -1,8 +1,9 @@
 //! A save shows the rules it might contradict (0.4.35): a change to a kind quotes what its parent says
-//! (`parent_says`, Check A), and a change to what a field says lists the rules elsewhere in the workspace that name the
-//! same field (`see_also`, Check B). The made-up agency acme keeps a shared base, `acme-base`, whose `DailyOrders` says
-//! never to add the regional and national tables together; `globex` builds on it, one kind per table; `acme` is acme's
-//! own space, with `Mapping.region`, and doesn't build on the base. Dana owns the server; Sam opens `acme` only.
+//! (`parent_says`, Check A), and a change to what a field says lists the rules elsewhere in the workspace about a field so
+//! called (`see_also`, Check B), rules before definitions. The made-up agency acme keeps a shared base, `acme-base`, whose
+//! `DailyOrders` says never to add the regional and national tables together; `globex` builds on it, one kind per table;
+//! `acme` is acme's own space, with `Mapping.region`, and doesn't build on the base. Dana owns the server; Sam opens
+//! `acme` only; Lee opens every space.
 #![cfg(feature = "serve")]
 
 use lorefile::{Access, Role, ServeOptions, Server, Team, TokenSpec, Tokens};
@@ -169,8 +170,31 @@ fn items(j: &Json, key: &str) -> Vec<Json> {
     j[key].as_array().cloned().unwrap_or_default()
 }
 
-/// Check A: describing one kind quotes its parent, in the base it lives in; five kinds in one save give one item that
-/// counts them; a save on an entity with no parent says nothing of it.
+fn note(j: &Json) -> String {
+    j["note"].as_str().or(j["say"].as_str()).unwrap_or("").to_string()
+}
+
+/// `(space, item)` of each `see_also` item.
+fn listed(j: &Json) -> Vec<(String, String)> {
+    items(j, "see_also").iter().map(|i| (i["space"].as_str().unwrap_or("").to_string(), i["item"].as_str().unwrap_or("").to_string())).collect()
+}
+
+fn pair(space: &str, item: &str) -> (String, String) {
+    (space.to_string(), item.to_string())
+}
+
+/// A person's own AI: their page, then their AI's token.
+fn own_ai(addr: SocketAddr, link: &str) -> String {
+    Browser::open(addr, link).ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string()
+}
+
+const PARENT_LINE: &str = "Before you go on: your kinds get the rules of what they build on (`parent_says`). If your change says the opposite, tell the user both and ask which is right; never change a shared shape for one kind. Until they say, add an open question on your kind that names both.";
+const SEE_LINE: &str = "Before you go on: other rules name this field (`see_also`). If one says the opposite of your change, tell the user both and ask which is right, then fix the wrong one in its own space. Until they say, add an open question on your field that names both.";
+
+/// Check A: describing one kind quotes its parent, in the base it lives in, whole when it is short; five kinds in one
+/// save give one item that counts them; a save on an entity with no parent says nothing of it; a file, a bundle and a
+/// run say it too. A kind's own words that name a field it gets from its parent look for rules about that field, and
+/// the parent `parent_says` quotes is never listed there again.
 #[test]
 fn a_kinds_save_quotes_what_its_parent_says() {
     if !has_git() {
@@ -179,69 +203,78 @@ fn a_kinds_save_quotes_what_its_parent_says() {
     let f = acme("parent", true);
     let server = start(&f.0);
     let addr = server.addr();
+    load_all(addr);
     let j = save(addr, AGENT, "propose_patch", json!({ "space": "globex", "op": "set_type_description", "type": "GlobexOrdersEu", "text": "Globex's EU orders, one row per day, summed across EU regions.", "reason": "Dana said so" }));
     let said = items(&j, "parent_says");
     assert_eq!(said.len(), 1, "{}", j);
     assert_eq!((said[0]["entity"].as_str(), said[0]["space"].as_str()), (Some("DailyOrders"), Some("acme-base")), "{}", j);
-    assert_eq!(said[0]["kinds"], "GlobexOrdersEu builds on acme-base · DailyOrders, which says:", "{}", j);
-    assert!(said[0]["says"].as_str().unwrap().contains("Never add the regional and national tables together."), "{}", j);
-    let note = j["note"].as_str().unwrap();
-    assert!(note.contains("(`parent_says`). Does your change agree with it? If not, fix one of them, or record a `conflict` decision that names both."), "{}", note);
-    // an entity-level change names no field: nothing elsewhere is looked for
-    assert!(j.get("see_also").is_none(), "{}", j);
+    assert_eq!(said[0]["lead"], "GlobexOrdersEu builds on acme-base · DailyOrders, which says:", "{}", j);
+    assert_eq!(said[0]["says"], "Orders per day as each table reports them. Never add the regional and national tables together. Do not combine distinct channels merely because they share a region tag.", "short: whole, {}", j);
+    assert!(note(&j).starts_with(PARENT_LINE), "first in the note: {}", note(&j));
+    // "one row per day" names the field `day` it gets from DailyOrders: the rules about `day`, never DailyOrders again
+    assert_eq!(listed(&j), vec![pair("acme-base", "DailyOrders.day"), pair("acme-base", "DailyOrders.revenue")], "{}", j);
+    assert!(note(&j).contains(SEE_LINE), "{}", note(&j));
     // five kinds in one save: one item, counting them
     let ops: Vec<Json> = KINDS.iter().map(|k| json!({ "op": "set_type_description", "type": k, "text": format!("{}'s orders, as the table reports them.", k) })).collect();
     let j = save(addr, AGENT, "propose_patch", json!({ "space": "globex", "ops": ops, "reason": "Dana said so" }));
     let said = items(&j, "parent_says");
     assert_eq!(said.len(), 1, "{}", j);
-    assert!(said[0]["kinds"].as_str().unwrap().starts_with("These 5 build on acme-base · DailyOrders"), "{}", j);
+    assert!(said[0]["lead"].as_str().unwrap().starts_with("These 5 build on acme-base · DailyOrders"), "{}", j);
     // no parent, no key
-    let j = save(addr, AGENT, "propose_patch", json!({ "space": "acme", "op": "set_type_description", "type": "Mapping", "text": "Which of Globex's tables belong to which channel.", "reason": "Dana said so" }));
-    assert!(j.get("parent_says").is_none() && !j["note"].as_str().unwrap().contains("parent_says"), "{}", j);
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "acme", "op": "set_type_description", "type": "Mapping", "text": "Which of Globex's tables belong to which group.", "reason": "Dana said so" }));
+    assert!(j.get("parent_says").is_none() && !note(&j).contains("parent_says"), "{}", j);
     // a file sent whole says it too, and a bundle
     let eu = "entity: GlobexOrdersEu\nextends: DailyOrders\ndescription: Globex's EU orders, regions added up.\n";
     let j = save(addr, AGENT, "propose_change", json!({ "space": "globex", "file": "types/globexorderseu.yaml", "content": eu, "reason": "x" }));
     assert_eq!(items(&j, "parent_says").len(), 1, "{}", j);
     let j = save(addr, AGENT, "propose_bundle", json!({ "space": "globex", "files": [{ "path": "types/globexordersus.yaml", "content": "entity: GlobexOrdersUs\nextends: DailyOrders\ndescription: Globex's US orders, regions added up.\n" }], "reason": "x" }));
     assert_eq!(items(&j, "parent_says")[0]["entity"], "DailyOrders", "{}", j);
-    assert!(j["note"].as_str().unwrap().contains("`parent_says`"), "{}", j);
+    assert!(note(&j).starts_with(PARENT_LINE), "{}", j);
     // and what a run taught, in its `say`
     let run = json!({ "space": "globex", "run_name": "Globex's UK week", "run_at": "2026-12-22", "steps": [{ "n": 1, "action": "read the UK table", "result": "one row per day" }], "claims": [{ "op": "set_type_description", "type": "GlobexOrdersUk", "text": "Globex's UK orders, one row per day.", "evidence_step": 1 }], "answers": { "by": "Dana", "confirmed": [] }, "reason": "x" });
     let j = save(addr, AGENT, "learn_run", run);
-    assert_eq!(items(&j, "parent_says")[0]["kinds"], "GlobexOrdersUk builds on acme-base · DailyOrders, which says:", "{}", j);
-    assert!(j["say"].as_str().unwrap().contains("Does your change agree with it?"), "{}", j);
+    assert_eq!(items(&j, "parent_says")[0]["lead"], "GlobexOrdersUk builds on acme-base · DailyOrders, which says:", "{}", j);
+    assert!(j["say"].as_str().unwrap().starts_with(PARENT_LINE), "{}", j);
+    assert!(j.get("clash_note").is_none(), "the note's makings never reach the caller: {}", j);
+    // a save that doesn't compile carries neither list nor its line
+    let (t, _) = call(addr, AGENT, "propose_change", json!({ "space": "globex", "file": "types/globexorderseu.yaml", "content": "entity: GlobexOrdersEu\nextends: NoSuchShape\ndescription: Globex's EU orders.\n", "reason": "x" }));
+    assert!(!t.contains("parent_says") && !t.contains("see_also") && !t.contains("Before you go on") && !t.contains("clash_note"), "{}", t);
     server.stop().unwrap();
 }
 
-/// Check B: a decision on `Mapping.region` in acme's own space lists the base's rules about the region tag, a field of
-/// the same name first, though acme doesn't build on the base; never `Mapping.region` itself. Sam, who opens `acme`
-/// only, is shown nothing of the base; once the base is archived, nobody is.
+/// Check B: a decision on `Mapping.region` in acme's own space lists the base's rules about the region tag, the shared
+/// shape's rule first, though acme doesn't build on the base; never `Mapping.region` itself. Sam, who opens `acme` only,
+/// is shown nothing of the base; Lee, who opens every space, is, on his own branch.
 #[test]
-fn a_fields_save_lists_rules_elsewhere_that_name_it_and_only_where_its_caller_may_read() {
+fn a_fields_save_lists_rules_elsewhere_and_only_where_its_caller_may_read() {
     if !has_git() {
         return;
     }
     let f = acme("see-also", true);
     let top = f.0.clone();
-    let sam_link = Team::open(&top).unwrap().add_with("Sam", &Access::only([("acme", Role::Editor)])).unwrap();
+    let team = Team::open(&top).unwrap();
+    let sam_link = team.add_with("Sam", &Access::only([("acme", Role::Editor)])).unwrap();
+    let lee_link = team.add_with("Lee", &Access::every(Role::Editor)).unwrap();
     let server = start(&top);
     let addr = server.addr();
     load_all(addr);
     // Sam's own AI saves to his branch, and opens acme only: the base, loaded on the server, is not his to read
-    let sam = Browser::open(addr, &sam_link);
-    let claude = sam.ok("/api/tokens", json!({ "app": "Claude" }))["made"]["token"].as_str().unwrap().to_string();
-    let (text, bad) = call(addr, &claude, "propose_patch", region_rule("acme"));
+    let (text, bad) = call(addr, &own_ai(addr, &sam_link), "propose_patch", region_rule("acme"));
     assert!(!bad && text.contains("\"saved_to\""), "{}", text);
     assert!(!text.contains("see_also") && !text.contains("acme-base") && !text.contains("the rows came from") && !text.contains("distinct channels"), "{}", text);
-    // the owner's agent reads every space
+    // Lee's own AI reads every space: on his branch, the list and its line
+    let mut rule = region_rule("acme");
+    rule["decided"]["statement"] = json!("Each region tag is one channel.");
+    let j = save(addr, &own_ai(addr, &lee_link), "propose_patch", rule);
+    assert!(j["saved_to"] == "your branch" && listed(&j).first() == Some(&pair("acme-base", "DailyOrders")) && note(&j).starts_with(SEE_LINE), "{}", j);
+    // the owner's agent reads every space: the shared shape's rule, then the field of the same name
     let j = save(addr, AGENT, "propose_patch", region_rule("acme"));
     let said = items(&j, "see_also");
     assert_eq!(said.len(), 2, "{}", j);
-    assert_eq!(said[0], json!({ "space": "acme-base", "item": "DailyOrders.region", "says": "The region tag of the table the rows came from." }), "a field of the same name first: {}", j);
-    assert_eq!(said[1], json!({ "space": "acme-base", "item": "DailyOrders", "says": "Do not combine distinct channels merely because they share a region tag." }), "\"regional\" is not \"region\": {}", j);
-    assert!(!j.to_string().contains("\"item\":\"Mapping.region\""), "never the field itself: {}", j);
-    let note = j["note"].as_str().unwrap();
-    assert!(note.contains("Other rules name the same field (`see_also`). Check they agree. If one is out of date, fix it in its own space, or record a `conflict` decision naming both."), "{}", note);
+    assert_eq!(said[0], json!({ "space": "acme-base", "item": "DailyOrders", "says": "Do not combine distinct channels merely because they share a region tag." }), "a rule before a definition, and \"regional\" is not \"region\": {}", j);
+    assert_eq!(said[1], json!({ "space": "acme-base", "item": "DailyOrders.region", "says": "The region tag of the table the rows came from." }), "{}", j);
+    assert!(!listed(&j).contains(&pair("acme", "Mapping.region")), "never the field itself: {}", j);
+    assert!(note(&j).starts_with(SEE_LINE), "first in the note: {}", note(&j));
     assert!(j.get("parent_says").is_none(), "Mapping is no kind: {}", j);
     // two fields written in one save never list each other: what the save wrote is its own
     let ops = json!([
@@ -249,8 +282,7 @@ fn a_fields_save_lists_rules_elsewhere_that_name_it_and_only_where_its_caller_ma
         { "op": "set_property_description", "type": "Mapping", "property": "channel", "text": "The channel a region tag counts toward." },
     ]);
     let j = save(addr, AGENT, "propose_patch", json!({ "space": "acme", "ops": ops, "reason": "Dana said so" }));
-    let listed: Vec<&str> = j["see_also"].as_array().unwrap_or_else(|| panic!("{}", j)).iter().map(|i| i["item"].as_str().unwrap()).collect();
-    assert_eq!(listed, vec!["DailyOrders.region", "DailyOrders", "Mapping"], "{}", j);
+    assert_eq!(listed(&j), vec![pair("acme-base", "DailyOrders"), pair("acme-base", "DailyOrders.region"), pair("acme", "Mapping")], "{}", j);
     // a customer key never saves, so it never reads any of this
     let key = Tokens::open(&top).unwrap().add("globex-reader", &TokenSpec::customer("globex")).unwrap();
     let (t, bad) = call(addr, &key, "propose_patch", region_rule("globex"));
@@ -279,10 +311,11 @@ fn an_archived_space_is_never_quoted() {
     server.stop().unwrap();
 }
 
-/// Six rules name `region`: three are listed, in the brief's order (a field of the same name, then decisions and
-/// guardrails, then a shared shape, then the rest).
+/// Six definitions name `region`: three are listed, rules before definitions (a decision or a guardrail's words, then a
+/// shared shape, then a field of the same name, then the rest), and nothing quoted holds a character that shows as
+/// nothing.
 #[test]
-fn six_matches_give_the_three_that_rank_first() {
+fn rules_rank_before_definitions() {
     let f = folder("six");
     let top = f.0.clone();
     space(&top, "acme", "", &[("types/mapping.yaml", MAPPING)], false);
@@ -291,16 +324,16 @@ fn six_matches_give_the_three_that_rank_first() {
         ("types/shape.yaml", "entity: Shape\ndescription: One row per region and day.\nproperties:\n  shape_id: { type: string, key: true, description: Its id. }\n"),
         ("types/shape_eu.yaml", "entity: ShapeEu\nextends: Shape\ndescription: The EU table.\n"),
         ("types/account.yaml", "entity: Account\ndescription: A customer account.\nproperties:\n  account_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: Each account's region as sales calls it. }\ndecided:\n  - by: Dana\n    at: 2026-12-01\n    statement: Accounts never change region once signed.\n"),
-        ("constraints/rules.yaml", "constraints:\n  - id: ACC-1\n    name: has a region\n    applies_to: Account\n    rule: filled(region)\n    severity: warn\n    rationale: A region must be set before billing.\n"),
+        ("constraints/rules.yaml", "constraints:\n  - id: ACC-1\n    name: has a region\n    applies_to: Account\n    rule: filled(region)\n    severity: warn\n    rationale: \"A region must be set before billing.\\U000E0049\\U000E0047\\u2060\\uFEFF\\u202E\"\n"),
         ("glossary.yaml", "terms:\n  - term: patch\n    means: Visit\n    description: The visits of one sales region.\n"),
     ], false);
     let server = start(&top);
     let addr = server.addr();
     load_all(addr);
     let j = save(addr, AGENT, "propose_patch", region_rule("acme"));
-    let said: Vec<(String, String)> = items(&j, "see_also").iter().map(|i| (i["space"].as_str().unwrap().to_string(), i["item"].as_str().unwrap().to_string())).collect();
-    assert_eq!(said, vec![("acme-notes".to_string(), "Account.region".to_string()), ("acme-notes".to_string(), "Account".to_string()), ("acme-notes".to_string(), "guardrail ACC-1".to_string())], "{}", j);
-    assert_eq!(items(&j, "see_also")[1]["says"], "Accounts never change region once signed.", "{}", j);
+    assert_eq!(listed(&j), vec![pair("acme-notes", "Account"), pair("acme-notes", "guardrail ACC-1"), pair("acme-notes", "Shape")], "{}", j);
+    assert_eq!(items(&j, "see_also")[0]["says"], "Decided: Accounts never change region once signed.", "{}", j);
+    assert_eq!(items(&j, "see_also")[1]["says"], "A region must be set before billing.", "no hidden characters: {}", j);
     server.stop().unwrap();
 }
 
@@ -323,6 +356,117 @@ fn a_save_reads_fifty_other_spaces_and_says_so() {
     assert_eq!(said.len(), 1, "{}", j);
     assert_eq!(said[0]["space"], "s001", "{}", j);
     assert!(!j.to_string().contains("s200"), "{}", j);
-    assert!(j["note"].as_str().unwrap().contains("(`see_also`; 50 spaces looked at, more not)"), "{}", j["note"]);
+    assert!(note(&j).contains("(`see_also`; 50 spaces looked at, the rest not)"), "{}", note(&j));
+    server.stop().unwrap();
+}
+
+/// The case that found the gap, as the ontology review built it: a 560-character shared shape with its rules last, plain
+/// `region` fields in two client spaces, and acme's own space marked internal. Before any other space is opened the
+/// note says which weren't looked at; then the shape's rule comes first in `see_also` and is quoted in `parent_says`; a
+/// client's save quotes nothing of the internal space, another internal space's may; and the open question the note
+/// asks for is taken as it is, adding no warning.
+#[test]
+fn the_incident_end_to_end() {
+    let f = folder("incident");
+    let top = f.0.clone();
+    const SHAPE: &str = "entity: DailyOrders\ndescription: >-\n  Orders per day as each client's warehouse table reports them, one row per day and region tag. Every client\n  sends one or more tables in this shape: a national table, regional tables, and sometimes a table per sales\n  channel, each with its own region tag. The tables overlap: the national table already holds what the regional\n  ones hold, and a channel table may repeat rows of both. Revenue is in the table's own currency, before refunds.\n  Do not combine distinct channels merely because they share a region tag. Do not sum overlapping representations.\nproperties:\n  day: { type: date, key: true, description: The day the orders were placed. }\n  region: { type: string, key: true, description: The region tag of the table the rows came from. }\n  revenue: { type: number, unit: EUR, description: What was sold that day. }\ndecided:\n  - by: Dana\n    at: 2026-12-01\n    statement: Keep each client table as its own kind.\n";
+    space(&top, "acme-base", "", &[("types/daily_orders.yaml", SHAPE)], false);
+    space(&top, "acme", "", &[("types/mapping.yaml", "entity: Mapping\ndescription: Which client tables belong to which channel.\nproperties:\n  mapping_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: The region tag a client sends with each table. }\n  channel: { type: string, description: The channel a table counts toward. }\n")], false);
+    let kinds = ["Eu", "Us", "Uk", "De", "Fr", "It", "Es", "Nl", "Se"];
+    let files: Vec<(String, String)> = kinds.iter().map(|k| (format!("types/globexorders{}.yaml", k.to_lowercase()), format!("entity: GlobexOrders{}\nextends: DailyOrders\ndescription: Globex's {} orders table.\n", k, k))).collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    space(&top, "globex", "uses:\n  - space: acme-base\n", &refs, false);
+    space(&top, "initech", "", &[("types/store.yaml", "entity: Store\ndescription: One of Initech's shops.\nproperties:\n  store_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: The region the store is in. }\n")], false);
+    space(&top, "umbrella", "", &[("types/account.yaml", "entity: Account\ndescription: A customer account.\nproperties:\n  account_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: The sales region of the account. }\n")], false);
+    let ws = lorefile::Workspace::open(&top).unwrap();
+    ws.set_internal("acme", true, "Dana").unwrap();
+    let server = start(&top);
+    let addr = server.addr();
+    // nobody has opened the other spaces yet: said, with what to search for
+    let j = save(addr, AGENT, "propose_patch", region_rule("acme"));
+    eprintln!("INCIDENT before any space is opened:\n{}", serde_json::to_string_pretty(&json!({ "see_also": j.get("see_also"), "note": j["note"] })).unwrap());
+    assert!(j.get("see_also").is_none(), "{}", j);
+    assert!(note(&j).starts_with("Before you go on: no rule elsewhere that names `region` was found in the spaces looked at (4 spaces not looked at, acme-base, globex, initech and umbrella: nobody has opened them since the server started; `search` them for `region` before you go on)."), "{}", note(&j));
+    load_all(addr);
+    // save 1: acme's own AI writes the rule on Mapping.region
+    let mut rule = region_rule("acme");
+    rule["decided"]["statement"] = json!("Tables that share a region tag count as one channel.");
+    let j = save(addr, AGENT, "propose_patch", rule);
+    eprintln!("INCIDENT save 1 (acme · Mapping.region):\n{}", serde_json::to_string_pretty(&json!({ "see_also": j["see_also"], "note": j["note"] })).unwrap());
+    let said = items(&j, "see_also");
+    assert_eq!((said[0]["space"].as_str(), said[0]["item"].as_str()), (Some("acme-base"), Some("DailyOrders")), "{}", j);
+    assert!(said[0]["says"].as_str().unwrap().ends_with("Do not combine distinct channels merely because they share a region tag."), "the rule, first: {}", j);
+    assert_eq!(listed(&j)[1..], [pair("acme-base", "DailyOrders.region"), pair("initech", "Store.region")], "{}", j);
+    // save 2: nine kinds described so, in globex
+    let ops: Vec<Json> = kinds.iter().map(|k| json!({ "op": "set_type_description", "type": format!("GlobexOrders{}", k), "text": format!("Globex's {} orders table. Its region tag says which channel it is: tables with the same tag are one channel.", k) })).collect();
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "globex", "ops": ops, "reason": "the user said so" }));
+    eprintln!("INCIDENT save 2 (9 kinds in globex):\n{}", serde_json::to_string_pretty(&json!({ "parent_says": j["parent_says"], "see_also": j["see_also"], "note": j["note"] })).unwrap());
+    let parent = &items(&j, "parent_says")[0];
+    assert_eq!(parent["lead"], "These 9 build on acme-base · DailyOrders, which says:", "{}", j);
+    let says = parent["says"].as_str().unwrap();
+    assert!(says.starts_with("Orders per day as each client's warehouse table reports them, one row per day and region tag. … ") && says.contains("Do not combine distinct channels merely because they share a region tag. Do not sum overlapping representations. (cut: `describe` DailyOrders in acme-base reads all of it) Decided: Keep each client table as its own kind."), "{}", says);
+    assert!(note(&j).starts_with(PARENT_LINE) && note(&j).contains(SEE_LINE), "{}", note(&j));
+    assert!(!listed(&j).iter().any(|(s, _)| s == "acme"), "an internal space is never quoted into a client's: {}", j);
+    // into another internal space, it is
+    ws.set_internal("umbrella", true, "Dana").unwrap();
+    let j = save(addr, AGENT, "propose_patch", json!({ "space": "umbrella", "op": "add_decision", "kind": "entity", "name": "Account", "field": "region", "decided": { "by": "Dana", "at": "2026-12-23", "statement": "Accounts in one region are one market." }, "reason": "x" }));
+    assert_eq!(listed(&j).first(), Some(&pair("acme", "Mapping.region")), "{}", j);
+    assert!(items(&j, "see_also")[0]["says"].as_str().unwrap().starts_with("Decided: "), "{}", j);
+    // what the note asks for is taken as it is: an open question that names both rules by space and name
+    let ask = json!({ "space": "acme", "op": "add_decision", "kind": "entity", "name": "Mapping", "field": "region", "decided": { "by": "Dana", "at": "2026-12-23", "status": "open", "statement": "Does acme · Mapping.region agree with acme-base · DailyOrders about tables that share a region tag?" }, "reason": "the save's answer showed both rules" });
+    let j = save(addr, AGENT, "propose_patch", ask);
+    assert!(j["ok"] == true && j["written"] == true && j["warnings"] == 0 && j["diagnostics"].as_array().is_some_and(|d| d.is_empty()), "{}", j);
+    server.stop().unwrap();
+}
+
+/// Two parents at most, nearest first, a parent with nothing to say skipped, and how many more there were; a save that
+/// changes only a kind's rows says nothing of its parents.
+#[test]
+fn parents_are_two_at_most_nearest_first() {
+    let f = folder("chain");
+    let top = f.0.clone();
+    space(&top, "chain", "", &[
+        ("types/top.yaml", "entity: Top\ndescription: Top says never to mix currencies.\nproperties:\n  top_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/root.yaml", "entity: Root\nextends: Top\ndescription: Root says one row per day.\n"),
+        ("types/base.yaml", "entity: Base\nextends: Root\ndescription: Base says one table per client.\n"),
+        ("types/mid.yaml", "entity: Mid\nextends: Base\n"),
+        ("types/leaf.yaml", "entity: Leaf\nextends: Mid\ndescription: A leaf.\n"),
+    ], false);
+    let server = start(&top);
+    let addr = server.addr();
+    let j = save(addr, AGENT, "propose_patch", json!({ "op": "set_type_description", "type": "Leaf", "text": "A leaf of the chain.", "reason": "x" }));
+    let names: Vec<String> = items(&j, "parent_says").iter().map(|p| p["entity"].as_str().unwrap_or("").to_string()).collect();
+    assert_eq!(names, vec!["Base", "Root"], "{}", j);
+    assert!(note(&j).contains("(`parent_says`; 1 more parent not quoted)"), "{}", note(&j));
+    // only its rows: nothing of what it builds on
+    let j = save(addr, AGENT, "propose_change", json!({ "file": "types/leaf.yaml", "content": "entity: Leaf\nextends: Mid\ndescription: A leaf of the chain.\ninstances:\n  - { top_id: L-1 }\n", "reason": "x" }));
+    assert!(j.get("parent_says").is_none(), "{}", j);
+    server.stop().unwrap();
+}
+
+/// A space deleted while the server runs (from the library, as from the command line) is gone: it can't be described,
+/// and no save quotes it (a 0.4.34 bug the 0.4.35 security review found).
+#[test]
+fn a_space_deleted_while_the_server_runs_is_gone() {
+    let f = folder("deleted");
+    let top = f.0.clone();
+    space(&top, "acme", "", &[("types/mapping.yaml", MAPPING)], false);
+    space(&top, "hooli", "", &[("types/thing.yaml", "entity: Thing\ndescription: A thing.\nproperties:\n  thing_id: { type: string, key: true, description: Its id. }\n  region: { type: string, description: Each thing has a region tag. }\n")], false);
+    let lee = Team::open(&top).unwrap().add_with("Lee", &Access::every(Role::Editor)).unwrap();
+    let server = start(&top);
+    let addr = server.addr();
+    load_all(addr);
+    let j = save(addr, AGENT, "propose_patch", region_rule("acme"));
+    assert!(listed(&j).contains(&pair("hooli", "Thing.region")), "{}", j);
+    let ws = lorefile::Workspace::open(&top).unwrap();
+    ws.archive("hooli", "Dana").unwrap();
+    ws.delete("hooli", "hooli", "Dana").unwrap();
+    let lee_ai = own_ai(addr, &lee);
+    let (t, bad) = call(addr, &lee_ai, "describe", json!({ "space": "hooli", "name": "Thing" }));
+    assert!(bad && !t.contains("Each thing has a region tag"), "{}", t);
+    let mut rule = region_rule("acme");
+    rule["decided"]["statement"] = json!("Each region tag is one channel.");
+    let j = save(addr, &lee_ai, "propose_patch", rule);
+    assert!(!j.to_string().contains("hooli"), "{}", j);
     server.stop().unwrap();
 }
