@@ -2475,6 +2475,49 @@ impl Ontology {
         Some(j)
     }
 
+    /// What reads a shared shape, an entity other entities here are kinds of (0.4.33): "12 kinds read this
+    /// (GlobexSpendGoogle, GlobexSpendMeta, … 3 shown), and every space built on acme-base. Write here only what is true
+    /// of all of them; what is true of only one goes on that kind." `None` for an entity no kind here reads, outside a
+    /// space others build on. A private kind is never counted or named; spaces built on its home are named only as
+    /// "every space built on X". One entity: `shared_all` for many.
+    pub fn shared_words(&self, name: &str) -> Option<String> {
+        self.shared_all().remove(name)
+    }
+
+    /// `shared_words` of every entity, in one pass over the space (0.4.33 reviews): the kinds by parent, the private
+    /// set and the spaces built on this one worked out once.
+    pub fn shared_all(&self) -> HashMap<String, String> {
+        let set = crate::private::PrivateSet::of(self);
+        let mut kinds: HashMap<String, Vec<&str>> = HashMap::new();
+        for k in self.types.values().filter(|k| k.retired.is_none() && !k.file.starts_with("uses/") && !set.is_private(crate::private::Kind::Entity, &k.name)) {
+            if let Some(p) = k.parent.clone().or_else(|| k.extends_name()) {
+                kinds.entry(p).or_default().push(k.name.as_str());
+            }
+        }
+        let built = !crate::compose::built_on(&self.root).is_empty();
+        let mut out = HashMap::new();
+        for t in self.types.values() {
+            let words = match kinds.get_mut(&t.name) {
+                Some(ks) if !ks.is_empty() => {
+                    ks.sort_unstable();
+                    let shown: Vec<&str> = ks.iter().take(3).copied().collect();
+                    let list = if ks.len() > 3 { format!("{}, … {} shown", shown.join(", "), shown.len()) } else { shown.join(", ") };
+                    let home = match self.layer_of(&t.file) {
+                        Some(l) => Some(self.listed_base(&l).strip_prefix("space ").map(str::to_string).unwrap_or_else(|| self.listed_base(&l))),
+                        None => built.then(|| self.manifest.name.clone()),
+                    };
+                    let also = home.map(|h| format!(", and every space built on {}", h)).unwrap_or_default();
+                    format!("{} read this ({}){}. Write here only what is true of all of them; what is true of only one goes on that kind.", if ks.len() == 1 { "1 kind".to_string() } else { format!("{} kinds", ks.len()) }, list, also)
+                }
+                // in a base, the kinds are in the spaces built on it, never named here: it is still read by all of them
+                _ if built && self.layer_of(&t.file).is_none() => format!("Every space built on {} reads this. Write here only what is true of all of them; what is true of only one space goes on its own kinds there.", self.manifest.name),
+                _ => continue,
+            };
+            out.insert(t.name.clone(), words);
+        }
+        out
+    }
+
     fn describe_inner(&self, name: &str) -> Option<Json> {
         let mut j = self.describe_as_written(name)?;
         self.with_extra(&mut j);

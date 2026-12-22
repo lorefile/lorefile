@@ -121,6 +121,7 @@ describe         sample.note
 describe         sample.params
 describe         sample.table
 describe         sample.tool
+describe         shared
 describe         source
 describe         source.columns
 describe         source.columns.name

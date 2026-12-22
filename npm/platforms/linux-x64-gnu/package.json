@@ -1,6 +1,6 @@
 {
   "name": "@lorefile/linux-x64-gnu",
-  "version": "0.4.32",
+  "version": "0.4.33",
   "description": "Lorefile's native file for Linux on x86_64 (glibc 2.28 or newer): the Rust library and the lorefile program. The lorefile package installs it; use that one.",
   "homepage": "https://github.com/lorefile/lorefile#readme",
   "bugs": "https://github.com/lorefile/lorefile/issues",

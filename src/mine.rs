@@ -270,7 +270,7 @@ fn errors_with(root: &std::path::Path, d: &Draft, files: &[(String, Option<Strin
     for (f, t) in files {
         ov.insert(f.clone(), t.clone());
     }
-    let (_, report) = crate::edit::check_many(root, &ov).map_err(|e| format!("{:#}", e))?;
+    let (_, report) = crate::compose::on_branch(&d.id, || crate::edit::check_many(root, &ov)).map_err(|e| format!("{:#}", e))?;
     Ok(report.diags.iter().filter(|x| x.level == crate::validate::Level::Error).map(|x| (x.code.to_string(), x.message.clone(), x.file.clone())).collect())
 }
 
@@ -607,11 +607,19 @@ const PER_CELL: usize = 165;
 /// the branch. Kept by the branch's tip, so a server that hasn't seen the tip compiles it once; the page's view
 /// of the same branch (`serve::view_for`, `keep_page_view`) is the same one, kept once (0.4.24).
 pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save]) -> Result<View, String> {
+    view_with(main, d, saves, true)
+}
+
+/// `view`, reading the person's branch of each base only when `bases` (their own view); a reviewer's view of the branch
+/// reads each base as it is live, what Accept publishes it against (the 0.4.33 security review).
+pub fn view_with(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Save], bases: bool) -> Result<View, String> {
     let key = (main.dir.clone(), d.branch.clone());
+    // kept by the branch's tips in the bases it reads too (0.4.33): a save there reaches this view
+    let tips = if bases { format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id)) } else { format!("{}:live", d.tip) };
     let hit = {
         let mut v = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
         match v.get_mut(&key) {
-            Some((fp, tip, l, m, read, _)) if *fp == main.fp && *tip == d.tip => {
+            Some((fp, tip, l, m, read, _)) if *fp == main.fp && *tip == tips => {
                 *read = std::time::Instant::now();
                 match m {
                     Some(m) => return Ok((l.clone(), m.clone())),
@@ -624,13 +632,85 @@ pub fn view(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, saves: &[Sa
     let l = match hit {
         Some(l) => l,
         None => {
-            let (ont, report) = crate::edit::check_many(&main.dir, &d.overrides()).map_err(|e| format!("{:#}", e))?;
-            std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &d.tip)))
+            let compile = || crate::edit::check_many(&main.dir, &d.overrides());
+            let (ont, report) = if bases { crate::compose::on_branch(&d.id, compile) } else { compile() }.map_err(|e| format!("{:#}", e))?;
+            std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &tips)))
         }
     };
     let m = std::sync::Arc::new(marks(&main.ont, &l.ont, saves));
-    put(&main.dir, &d.branch, main.fp, &d.tip, l.clone(), Some(m.clone()));
+    put(&main.dir, &d.branch, main.fp, &tips, l.clone(), Some(m.clone()));
     Ok((l, m))
+}
+
+/// A person's view of a space where they have no branch, but have one in a space it builds on (0.4.33): main, with each
+/// base read as their branch has it. `None` when no base has their branch: main is their view. Kept as their views
+/// are, by the bases' tips.
+pub fn bases_view(main: &std::sync::Arc<crate::spaces::Loaded>, id: &str) -> Option<std::sync::Arc<crate::spaces::Loaded>> {
+    let tips = crate::compose::branch_tips(&main.dir, id);
+    if tips.is_empty() {
+        return None;
+    }
+    let branch = format!("bases-of/{}", id);
+    if let Some(v) = kept_view(&main.dir, &branch, main.fp, &tips) {
+        return Some(v);
+    }
+    let (ont, report) = crate::compose::on_branch(id, || crate::edit::check_many(&main.dir, &crate::loader::Overrides::new())).ok()?;
+    let v = std::sync::Arc::new(main.overlay(ont, report, fp_with(main.fp, &tips)));
+    put(&main.dir, &branch, main.fp, &tips, v.clone(), None);
+    Some(v)
+}
+
+/// What an answer marks as not yet published in a view of a space that reads a person's branch of its bases, with no
+/// branch here (0.4.33 review): each definition that differs from main, as their branch's.
+pub fn base_marks(main: &crate::ontology::Ontology, view: &crate::ontology::Ontology) -> HashMap<String, Json> {
+    crate::review::compare_whole(main, view)
+        .into_iter()
+        .filter(|c| c["op"] != "remove")
+        .filter_map(|c| c["name"].as_str().filter(|n| !n.is_empty()).map(|n| (n.to_string(), json!({ "words": WORDS, "base": true }))))
+        .collect()
+}
+
+/// The most changes one save's card lists in each group, as the Review board caps its cards (`review/big.rs`).
+const SAVE_CHANGES: usize = 50;
+
+/// One save's changes (0.4.33): its files as they were just before it and just after its last correction, laid over
+/// the rest of the branch, compared as the Review board compares (`review::compare_whole`). What changes a shared
+/// shape (an entity other entities here are kinds of) comes first, whole, with before and after and its W197; the
+/// rest as one line each. Each group is capped at `SAVE_CHANGES`.
+pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str, bases: bool) -> Result<Json, String> {
+    let s = all.iter().find(|s| s.id == id).ok_or_else(|| format!("There is no save {} on this branch.", id))?;
+    let last = s.commits.last().cloned().unwrap_or_else(|| d.tip.clone());
+    let at = |rev: &str| -> Result<crate::loader::Overrides, String> {
+        let texts = repo.read(rev, &s.files)?;
+        let mut ov = d.overrides();
+        for f in &s.files {
+            ov.insert(f.clone(), texts.get(f).cloned().flatten());
+        }
+        Ok(ov)
+    };
+    let (before, after) = (at(&s.before)?, at(&last)?);
+    let compile = |ov: &crate::loader::Overrides| if bases { crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, ov)) } else { crate::edit::check_many(&main.dir, ov) }.map_err(|e| format!("{:#}", e));
+    let ((b, _), (a, report)) = (compile(&before)?, compile(&after)?);
+    let (shared_a, shared_b) = (a.shared_all(), b.shared_all());
+    let w197: HashMap<String, String> = report.diags.iter().filter(|x| x.code == "W197").filter_map(|x| x.subject.as_ref().map(|s| (s.name.clone(), x.message.clone()))).collect();
+    let (mut shared, mut rest) = (Vec::new(), Vec::new());
+    for mut c in crate::review::compare_whole(&b, &a) {
+        let name = c["name"].as_str().unwrap_or("").to_string();
+        if c["kind"] == "entity" && (shared_a.contains_key(&name) || shared_b.contains_key(&name)) {
+            if let Some(m) = w197.get(&name) {
+                c["w197"] = json!(m);
+            }
+            c["shared"] = json!(shared_a.get(&name).or_else(|| shared_b.get(&name)));
+            shared.push(c);
+        } else {
+            let words = c["summary"].as_str().or_else(|| c["op"].as_str()).unwrap_or("changed").to_string();
+            rest.push(json!({ "kind": c["kind"], "name": name, "label": c["label"], "words": words }));
+        }
+    }
+    let (ns, nr) = (shared.len(), rest.len());
+    shared.truncate(SAVE_CHANGES);
+    rest.truncate(SAVE_CHANGES);
+    Ok(json!({ "id": s.id, "n": s.n, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) }))
 }
 
 /// A person's view the page or their AI kept (`view`, `keep_page_view`), by the space's folder, the branch

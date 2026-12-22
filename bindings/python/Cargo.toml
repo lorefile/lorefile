@@ -8,7 +8,7 @@
 name = "lorefile-python"
 # Kept equal to the core crate's version and to pyproject.toml's (the package's version on PyPI):
 # bindings/python/tests/test_package.py checks all of them.
-version = "0.4.32"
+version = "0.4.33"
 edition = "2021"
 license = "Apache-2.0"
 publish = false

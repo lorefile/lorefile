@@ -515,7 +515,8 @@ impl View {
         let (dir, repo) = ws.repo_of(id)?;
         let d = branch::draft(&repo, draft).map_err(|e| if crate::edit::is_silent(&e) { crate::edit::git_silent_save() } else { e })?;
         let ov = d.as_ref().map(|d| d.overrides()).unwrap_or_default();
-        let ont = crate::edit::compile_many(&dir, &ov).map_err(|e| format!("{} does not load: {:#}", id, e))?;
+        // as the person reads it: each base with their branch of it (0.4.33)
+        let ont = crate::compose::on_branch(draft, || crate::edit::compile_many(&dir, &ov)).map_err(|e| format!("{} does not load: {:#}", id, e))?;
         Ok(View { id: id.to_string(), dir, repo, draft: d, ont })
     }
 

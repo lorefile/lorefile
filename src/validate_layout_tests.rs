@@ -401,3 +401,48 @@ fn a_catalog_that_repeats_three_bindings_is_said_once() {
     let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W196", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
     assert!(fix.starts_with("Ask the user first."), "{}", fix);
 }
+
+/// W197 (0.4.33): a shared shape whose text names one customer, a word two or more of its kinds start with, is said
+/// once; plain words, a system, the business's own name, a word in the shape's name and a private kind stay quiet.
+#[test]
+fn a_shared_shape_that_names_one_customer_is_said() {
+    let shape = |desc: &str, field_desc: &str| -> (String, String) {
+        ("types/daily_spend.yaml".into(), format!("entity: DailySpend\ndescription: \"{}\"\nproperties:\n  id: {{ type: string, key: true, description: Its id. }}\n  spend: {{ type: number, description: \"{}\" }}\n", desc, field_desc))
+    };
+    let kind = |name: &str, private: bool| -> (String, String) {
+        (format!("types/{}.yaml", name.to_lowercase()), format!("entity: {}\nextends: DailySpend\ndescription: One of Globex's spend tables.\n{}source: {{ connection: ops_wh, table: globex_marketing.{} }}\n", name, if private { "private: true\n" } else { "" }, name.to_lowercase()))
+    };
+    let kinds = |private: bool| -> Vec<(String, String)> { ["GlobexSpendGoogle", "GlobexSpendMeta", "GlobexSpendTiktok", "GlobexSpendBing", "GlobexSpendSnap", "GlobexSpendPinterest"].iter().map(|n| kind(n, private)).collect() };
+    let w = |files: &[(String, String)]| -> Vec<String> {
+        let d = folder(&borrowed(files));
+        let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+        let out = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W197").map(|d| d.message).collect();
+        let _ = std::fs::remove_dir_all(&d);
+        out
+    };
+    let space = |desc: &str, field: &str, private: bool| with(with(internal(), [shape(desc, field)]), kinds(private));
+    let said = w(&space("Globex's spend tables, one row per day and campaign.", "Spend in the source's currency.", false));
+    assert_eq!(said.len(), 1, "{:?}", said);
+    assert!(said[0].starts_with("DailySpend is shared: 6 kinds of it start with Globex (GlobexSpendBing, GlobexSpendGoogle, GlobexSpendMeta, …). Its description names Globex: \"Globex's spend tables"), "{:?}", said);
+    assert!(said[0].ends_with("put Globex's own on its kinds."), "{:?}", said);
+    // in a field's description too, and in capitals, naming the field
+    let field = w(&space("Spend per day and campaign.", "GLOBEX reports it after tax.", false));
+    assert!(field.len() == 1 && field[0].contains("Its field `spend` names Globex"), "{:?}", field);
+    // never a private field's text (the 0.4.33 review)
+    let hidden = with(with(internal(), [("types/daily_spend.yaml".to_string(), "entity: DailySpend\ndescription: Spend per day and campaign.\nproperties:\n  id: { type: string, key: true, description: Its id. }\n  margin: { type: number, description: \"Globex's negotiated rate is 12% of spend.\", private: true }\n".to_string())]), kinds(false));
+    assert!(w(&hidden).is_empty(), "{:?}", w(&hidden));
+    // quiet: plain words, a system, the business's own name, and kinds the caller may not see
+    assert!(w(&space("Daily spend per campaign, in the source's currency.", "Spend.", false)).is_empty());
+    assert!(w(&space("Shopify spend per day.", "Spend.", false)).is_empty());
+    assert!(w(&space("Agency's reusable spend shape.", "Spend.", false)).is_empty());
+    assert!(w(&space("Globex's spend tables.", "Spend.", true)).is_empty(), "a private kind is never named");
+    // a system or a plain word in the space's own name stays plain (the 0.4.33 re-check): `globex-shopify`'s Shopify kinds
+    let mut shop = vec![("ontology.yaml".to_string(), "name: globex-shopify\nformat: 5\n".to_string()), ("sources/ops_wh.yaml".into(), "connection: ops_wh\nkind: bigquery\ndataset: ops\n".into())];
+    shop.push(("types/order.yaml".into(), "entity: Order\ndescription: \"Shopify orders, one row per order.\"\nproperties:\n  id: { type: string, key: true, description: Its id. }\n".into()));
+    for n in ["ShopifyOrders", "ShopifyRefunds"] {
+        shop.push((format!("types/{}.yaml", n.to_lowercase()), format!("entity: {}\nextends: Order\ndescription: One of the store's tables, from Shopify.\n", n)));
+    }
+    assert!(w(&shop).is_empty(), "{:?}", w(&shop));
+    let fix = super::fix_for(&super::Diag { level: super::Level::Warning, code: "W197", message: String::new(), file: String::new(), subject: None, pair: None }).unwrap();
+    assert!(fix.starts_with("If you wrote it in this save, fix it now") && fix.contains("space: <that base>"), "{}", fix);
+}

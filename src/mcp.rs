@@ -58,6 +58,35 @@ const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key,
 
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
+/// The ops that change what a shape says or holds: its description, its fields or its key (0.4.33).
+const SHAPE_OPS: &[&str] = &["set_type_description", "set_property_description", "add_property", "set_key", "add_field_set", "include_field_set", "set_row", "add_decision", "add_relationship"];
+
+/// "DailySpend is shared: 12 kinds read this (…)": once for a save whose ops change a shared shape (0.4.33).
+fn shared_note(ont: &Ontology, args: &Json) -> Option<String> {
+    let ops: Vec<&Json> = match args.get("ops").and_then(|o| o.as_array()) {
+        Some(o) => o.iter().collect(),
+        None => vec![args],
+    };
+    let mut said: Vec<String> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    // `type` or `entity`; a decision names its target `{kind, name}`
+    let target = |o: &&Json| -> Option<String> {
+        o.get("type").or_else(|| o.get("entity")).and_then(|v| v.as_str()).map(str::to_string).or_else(|| o.get("kind").and_then(|k| k.as_str()).filter(|k| matches!(*k, "entity" | "type")).and(o.get("name").and_then(|v| v.as_str()).map(str::to_string)))
+    };
+    let targets: Vec<String> = ops.iter().filter(|o| o.get("op").and_then(|v| v.as_str()).is_some_and(|op| SHAPE_OPS.contains(&op))).filter_map(target).collect();
+    for t in targets.iter().map(String::as_str) {
+        let t = t.trim();
+        if seen.contains(&t) {
+            continue;
+        }
+        seen.push(t);
+        if let Some(w) = ont.shared_words(t) {
+            said.push(format!("{} is shared: {}", t, w));
+        }
+    }
+    (!said.is_empty()).then(|| said.join("\n"))
+}
+
 /// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
 const LAYOUT_HEAD: &str = "\n\nA layout of spaces to suggest (W195):";
 const LAYOUT_TAIL: &str = "change nothing unless they agree.\n";
@@ -841,6 +870,9 @@ pub struct MineCtx<'a> {
     pub view: &'a crate::spaces::Loaded,
     /// What in the view comes from the branch, by name.
     pub marks: Arc<HashMap<String, Json>>,
+    /// The view reads the person's unpublished branch of a space this one builds on (0.4.33): checks answer from main
+    /// then too, whether or not they have saves here (decision 8).
+    pub bases: bool,
     /// Main moved under the branch and the two overlap: what the answer says (decision 9).
     pub overlap: Option<String>,
 }
@@ -854,11 +886,12 @@ struct MineState {
     view: Option<Arc<crate::spaces::Loaded>>,
     marks: Arc<HashMap<String, Json>>,
     overlap: Option<String>,
+    bases: bool,
 }
 
 impl MineState {
     fn ctx<'a>(self, main: &'a crate::spaces::Loaded, view: &'a crate::spaces::Loaded) -> MineCtx<'a> {
-        MineCtx { repo: self.repo, id: self.mine.id, person: self.mine.person, review_required: self.mine.review_required, draft: self.draft, saves: self.saves, main, view, marks: self.marks, overlap: self.overlap }
+        MineCtx { repo: self.repo, id: self.mine.id, person: self.mine.person, review_required: self.mine.review_required, draft: self.draft, saves: self.saves, main, view, marks: self.marks, overlap: self.overlap, bases: self.bases }
     }
 }
 
@@ -1465,7 +1498,7 @@ impl<'a> Server<'a> {
                             crate::mine::lay(at.as_deref(), from.as_deref(), Some(t.as_str()), f).map(|x| (f.clone(), x))
                         })
                         .collect();
-                    if let (Ok(laid), Ok(x)) = (laid, edit::check_many(&m.main.dir, &d.overrides())) {
+                    if let (Ok(laid), Ok(x)) = (laid, crate::compose::on_branch(&m.id, || edit::check_many(&m.main.dir, &d.overrides()))) {
                         fs = laid;
                         draft = Some(d);
                         again = Some(x);
@@ -1873,7 +1906,7 @@ impl<'a> Server<'a> {
         }
         // what it adds, after it, on the branch as it was before this save (not main alone)
         let base: crate::loader::Overrides = m.draft.as_ref().map(|d| d.overrides()).unwrap_or_default();
-        Self::self_checks_over(self.ont, &base, files, Some(m.person.as_str()), &mut out);
+        crate::compose::on_branch(&m.id, || Self::self_checks_over(self.ont, &base, files, Some(m.person.as_str()), &mut out));
         let mut answer = self.branch_result(m, &out, save.as_deref(), summary, corrects.is_some());
         if let (Some(old), Some(id)) = (replaces.filter(|r| !crate::mine::is_id(r)), save.as_deref()) {
             if let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
@@ -2368,6 +2401,13 @@ impl<'a> Server<'a> {
             (crate::answer::SETTLED_ON_PAGE, "A person has yet to settle this."),
         ];
         for c in r["content"].as_array_mut().into_iter().flatten() {
+            // who builds on a shared shape (`describe`'s `shared`, 0.4.33) is the workspace's, never a key's to read
+            if let Some(mut j) = c["text"].as_str().filter(|t| t.contains("\"shared\"")).and_then(|t| serde_json::from_str::<Json>(t).ok()) {
+                if let Some(o) = j.as_object_mut().filter(|o| o.contains_key("shared")) {
+                    o.remove("shared");
+                    c["text"] = json!(Self::pretty(&j));
+                }
+            }
             let Some(t) = c["text"].as_str() else { continue };
             if t == PRIVATE_REFUSED {
                 c["text"] = json!(CUSTOMER_PRIVATE_REFUSED);
@@ -2438,17 +2478,19 @@ impl<'a> Server<'a> {
                 return Self::text(format!("{} keeps a private definition, so its text is read only with include_private: true, on a connection that may read them. (nothing was read)", rel), true);
             }
         }
-        Self::text(
-            Self::pretty(&json!({
-                "name": name,
-                "kind": j["kind"],
-                "file": rel,
-                "seen": seen_of(&text),
-                "yaml": text,
-                "next": "To change it, send propose_change {file, content, seen}: the whole new text of this file, made from this text, and this `seen`. If the file changed since, it is refused and you read it again.",
-            })),
-            false,
-        )
+        let mut out = json!({
+            "name": name,
+            "kind": j["kind"],
+            "file": rel,
+            "seen": seen_of(&text),
+            "yaml": text,
+            "next": "To change it, send propose_change {file, content, seen}: the whole new text of this file, made from this text, and this `seen`. If the file changed since, it is refused and you read it again.",
+        });
+        // a shared shape says who reads it here too (0.4.33)
+        if let Some(s) = j["shared"].as_str() {
+            out["shared"] = json!(s);
+        }
+        Self::text(Self::pretty(&out), false)
     }
 
     /// An answer with one more paragraph at the end of its first text.
@@ -2932,7 +2974,7 @@ impl<'a> Server<'a> {
     pub fn call_tool(&self, name: &str, args: &Json) -> Json {
         // My branch (decision 8): a guardrail, a skip, an approval, a caller or the policy in a person's branch
         // decides nothing until it is published. The verdict comes from main; what the branch would say is beside it
-        if let Some(m) = self.mine.as_ref().filter(|m| m.live() > 0 && matches!(name, "validate" | "check" | "constraints_for")) {
+        if let Some(m) = self.mine.as_ref().filter(|m| (m.live() > 0 || m.bases) && matches!(name, "validate" | "check" | "constraints_for")) {
             let main = self.on(m.main).with_private(m.main).with_may_private(self.may_private);
             // one call is one read (0.4.23): main's answer, worked out beside the branch's, counts nothing
             let ours = crate::usage::paused(|| main.call_tool_plain(name, args));
@@ -3585,6 +3627,15 @@ impl<'a> Server<'a> {
                 // name first; in another case only when nothing else has the name (0.4.22 review: a question
                 // `agreement` hid the entity Agreement)
                 let found = if ont.questions.contains_key(n.trim()) { None } else { ont.describe(&n) };
+                // a shared shape says who reads it (0.4.33, experimental)
+                let found = found.map(|mut j| {
+                    if j["kind"] == "type" {
+                        if let Some(s) = ont.shared_words(j["name"].as_str().unwrap_or(&n)) {
+                            j["shared"] = json!(s);
+                        }
+                    }
+                    j
+                });
                 if found.is_none() {
                     if let Some(mut j) = crate::questions::describe(ont, &n) {
                         if let Some(l) = self.open_link("question", j["name"].as_str().unwrap_or(&n)) {
@@ -5375,9 +5426,21 @@ impl Hub<'_> {
                 }
                 (Some(v), mk)
             }
-            None => (None, Arc::new(HashMap::new())),
+            // none here: main, with each base read as their branch has it when they have one there (0.4.33), and the
+            // same private guard as a branch here
+            None => match crate::mine::bases_view(main, &m.id) {
+                Some(v) if !self.may_private && v.public().is_some() => return Ok(None),
+                // what comes from their unpublished branch of a base is marked so, as a branch here is
+                Some(v) => {
+                    let mk = Arc::new(crate::mine::base_marks(&main.ont, &v.ont));
+                    (Some(v), mk)
+                }
+                None => (None, Arc::new(HashMap::new())),
+            },
         };
-        Ok(Some(MineState { mine: m.clone(), repo, draft, saves, view, marks, overlap }))
+        // checks answer from main when the view reads an unpublished base branch too (decision 8, the 0.4.33 review)
+        let bases = !crate::compose::branch_tips(&main.dir, &m.id).is_empty();
+        Ok(Some(MineState { mine: m.clone(), repo, draft, saves, view, marks, overlap, bases }))
     }
 
     fn with_space<T>(&mut self, id: &str, write: bool, asked: Option<String>, f: impl FnOnce(&Server<'_>) -> T) -> Result<T, String> {
@@ -5730,13 +5793,13 @@ impl Hub<'_> {
                 // who reads a space is the owner's to know (the internal mark, the keys): told to a connection that
                 // reaches every space as its owner does, never to one kept to some spaces (0.4.31 reviews)
                 let owner_level = self.only.is_none() && self.roles.is_none();
-                // a shared base split out of this space, waiting on the person's branch for Publish (0.4.32, reviews)
-                #[cfg(feature = "serve")]
-                let base_line = if name == "summary" { self.split_base_line(&root, &space) } else { None };
-                #[cfg(not(feature = "serve"))]
-                let base_line: Option<String> = None;
                 let answer = self.with_space_release(&space, PROPOSE_TOOLS.contains(&name), want.clone(), checks, rel, |srv| {
                     let r = srv.call_tool(name, &args);
+                    // a change to a shared shape's words, fields or key says who reads it, once a save (0.4.33)
+                    let r = match (name == "propose_patch" && r["isError"] != true).then(|| shared_note(srv.ont, &args)).flatten() {
+                        Some(line) => Server::with_line(r, &line),
+                        None => r,
+                    };
                     let r = if templates_offered { srv.with_templates_line(&args, r) } else { r };
                     let r = if customer { Server::for_customer(r) } else { r };
                     let r = if layout_out { Server::without_layout(r) } else { r };
@@ -5744,13 +5807,9 @@ impl Hub<'_> {
                     let r = if has_layout && customers_read_own(&root, &space) { Server::customers_read_own(r) } else { r };
                     // who reads this space, to an AI that may suggest here (0.4.31): so it reasons from what the
                     // workspace is before it advises how to lay it out
-                    let r = match (name == "summary" && !layout_out && !single && owner_level, who_reads(&root, &space, &spaces_here)) {
+                    match (name == "summary" && !layout_out && !single && owner_level, who_reads(&root, &space, &spaces_here)) {
                         (true, Some(line)) => Server::with_line(r, &line),
                         _ => r,
-                    };
-                    match &base_line {
-                        Some(line) => Server::with_line(r, line),
-                        None => r,
                     }
                 });
                 // over stdio and in an HTTP session, the first tool answer after an outside change says so, beside the answer

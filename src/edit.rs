@@ -1066,8 +1066,14 @@ type SaveFiles = Vec<(String, Option<String>)>;
 /// agents and everyone else go on reading `main`; the person sees the draft laid over it until
 /// Publish (`crate::branch`). `before` is the report of the space as the person sees it (the draft
 /// laid over main), and `note.loaded` that space. The answer's `state` is that space after the save.
+/// `apply_draft_in`, reading each base beside the space with this person's branch of it (0.4.33).
 #[allow(clippy::too_many_arguments)] // the space, the person's branch and the save; a struct would only rename them
 pub fn apply_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: &str, draft: Option<&crate::branch::Draft>, before: &Report, files: &[(String, Option<String>)], note: &Note, label: Option<(&str, &str)>) -> Outcome {
+    crate::compose::on_branch(id, || apply_draft_in(root, cfg, repo, id, draft, before, files, note, label))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_draft_in(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: &str, draft: Option<&crate::branch::Draft>, before: &Report, files: &[(String, Option<String>)], note: &Note, label: Option<(&str, &str)>) -> Outcome {
     if files.is_empty() {
         return Outcome::refuse("", "nothing to change");
     }
