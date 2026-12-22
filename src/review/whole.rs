@@ -1083,25 +1083,65 @@ fn rule_said(c: &Constraint) -> String {
     if r.is_empty() { c.id.clone() } else { format!("{} ({})", c.id, r) }
 }
 
+/// When what a save stops takes effect, as its sentences say it (0.4.34 review): a save written to main stops it
+/// now; one on a person's branch once it is published; a suggestion once a person accepts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Takes {
+    #[default]
+    Now,
+    Published,
+    Accepted,
+}
+
+impl Takes {
+    /// What a sentence starts with when it isn't now: "Once published, ".
+    fn lead(self) -> &'static str {
+        match self {
+            Takes::Now => "",
+            Takes::Published => "Once published, ",
+            Takes::Accepted => "Once accepted, ",
+        }
+    }
+}
+
+/// Who reads what a change stops (0.4.34 review): when it takes effect (`takes`); the private definitions they may not
+/// read (`hide`: a private guardrail is said as "a private rule", with neither its id nor its rule, and a private
+/// action or function is left out); and whether a person reads it on the page (`page`: an action by its label and a
+/// guardrail by its id and name, never its rule, as the page's other lists say them).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StopsFor<'a> {
+    pub takes: Takes,
+    pub hide: Option<&'a crate::private::PrivateSet>,
+    pub page: bool,
+}
+
 /// One thing a change stops that went through before, and the action or function it is about (none for a
-/// guardrail no action runs).
+/// guardrail no action runs); `new`: that action is new with this change.
 pub(crate) struct Stop {
     pub(crate) on: Option<String>,
+    pub(crate) new: bool,
     pub(crate) sentence: String,
 }
 
-/// What a change stops that went through before, each as a sentence (0.4.34): each action that now stops on more (a
-/// blocking guardrail its check runs now and didn't, or ran only to warn), a new action's blocking guardrails, an
-/// approval it now needs, fewer who may ask for it, and a new blocking guardrail no action runs yet. `lets_through`'s
+/// What a change stops that went through before, each as a sentence (0.4.34): each action that stops on more once it
+/// is in (a blocking guardrail its check runs now and didn't, or ran only to warn), a new action's blocking guardrails,
+/// an approval it then needs, fewer who may ask for it, and a new blocking guardrail no action here runs. `lets_through`'s
 /// other half: said, never warned, since Lorefile can't tell a right gate ("shipping stops an unpaid order") from a
 /// wrong one. A guardrail renamed (as `changes` says, or the same rule on the same thing under another id) is the
-/// same one.
-pub fn stops_more(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<String> {
-    stops(before, after, changes).into_iter().map(|s| s.sentence).collect()
+/// same one. `to`: who reads it, and when the change takes effect.
+pub fn stops_more(before: &Ontology, after: &Ontology, changes: &[Json], to: StopsFor<'_>) -> Vec<String> {
+    stops(before, after, changes, to).into_iter().map(|s| s.sentence).collect()
 }
 
-pub(crate) fn stops(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<Stop> {
+pub(crate) fn stops(before: &Ontology, after: &Ontology, changes: &[Json], to: StopsFor<'_>) -> Vec<Stop> {
+    use crate::private::Kind as P;
     let mut out: Vec<Stop> = Vec::new();
+    let hidden = |kind: P, name: &str| to.hide.is_some_and(|s| s.is_private(kind, name));
+    let lead = to.takes.lead();
+    // "Once published, the new action …": what follows the lead starts small, a name keeps its case
+    let opening = |s: &str| if lead.is_empty() { edit::sentence(s) } else { format!("{}{}", lead, s) };
+    let name_of = |n: &str| if to.page { label(n) } else { n.to_string() };
+    let rule_of = |c: &Constraint| if to.page { rule_name(c) } else { rule_said(c) };
     let gone: Vec<&Constraint> = before.constraints.values().filter(|c| !after.constraints.contains_key(&c.id)).collect();
     // the id a guardrail had before
     let was_id = |id: &str| -> String {
@@ -1118,27 +1158,38 @@ pub(crate) fn stops(before: &Ontology, after: &Ontology, changes: &[Json]) -> Ve
     let takes = |a: &crate::schema::ActionDef| -> BTreeSet<String> { a.inputs.values().map(|v| v.trim().to_string()).collect() };
     let mut ran: HashSet<String> = HashSet::new();
     for now in after.actions.values() {
+        let plan = after.check_plan(now);
+        ran.extend(plan.runs.iter().map(|p| p.rule.id.clone()));
+        // a private action, to whoever may not read it: never named, nor what stops it
+        if hidden(P::Action, &now.name) {
+            continue;
+        }
         // the same action, or the one that went taking what this one takes (renamed)
         let was = before.actions.get(&now.name).or_else(|| {
             let like: Vec<&crate::schema::ActionDef> = before.actions.values().filter(|b| !after.actions.contains_key(&b.name) && !now.inputs.is_empty() && takes(b) == takes(now)).collect();
             (like.len() == 1).then(|| like[0])
         });
-        let plan = after.check_plan(now);
-        ran.extend(plan.runs.iter().map(|p| p.rule.id.clone()));
         let had: HashMap<String, Severity> = was.map(|w| before.check_plan(w).runs.iter().map(|p| (p.rule.id.clone(), p.rule.severity)).collect()).unwrap_or_default();
         let new: Vec<&crate::reach::Planned<'_>> = plan.runs.iter().filter(|p| p.rule.severity == Severity::Block && had.get(&was_id(&p.rule.id)) != Some(&Severity::Block)).collect();
         if !new.is_empty() {
-            let rules: Vec<String> = new.iter().map(|p| rule_said(p.rule)).collect();
+            // a private guardrail as a check holds it back (B4): "a private rule", never its id or its words
+            let mut rules: Vec<String> = new.iter().filter(|p| !hidden(P::Guardrail, &p.rule.id)).map(|p| rule_of(p.rule)).collect();
+            match new.len() - rules.len() {
+                0 => {}
+                1 => rules.push("a private rule".into()),
+                n => rules.push(format!("{} private rules", n)),
+            }
             let pass = if new.len() == 1 { "passes" } else { "pass" };
-            let mut s = match was {
-                Some(_) => format!("{} now stops unless {} {}", now.name, and(&rules), pass),
-                None => format!("The new action {} stops unless {} {}", now.name, and(&rules), pass),
+            let mut s = match (was, to.takes) {
+                (Some(_), Takes::Now) => format!("{} now stops unless {} {}", name_of(&now.name), and(&rules), pass),
+                (Some(_), _) => format!("{}{} stops unless {} {}", lead, name_of(&now.name), and(&rules), pass),
+                (None, _) => opening(&format!("the new action {} stops unless {} {}", name_of(&now.name), and(&rules), pass)),
             };
-            let raised: Vec<String> = new.iter().filter_map(|p| had.get(&was_id(&p.rule.id)).map(|sv| format!("{} only {} before", p.rule.id, if *sv == Severity::Warn { "warned" } else { "gave a note" }))).collect();
+            let raised: Vec<String> = new.iter().filter(|p| !hidden(P::Guardrail, &p.rule.id)).filter_map(|p| had.get(&was_id(&p.rule.id)).map(|sv| format!("{} only {} before", p.rule.id, if *sv == Severity::Warn { "warned" } else { "gave a note" }))).collect();
             if !raised.is_empty() {
                 s = format!("{}: {}", s, and(&raised));
             }
-            out.push(Stop { on: Some(now.name.clone()), sentence: format!("{}.", s) });
+            out.push(Stop { on: Some(now.name.clone()), new: was.is_none(), sentence: format!("{}.", s) });
         }
         let Some(w) = was else { continue };
         // an approval it needs now, from somebody who didn't approve it before
@@ -1147,36 +1198,55 @@ pub(crate) fn stops(before: &Ontology, after: &Ontology, changes: &[Json]) -> Ve
             let names: Vec<String> = a.names().into_iter().filter(|n| !approved.contains(&n.to_lowercase())).collect();
             if !names.is_empty() {
                 let when = a.when.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| format!(" when {}", x)).unwrap_or_default();
-                out.push(Stop { on: Some(now.name.clone()), sentence: format!("{} now needs {} to approve it{}.", now.name, and(&names), when) });
+                let s = match to.takes {
+                    Takes::Now => format!("{} now needs {} to approve it{}.", name_of(&now.name), and(&names), when),
+                    _ => format!("{}{} needs {} to approve it{}.", lead, name_of(&now.name), and(&names), when),
+                };
+                out.push(Stop { on: Some(now.name.clone()), new: false, sentence: s });
             }
         }
-        out.extend(callers_removed(&now.name, &w.may_be_called_by, &now.may_be_called_by).into_iter().map(|s| Stop { on: Some(now.name.clone()), sentence: s }));
+        out.extend(callers_removed(&name_of(&now.name), &w.may_be_called_by, &now.may_be_called_by, to.takes).into_iter().map(|s| Stop { on: Some(now.name.clone()), new: false, sentence: s }));
     }
-    for now in after.functions.values() {
+    for now in after.functions.values().filter(|f| !hidden(P::Function, &f.name)) {
         if let Some(was) = before.functions.get(&now.name) {
-            out.extend(callers_removed(&now.name, &was.may_be_called_by, &now.may_be_called_by).into_iter().map(|s| Stop { on: Some(now.name.clone()), sentence: s }));
+            out.extend(callers_removed(&name_of(&now.name), &was.may_be_called_by, &now.may_be_called_by, to.takes).into_iter().map(|s| Stop { on: Some(now.name.clone()), new: false, sentence: s }));
         }
     }
-    // a new blocking guardrail no action's check runs: it stops nothing yet
-    for c in after.constraints.values().filter(|c| c.severity == Severity::Block && !ran.contains(&c.id) && !before.constraints.contains_key(&was_id(&c.id))) {
-        out.push(Stop { on: None, sentence: format!("{} is new; no action runs it yet.", rule_said(c)) });
+    // a new blocking guardrail no action's check runs here. On a space others build on (a shared base), the actions
+    // that take what it guards live in those spaces, and they run it: said so, without naming them, as a caller of this
+    // space may have no access to them (`edit::person_only` says the same)
+    let mut built: Option<bool> = None;
+    for c in after.constraints.values().filter(|c| c.severity == Severity::Block && !ran.contains(&c.id) && !before.constraints.contains_key(&was_id(&c.id)) && !hidden(P::Guardrail, &c.id)) {
+        let base = *built.get_or_insert_with(|| !crate::compose::built_on(&after.named).is_empty());
+        let sentence = match (base, after.type_(c.applies_to.trim())) {
+            (true, Some(t)) => format!("{} is new: no action in this space runs it, but each space built on this one runs it before its actions that take {}.", rule_of(c), name_of(&t.name)),
+            (true, None) => format!("{} is new: no action in this space runs it, but a space built on this one may.", rule_of(c)),
+            (false, _) => format!("{} is new; no action runs it yet.", rule_of(c)),
+        };
+        out.push(Stop { on: None, new: false, sentence });
     }
     out
 }
 
 /// Fewer who may ask for an action or a function: `callers_added`'s other half. A list made empty lets anybody ask,
-/// which `lets_through` says.
-fn callers_removed(name: &str, was: &[String], now: &[String]) -> Vec<String> {
+/// which `lets_through` says. `takes`: said as it is now, or once the change is published or accepted.
+fn callers_removed(name: &str, was: &[String], now: &[String], takes: Takes) -> Vec<String> {
     if now.is_empty() {
         return vec![];
     }
     let of = |l: &[String]| -> Vec<String> { l.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(crate::schema::NOBODY)).collect() };
     let (w, n) = (of(was), of(now));
+    let lead = takes.lead();
     if was.is_empty() {
-        return vec![if n.is_empty() { format!("No AI app may ask for {} now. Before, any could.", name) } else { format!("Only {} may ask for {} now. Before, any AI app could.", n.join(", "), name) }];
+        return vec![match (n.is_empty(), takes) {
+            (true, Takes::Now) => format!("No AI app may ask for {} now. Before, any could.", name),
+            (true, _) => format!("{}no AI app may ask for {}. Today any can.", lead, name),
+            (false, Takes::Now) => format!("Only {} may ask for {} now. Before, any AI app could.", n.join(", "), name),
+            (false, _) => format!("{}only {} may ask for {}. Today any AI app can.", lead, n.join(", "), name),
+        }];
     }
     let gone: Vec<String> = w.into_iter().filter(|x| !n.iter().any(|y| y.eq_ignore_ascii_case(x))).collect();
-    if gone.is_empty() { vec![] } else { vec![format!("{} may no longer ask for {}.", gone.join(", "), name)] }
+    if gone.is_empty() { vec![] } else { vec![format!("{}{} may no longer ask for {}.", lead, gone.join(", "), name)] }
 }
 
 /// What a save does as a whole, in one line (0.4.34): the headline of a corrected save's card on the Publish screen,
@@ -1189,8 +1259,9 @@ pub fn save_words(before: &Ontology, after: &Ontology, changes: &[Json]) -> Stri
     if !lets.is_empty() {
         parts.push(format!("lets agents do more ({})", plural(lets.len(), "change")));
     }
+    // an action that went through before and stops on more (a new action is counted among what it adds, 0.4.34 review)
     let mut stopped: Vec<String> = Vec::new();
-    for s in stops(before, after, changes) {
+    for s in stops(before, after, changes, StopsFor::default()).into_iter().filter(|s| !s.new) {
         if let Some(a) = s.on.filter(|a| !stopped.contains(a)) {
             stopped.push(a);
         }
@@ -1581,5 +1652,94 @@ mod tests {
         v.as_mapping_mut().unwrap().insert("preview".into(), serde_yaml::from_str("[review-by@1]").unwrap());
         let got = shown(&compare_whole(&before, &compiled("ontology.yaml", &v, true).unwrap()));
         assert!(got.iter().any(|(_, w, t)| w.contains("preview") && t.contains("review-by")), "{:?}", got);
+    }
+
+    /// A scratch folder of spaces, each file written; removed by the caller.
+    fn spaces(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let top = std::env::temp_dir().join(format!("lorefile-stops-{}-{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        for (rel, text) in files {
+            let p = top.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        top
+    }
+
+    fn with(dir: &std::path::Path, files: &[(&str, &str)]) -> Ontology {
+        let ov: crate::loader::Overrides = files.iter().map(|(f, t)| (f.to_string(), Some(t.to_string()))).collect();
+        crate::edit::compile_many(dir, &ov).unwrap()
+    }
+
+    /// The 0.4.34 review: what a change stops is said as it takes effect (now, once published, once accepted), in the
+    /// page's words on the Publish screen, and never names a private guardrail or action to whoever may not read it.
+    #[test]
+    fn what_a_change_stops_is_said_by_when_it_takes_effect_and_to_whom() {
+        let top = spaces("said", &[
+            ("acme/ontology.yaml", "name: acme\nformat: 5\n"),
+            ("acme/types/supplier.yaml", "entity: Supplier\ndescription: Who acme buys from.\nproperties:\n  supplier_id: { type: string, key: true, description: Its id. }\n  verified: { type: boolean, description: Checked. }\n  credit: { type: number, description: How much acme may owe it. }\n"),
+            ("acme/actions/onboard.yaml", "action: OnboardSupplier\ndescription: Set one up.\ninputs:\n  supplier: Supplier\nmay_be_called_by: []\n"),
+            ("acme/actions/audit.yaml", "action: QuietAudit\ndescription: Look one over unseen.\nprivate: true\ninputs:\n  supplier: Supplier\n"),
+            ("acme/constraints/limits.yaml", "constraints:\n  - id: SEC-007\n    name: credit_cap\n    applies_to: Supplier\n    rule: credit < 48250\n    severity: block\n    private: true\n"),
+        ]);
+        let dir = top.join("acme");
+        let before = with(&dir, &[]);
+        let gate = "constraints:\n  - id: SUP-002\n    name: verified\n    applies_to: Supplier\n    rule: verified == true\n    severity: block\n";
+        let pay = "action: PaySupplier\ndescription: Pay one.\ninputs:\n  supplier: Supplier\n";
+        let onboard = "action: OnboardSupplier\ndescription: Set one up.\ninputs:\n  supplier: Supplier\nmay_be_called_by: [Claude]\n";
+        let after = with(&dir, &[("constraints/gate.yaml", gate), ("actions/pay.yaml", pay), ("actions/onboard.yaml", onboard)]);
+        let said = |to: StopsFor<'_>| stops_more(&before, &after, &[], to);
+        let now = said(StopsFor::default());
+        assert!(now.contains(&"OnboardSupplier now stops unless SUP-002 (verified == true) passes.".to_string()), "{:?}", now);
+        assert!(now.contains(&"QuietAudit now stops unless SUP-002 (verified == true) passes.".to_string()), "{:?}", now);
+        assert!(now.contains(&"The new action PaySupplier stops unless SEC-007 (credit < 48250) and SUP-002 (verified == true) pass.".to_string()), "{:?}", now);
+        assert!(now.contains(&"Only Claude may ask for OnboardSupplier now. Before, any AI app could.".to_string()), "{:?}", now);
+        // on a person's branch it stops once published; a suggestion, once accepted
+        let later = said(StopsFor { takes: Takes::Published, ..Default::default() });
+        assert!(later.contains(&"Once published, OnboardSupplier stops unless SUP-002 (verified == true) passes.".to_string()) && later.contains(&"Once published, the new action PaySupplier stops unless SEC-007 (credit < 48250) and SUP-002 (verified == true) pass.".to_string()), "{:?}", later);
+        assert!(later.contains(&"Once published, only Claude may ask for OnboardSupplier. Today any AI app can.".to_string()), "{:?}", later);
+        let queued = said(StopsFor { takes: Takes::Accepted, ..Default::default() });
+        assert!(queued.iter().all(|l| l.starts_with("Once accepted, ")) && !queued.iter().any(|l| l.contains("now")), "{:?}", queued);
+        // to whoever may not read private definitions: a private rule is "a private rule", a private action is not there
+        let set = crate::private::PrivateSet::of(&after);
+        let hidden = said(StopsFor { hide: Some(&set), ..Default::default() });
+        assert!(hidden.contains(&"The new action PaySupplier stops unless SUP-002 (verified == true) and a private rule pass.".to_string()), "{:?}", hidden);
+        assert!(!hidden.iter().any(|l| l.contains("SEC-007") || l.contains("48250") || l.contains("QuietAudit") || l.contains("credit_cap")), "{:?}", hidden);
+        // a new private guardrail no action runs is never said to them either
+        let lone = with(&dir, &[("constraints/lone.yaml", "constraints:\n  - id: SEC-008\n    applies_to: Supplier\n    rule: credit < 1\n    severity: block\n    private: true\n")]);
+        assert!(stops_more(&before, &lone, &[], StopsFor { hide: Some(&crate::private::PrivateSet::of(&lone)), ..Default::default() }).iter().all(|l| !l.contains("SEC-008")));
+        // the page's words: an action by its label, a guardrail by its id and name, never its rule
+        let page = said(StopsFor { page: true, ..Default::default() });
+        assert!(page.contains(&"Onboard supplier now stops unless SUP-002 (verified) passes.".to_string()) && page.contains(&"The new action Pay supplier stops unless SEC-007 (credit_cap) and SUP-002 (verified) pass.".to_string()), "{:?}", page);
+        assert!(!page.iter().any(|l| l.contains("==")), "{:?}", page);
+        // a brand-new action is no action that "stops more" in a save's headline: it is one the save adds
+        let words = save_words(&before, &after, &[]);
+        assert_eq!(words, "Stops more: QuietAudit and OnboardSupplier.");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The 0.4.34 review (ontology 1): a new guardrail on a shared base runs in the spaces built on it, before their
+    /// actions that take what it guards; it is never said to stop nothing. A space nobody builds on says it as before.
+    #[test]
+    fn a_new_guardrail_on_a_shared_base_runs_in_the_spaces_built_on_it() {
+        let top = spaces("base", &[
+            ("acme-base/ontology.yaml", "name: acme-base\nformat: 5\n"),
+            ("acme-base/types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: Its id. }\n  paid: { type: boolean, description: Paid in full. }\n"),
+            ("client-globex/ontology.yaml", "name: client-globex\nformat: 5\nuses: [{ space: acme-base }]\n"),
+            ("client-globex/actions/ship.yaml", "action: ShipOrder\ndescription: Send it.\ninputs:\n  order: Order\n"),
+            ("alone/ontology.yaml", "name: alone\nformat: 5\n"),
+            ("alone/types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: Its id. }\n  paid: { type: boolean, description: Paid in full. }\n"),
+        ]);
+        let gate = "constraints:\n  - id: OR-001\n    name: paid_first\n    applies_to: Order\n    rule: paid == true\n    severity: block\n";
+        let base = top.join("acme-base");
+        let said = stops_more(&with(&base, &[]), &with(&base, &[("constraints/order.yaml", gate)]), &[], StopsFor::default());
+        assert_eq!(said, vec!["OR-001 (paid == true) is new: no action in this space runs it, but each space built on this one runs it before its actions that take Order.".to_string()]);
+        let alone = top.join("alone");
+        assert_eq!(stops_more(&with(&alone, &[]), &with(&alone, &[("constraints/order.yaml", gate)]), &[], StopsFor::default()), vec!["OR-001 (paid == true) is new; no action runs it yet.".to_string()]);
+        // the space built on it says what it stops there, as before
+        let client = top.join("client-globex");
+        let there = crate::compose::as_if(&base, &[("constraints/order.yaml".to_string(), Some(gate.to_string()))].into_iter().collect(), || with(&client, &[]));
+        assert_eq!(stops_more(&with(&client, &[]), &there, &[], StopsFor::default()), vec!["ShipOrder now stops unless OR-001 (paid == true) passes.".to_string()]);
+        let _ = std::fs::remove_dir_all(&top);
     }
 }

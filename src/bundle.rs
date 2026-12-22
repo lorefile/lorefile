@@ -155,12 +155,13 @@ fn change_words(before: &crate::ontology::Stats, after: &crate::ontology::Stats)
 /// bring new errors.
 #[allow(clippy::too_many_arguments)] // the space, the files, and who and why; a struct would only rename them
 pub fn queue(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool) -> Result<Queued, String> {
-    queue_within(ont, before, spaces_root, files, reason, via, summary, kind, branch, MAX_BYTES)
+    queue_within(ont, before, spaces_root, files, reason, via, summary, kind, branch, MAX_BYTES, None)
 }
 
-/// `queue`, with at most `max_bytes` of text in the bundle (#128): a server that allows larger uploads.
-#[allow(clippy::too_many_arguments)] // `queue`'s, and the limit
-pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool, max_bytes: usize) -> Result<Queued, String> {
+/// `queue`, with at most `max_bytes` of text in the bundle (#128): a server that allows larger uploads. `hide`: the
+/// private definitions its caller may not read, which what it stops (`stops_more`) never names (0.4.34 review).
+#[allow(clippy::too_many_arguments)] // `queue`'s, the limit and who asks
+pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: &[(String, String)], reason: &str, via: &str, summary: &str, kind: &str, branch: bool, max_bytes: usize, hide: Option<&crate::private::PrivateSet>) -> Result<Queued, String> {
     let root = ont.root.as_path();
     check_size_within(files, max_bytes)?;
     let files = check_paths(root, files, kind == IMPORT)?;
@@ -200,7 +201,8 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     names.dedup();
     let whole = crate::review::compare_whole(ont, &after_ont);
     let loosens = !crate::review::lets_through(ont, &after_ont, &whole).is_empty();
-    let stops_more = crate::mcp::Server::stops_of(ont, &after_ont, &whole);
+    // a bundle always waits for a person: what it stops, it stops once accepted
+    let stops_more = crate::mcp::Server::stops_of(ont, &after_ont, &whole, crate::review::Takes::Accepted, hide);
     // its counts the review's way, for Needs you (0.4.14): the review counts this same list
     let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {

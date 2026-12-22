@@ -239,16 +239,20 @@ fn the_publish_screen_says_what_now_stops() {
     assert_eq!((r["lets_through"].clone(), r["stops_more"].clone()), (json!([]), json!([])), "{}", r);
     // three blocking guardrails on Supplier, in a file of their own: both actions that take one now stop on them
     let rule = |id: &str, name: &str, text: &str| json!({ "op": "add_constraint", "id": id, "name": name, "applies_to": "Supplier", "rule": text, "severity": "block", "rationale": "Dana said so.", "file": "constraints/checks.yaml" });
-    save(addr, &claude, "propose_patch", json!({ "ops": [rule("SUP-001", "has_an_id", "filled(supplier_id)"), rule("SUP-002", "verified", "verified == true"), rule("SUP-003", "has_a_tax_country", "filled(country) && country != \"XX\"")], "reason": "Dana's checks" }));
+    let j = save(addr, &claude, "propose_patch", json!({ "ops": [rule("SUP-001", "has_an_id", "filled(supplier_id)"), rule("SUP-002", "verified", "verified == true"), rule("SUP-003", "has_a_tax_country", "filled(country) && country != \"XX\"")], "reason": "Dana's checks" }));
+    // Sam's Claude saved to Sam's branch: it stops once published, never "now" (0.4.34 review), and the AI reads the rules
+    let rules = "SUP-001 (filled(supplier_id)), SUP-002 (verified == true) and SUP-003 (filled(country) && country != \"XX\") pass.";
+    assert_eq!(j["stops_more"], json!([format!("Once published, GoLive stops unless {}", rules), format!("Once published, OnboardSupplier stops unless {}", rules)]), "{}", j);
     let r = sam.get("/api/draft/saves");
     assert_eq!(r["lets_through"], json!([]), "{}", r);
-    let three = "SUP-001 (filled(supplier_id)), SUP-002 (verified == true) and SUP-003 (filled(country) && country != \"XX\") pass.";
-    assert_eq!(r["stops_more"], json!([format!("GoLive now stops unless {}", three), format!("OnboardSupplier now stops unless {}", three)]), "{}", r);
+    // in the page's words (0.4.34 review): an action by its label, a guardrail by its id and name, never its rule
+    let three = "SUP-001 (has_an_id), SUP-002 (verified) and SUP-003 (has_a_tax_country) pass.";
+    assert_eq!(r["stops_more"], json!([format!("Go live now stops unless {}", three), format!("Onboard supplier now stops unless {}", three)]), "{}", r);
     // SUP-009 raised to block: it only warned before
     save(addr, &claude, "propose_change", json!({ "file": "constraints/existing.yaml", "content": EXISTING.replace("severity: warn", "severity: block"), "reason": "x" }));
     let r = sam.get("/api/draft/saves");
-    let four = "SUP-001 (filled(supplier_id)), SUP-002 (verified == true), SUP-003 (filled(country) && country != \"XX\") and SUP-009 (filled(country)) pass: SUP-009 only warned before.";
-    assert_eq!(r["stops_more"][1], json!(format!("OnboardSupplier now stops unless {}", four)), "{}", r["stops_more"]);
+    let four = "SUP-001 (has_an_id), SUP-002 (verified), SUP-003 (has_a_tax_country) and SUP-009 (has_a_country) pass: SUP-009 only warned before.";
+    assert_eq!(r["stops_more"][1], json!(format!("Onboard supplier now stops unless {}", four)), "{}", r["stops_more"]);
     // taking a guardrail out lets more through, as before; what now stops is still said
     save(addr, &claude, "propose_change", json!({ "file": "constraints/existing.yaml", "content": "constraints:\n  - id: SUP-009\n    name: has_a_country\n    applies_to: Supplier\n    rule: filled(country)\n    severity: block\n    rationale: Tax depends on it.\n", "reason": "x" }));
     let r = sam.get("/api/draft/saves");
@@ -279,16 +283,18 @@ fn a_saves_answer_says_what_its_new_guardrails_stop() {
     // no guardrail, no stops_more
     let j = save(addr, AGENT, "propose_patch", json!({ "op": "set_type_description", "type": "Supplier", "text": "A company acme buys from, under contract.", "reason": "x" }));
     assert!(j.get("stops_more").is_none(), "{}", j);
-    // a bundle's answer says it too
+    // a bundle's answer says it too, once a person accepts it (it always waits: 0.4.34 review)
     let j = save(addr, AGENT, "propose_bundle", json!({ "files": [{ "path": "actions/pay_supplier.yaml", "content": "action: PaySupplier\ndescription: Pay an invoice.\ninputs:\n  supplier: Supplier\n" }], "reason": "x" }));
-    assert!(j["stops_more"].as_array().is_some_and(|s| s.iter().any(|x| x.as_str().unwrap().starts_with("The new action PaySupplier stops unless SUP-000 (filled(name))"))), "{}", j);
+    assert!(j["stops_more"].as_array().is_some_and(|s| s.iter().any(|x| x.as_str().unwrap().starts_with("Once accepted, the new action PaySupplier stops unless SUP-000 (filled(name))"))), "{}", j);
     // a run's lesson says it too, once a person may accept it
     let run = json!({ "run_name": "acme's first supplier", "run_at": "2026-12-22", "steps": [{ "n": 1, "action": "OnboardSupplier", "result": "Refused: the supplier has no tax country" }], "claims": [{ "op": "add_constraint", "id": "SUP-005", "applies_to": "Supplier", "name": "tax_country", "rule": "country != \"XX\"", "severity": "block", "rationale": "Tax needs a real country.", "evidence_step": 1 }], "answers": { "by": "Dana", "confirmed": [1] }, "reason": "x" });
     let j = save(addr, AGENT, "learn_run", run);
-    assert!(j["stops_more"].as_array().is_some_and(|s| s.contains(&json!("OnboardSupplier now stops unless SUP-005 (country != \"XX\") passes."))), "{}", j);
+    assert!(j["stops_more"].as_array().is_some_and(|s| s.contains(&json!("Once accepted, OnboardSupplier stops unless SUP-005 (country != \"XX\") passes."))), "{}", j);
     // `initialize` says where a gate goes, and that the answer says what it stops
     let said = mcp(addr, AGENT, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))["result"]["instructions"].as_str().unwrap().to_string();
-    assert!(said.contains("A guardrail on an entity runs before every action that takes it, so a rule that a step itself makes true (`verified == true`) stops that step.") && said.contains("`stops_more` in a save's answer says which actions your new guardrails stop."), "{}", said);
+    assert!(said.contains("A guardrail on an entity runs before every action that takes it, so a rule that a step itself makes true (`verified == true`) stops that step.") && said.contains("`stops_more` in a save's answer lists each action the save stops and the rules that stop it"), "{}", said);
+    // the other way out, and whose decision a guardrail is (0.4.34 review)
+    assert!(said.contains("let the one step that makes it true leave it out (`add_skip` with the reason; a person accepts it)") && said.contains("A guardrail you didn't write is someone's decision: never move or remove it to let your step through; tell the user."), "{}", said);
     // a customer key never saves
     let key = Tokens::open(&dir).unwrap().add("globex", &TokenSpec::customer("acme")).unwrap();
     let (t, bad) = call(addr, &key, "propose_patch", json!({ "op": "add_constraint", "id": "SUP-004", "name": "x", "applies_to": "Supplier", "rule": "true", "severity": "block" }));
@@ -329,7 +335,8 @@ fn a_corrected_saves_card_says_what_it_does_now() {
         { "path": "actions/review_supplier.yaml", "content": "action: ReviewSupplier\ndescription: Look a supplier over once a year.\ninputs:\n  supplier: Supplier\n" },
     ], "reason": "x" }));
     let said = j["summary"].as_str().unwrap_or_else(|| panic!("{}", j)).to_string();
-    assert!(said.contains("adds 1 action") && said.contains("changes 2 guardrails") && !said.contains("files"), "{}", said);
+    // a brand-new action is among what it adds, never "stops more" (0.4.34 review): it went through nothing before
+    assert_eq!(said, "Adds 1 action; changes 2 guardrails.");
     let branch = j["branch"].as_str().unwrap().to_string();
     assert_eq!(git(&dir, &["log", "-1", "--format=%s", &branch]), said, "History's line reads the same");
 }
@@ -350,12 +357,14 @@ fn summary_says_a_persons_own_ai_reads_their_branch() {
     assert!(line(&t).ends_with("Your branch has nothing unpublished: you read `main`."), "{}", line(&t));
     save(addr, &claude, "propose_patch", json!({ "op": "set_type_description", "type": "Supplier", "text": "A company acme buys from, under contract.", "reason": "x" }));
     let (t, _) = call(addr, &claude, "summary", json!({}));
-    assert!(line(&t).ends_with("You read `main` with your person's branch over it: their 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not."), "{}", line(&t));
+    assert!(line(&t).ends_with("You read `main` with your branch over it: its 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not."), "{}", line(&t));
+    // one name for the branch in the whole answer (0.4.34 review): "Your branch" at the top, "your branch" at the end
+    assert!(t.starts_with("Your branch: 1 save not published") && !t.contains("person's branch"), "{}", t);
     assert!(!t.contains("never in what you read"), "{}", t);
     // Sam's page reads the same branch
     let page = sam.ok("/api/tool", json!({ "name": "summary", "arguments": {} }));
     let text = page["content"][0]["text"].as_str().unwrap();
-    assert!(line(text).ends_with("You read `main` with your branch over it: your 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not."), "{}", line(text));
+    assert!(line(text).ends_with("You read `main` with your branch over it: its 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not."), "{}", line(text));
     // an AI that reads main: as before
     let (t, _) = call(addr, AGENT, "summary", json!({}));
     assert!(line(&t).ends_with("Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read."), "{}", line(&t));

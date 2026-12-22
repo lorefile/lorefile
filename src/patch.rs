@@ -459,6 +459,29 @@ const ITEM_KEY: [(&str, &str); 8] = [("constraints", "id"), ("terms", "term"), (
 /// The keys an item of a list is told apart by: a guardrail's id, a word's term.
 const ITEM_IDS: [&str; 11] = ["id", "term", "entity", "action", "metric", "function", "connection", "relationship", "question", "field_set", "name"];
 
+/// The deepest JSON `json_as_yaml` writes as YAML: a definition, its fields, a field's decisions and their source are
+/// six levels; deeper is no file Lorefile reads, and is kept as sent.
+const MAX_YAML_DEPTH: usize = 16;
+
+/// How many values a JSON value holds, keys and items included, and how deep it goes.
+fn json_shape(v: &Json) -> (usize, usize) {
+    let (mut values, mut depth) = (0usize, 0usize);
+    let mut todo: Vec<(&Json, usize)> = vec![(v, 1)];
+    while let Some((x, d)) = todo.pop() {
+        values += 1;
+        depth = depth.max(d);
+        match x {
+            Json::Object(m) => {
+                values += m.len();
+                todo.extend(m.values().map(|c| (c, d + 1)));
+            }
+            Json::Array(a) => todo.extend(a.iter().map(|c| (c, d + 1))),
+            _ => {}
+        }
+    }
+    (values, depth)
+}
+
 /// JSON an AI sent as a YAML file's whole text (`propose_change`, `propose_bundle`), written as YAML: `None` for
 /// anything else, which is kept exactly as sent. YAML text, its comments and layout with it, is never rewritten, and
 /// YAML's own flow style (`{entity: Supplier}`) is YAML, not JSON. An existing file keeps the order its keys had, at
@@ -476,7 +499,14 @@ pub(crate) fn json_as_yaml(path: &str, content: &str, old: Option<&str>) -> Opti
         return None;
     }
     // JSON, and read as YAML for its value: the keys in the order they were sent
-    serde_json::from_str::<Json>(content).ok()?;
+    let json = serde_json::from_str::<Json>(content).ok()?;
+    // what writing it as YAML costs stays in step with what was sent (0.4.34 review): nested deeper than any
+    // definition is, or with so many values that their indents would make the text grow several times over, it is
+    // kept as sent, and read as JSON as before
+    let (values, depth) = json_shape(&json);
+    if depth > MAX_YAML_DEPTH || values.saturating_mul(2 * depth + 4) > content.len().saturating_mul(3) + 64 * 1024 {
+        return None;
+    }
     let sent: Yaml = serde_yaml::from_str(content).ok()?;
     let had = old.filter(|o| !o.trim().is_empty());
     let value = match had.and_then(|o| serde_yaml::from_str::<Yaml>(o).ok()).filter(|v| v.is_mapping() || v.is_sequence()) {
@@ -487,29 +517,46 @@ pub(crate) fn json_as_yaml(path: &str, content: &str, old: Option<&str>) -> Opti
 }
 
 /// `now` with its keys in the order `was` has them, at every depth: what `was` has first, in its order, then what
-/// is new, in the order sent. An item of a list goes by the item of `was` it is the same as (`same_item`).
+/// is new, in the order sent. An item of a list goes by the item of `was` it is the same as (`same_item`). Each key
+/// and each item is looked up once (0.4.34 review): matched one by one, a long list cost the square of its length.
 fn ordered_like(was: &Yaml, now: Yaml) -> Yaml {
     match (was, now) {
-        (Yaml::Mapping(w), Yaml::Mapping(mut n)) => {
+        (Yaml::Mapping(w), Yaml::Mapping(n)) => {
+            let mut slots: Vec<Option<(Yaml, Yaml)>> = n.into_iter().map(Some).collect();
+            let at: HashMap<Yaml, usize> = slots.iter().enumerate().filter_map(|(i, s)| s.as_ref().map(|(k, _)| (k.clone(), i))).collect();
             let mut out = Mapping::new();
             for (k, wv) in w {
-                if let Some(v) = n.shift_remove(k) {
-                    out.insert(k.clone(), ordered_like(wv, v));
+                if let Some((k, v)) = at.get(k).and_then(|&i| slots[i].take()) {
+                    out.insert(k, ordered_like(wv, v));
                 }
             }
-            for (k, v) in n {
+            for (k, v) in slots.into_iter().flatten() {
                 out.insert(k, v);
             }
             Yaml::Mapping(out)
         }
-        (Yaml::Sequence(w), Yaml::Sequence(n)) => Yaml::Sequence(
-            n.into_iter()
-                .map(|item| match w.iter().find(|x| same_item(x, &item)) {
-                    Some(x) => ordered_like(x, item),
-                    None => item,
-                })
-                .collect(),
-        ),
+        (Yaml::Sequence(w), Yaml::Sequence(n)) => {
+            // the first item of `was` with each id, by the id's key and value
+            let mut by_id: HashMap<(&str, &Yaml), usize> = HashMap::new();
+            for (i, m) in w.iter().enumerate().filter_map(|(i, x)| x.as_mapping().map(|m| (i, m))) {
+                for k in ITEM_IDS {
+                    if let Some(v) = m.get(k) {
+                        by_id.entry((k, v)).or_insert(i);
+                    }
+                }
+            }
+            Yaml::Sequence(
+                n.into_iter()
+                    .map(|item| {
+                        let found = item.as_mapping().and_then(|m| ITEM_IDS.iter().filter_map(|k| m.get(*k).and_then(|v| by_id.get(&(*k, v)))).copied().filter(|&i| same_item(&w[i], &item)).min());
+                        match found {
+                            Some(i) => ordered_like(&w[i], item),
+                            None => item,
+                        }
+                    })
+                    .collect(),
+            )
+        }
         (_, n) => n,
     }
 }
@@ -5871,5 +5918,48 @@ mod tests {
         }
         // spaces before it are fine
         assert!(json_as_yaml("glossary.yaml", "  \n {\"terms\": [{\"means\": \"Supplier\", \"term\": \"vendor\"}]}", None).unwrap().starts_with("terms:\n  - term: vendor\n    means: Supplier\n"));
+    }
+
+    /// The 0.4.34 review (security S1, engineering 8): JSON sent over a file with a long list is put in the file's order
+    /// in time in step with the list, not its square; each item still goes by its id.
+    #[test]
+    fn a_long_list_sent_as_json_is_ordered_in_step_with_its_length() {
+        let n = 20_000;
+        let was: Vec<Yaml> = (0..n).map(|i| serde_yaml::from_str(&format!("{{ id: R-{}, applies_to: Part, rule: \"qty > {}\", severity: block }}", i, i)).unwrap()).collect();
+        let now: Vec<Yaml> = (0..n).rev().map(|i| serde_yaml::from_str(&format!("{{ severity: block, rule: \"qty > {}\", applies_to: Part, id: R-{} }}", i, i)).unwrap()).collect();
+        let started = std::time::Instant::now();
+        let out = ordered_like(&Yaml::Sequence(was), Yaml::Sequence(now));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?} for {} items over {}", started.elapsed(), n, n);
+        let items = out.as_sequence().unwrap();
+        assert_eq!(items.len(), n);
+        let keys = |i: usize| items[i].as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!((keys(0), keys(n - 1)), (vec!["id".to_string(), "applies_to".into(), "rule".into(), "severity".into()], vec!["id".to_string(), "applies_to".into(), "rule".into(), "severity".into()]));
+        assert_eq!(items[0]["id"], Yaml::from("R-19999"), "the order sent stays");
+        // a mapping with many keys, too
+        let w: Mapping = (0..n).map(|i| (Yaml::from(format!("k{}", i)), Yaml::from(i as u64))).collect();
+        let m: Mapping = (0..n).rev().map(|i| (Yaml::from(format!("k{}", i)), Yaml::from(i as u64))).collect();
+        let started = std::time::Instant::now();
+        let out = ordered_like(&Yaml::Mapping(w), Yaml::Mapping(m));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert_eq!(out.as_mapping().unwrap().keys().next(), Some(&Yaml::from("k0")));
+    }
+
+    /// The 0.4.34 review (engineering 3): writing JSON as YAML costs no more than the JSON's own size allows. Nested past
+    /// any definition, or with values whose indents would make it grow several times over, it is kept as sent.
+    #[test]
+    fn json_too_deep_or_growing_too_much_as_yaml_is_kept_as_sent() {
+        let deep = format!("{}1{}", "{\"a\":".repeat(40), "}".repeat(40));
+        assert_eq!(json_as_yaml("types/x.yaml", &deep, None), None);
+        let ok = format!("{{\"entity\": \"X\", \"extra\": {}1{}}}", "{\"a\":".repeat(10), "}".repeat(10));
+        assert!(json_as_yaml("types/x.yaml", &ok, None).is_some(), "a dozen levels is fine");
+        // tiny values deep down: their indents would be most of the text
+        let wide = format!("{{\"entity\": \"X\", \"extra\": {}[{}]{}}}", "{\"a\":".repeat(12), vec!["1"; 40_000].join(","), "}".repeat(12));
+        let started = std::time::Instant::now();
+        assert_eq!(json_as_yaml("types/x.yaml", &wide, None), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        // a real list of many rows still comes out as YAML
+        let rows: Vec<String> = (0..5_000).map(|i| format!("{{\"part_id\": \"P-{}\", \"qty\": {}, \"name\": \"Part {}\"}}", i, i, i)).collect();
+        let part = format!("{{\"entity\": \"Part\", \"properties\": {{\"part_id\": {{\"type\": \"string\", \"key\": true}}}}, \"instances\": [{}]}}", rows.join(", "));
+        assert!(json_as_yaml("types/part.yaml", &part, None).is_some_and(|y| y.starts_with("entity: Part\n")));
     }
 }

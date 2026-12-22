@@ -3374,24 +3374,27 @@ pub const START_ON_PAGE: &str = " (a person can start it in the web page, Settin
 pub enum Reads {
     /// `main`, as every agent but a person's own reads it.
     Main,
-    /// `main` with a person's branch over it: their own AI (`page: false`) or their page, and how many of the
-    /// branch's saves are not published yet.
-    Branch { saves: usize, page: bool },
+    /// `main` with a person's branch over it, as their own AI and their page read it: how many of the branch's saves in
+    /// this space are not published yet, and whether it reads their unpublished changes in a space it builds on
+    /// (0.4.33). Both are told of "your branch", as every other answer to a person's own AI says it (0.4.34 review).
+    Branch { saves: usize, bases: bool },
 }
 
 impl Reads {
     /// The History line's last sentence: what is in what the reader reads, and what is not.
     pub fn words(self) -> String {
+        const NOT: &str = "Other people's branches and suggestions still waiting are not.";
         match self {
             Reads::Main => "Agents read `main`, the branch the folder has checked out: a person's unpublished draft and a proposal still waiting are never in what you read.".into(),
-            Reads::Branch { saves: 0, .. } => "Your branch has nothing unpublished: you read `main`.".into(),
-            Reads::Branch { saves, page } => format!(
-                "You read `main` with {} branch over it: {} {} unpublished save{} {} in what you read. Other people's branches and suggestions still waiting are not.",
-                if page { "your" } else { "your person's" },
-                if page { "your" } else { "their" },
+            Reads::Branch { saves: 0, bases: false } => "Your branch has nothing unpublished: you read `main`.".into(),
+            Reads::Branch { saves: 0, bases: true } => "Your branch has nothing unpublished in this space: you read `main` here, with its unpublished changes in the spaces this one builds on.".into(),
+            Reads::Branch { saves, bases } => format!(
+                "You read `main` with your branch over it: its {} unpublished save{} {} in what you read{}. {}",
                 saves,
                 if saves == 1 { "" } else { "s" },
-                if saves == 1 { "is" } else { "are" }
+                if saves == 1 { "is" } else { "are" },
+                if bases { ", and so are its unpublished changes in the spaces this one builds on" } else { "" },
+                NOT
             ),
         }
     }
@@ -4740,6 +4743,19 @@ pub fn git_pull_with(root: &Path, spaces_root: &Path, ask: NetAsk) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The History line's words for a person's branch (0.4.34 and its review): "your branch" for their AI and their page
+    /// alike, with or without saves here, and their changes in a base said too.
+    #[test]
+    fn the_history_line_says_when_a_branch_reads_a_bases_unpublished_changes() {
+        assert_eq!(Reads::Branch { saves: 0, bases: true }.words(), "Your branch has nothing unpublished in this space: you read `main` here, with its unpublished changes in the spaces this one builds on.");
+        assert_eq!(Reads::Branch { saves: 0, bases: false }.words(), "Your branch has nothing unpublished: you read `main`.");
+        assert_eq!(Reads::Branch { saves: 2, bases: true }.words(), "You read `main` with your branch over it: its 2 unpublished saves are in what you read, and so are its unpublished changes in the spaces this one builds on. Other people's branches and suggestions still waiting are not.");
+        assert_eq!(Reads::Branch { saves: 1, bases: false }.words(), "You read `main` with your branch over it: its 1 unpublished save is in what you read. Other people's branches and suggestions still waiting are not.");
+        for r in [Reads::Branch { saves: 0, bases: true }, Reads::Branch { saves: 0, bases: false }, Reads::Branch { saves: 3, bases: true }] {
+            assert!(!r.words().contains("person's"), "{}", r.words());
+        }
+    }
 
     #[test]
     fn a_save_takes_the_line_ends_of_the_text_it_replaces_in_the_folder_or_a_draft() {

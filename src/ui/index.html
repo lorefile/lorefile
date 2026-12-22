@@ -252,7 +252,7 @@ footer a.ft-app{font-weight:var(--fw-strong)}
 .rt-tools{margin:var(--sp-2) 0}.rv-rowchg{margin:var(--sp-1) 0;padding-left:var(--sp-3);border-left:var(--hair) solid var(--rule)}.rv-rows{margin:var(--sp-2) 0}.rv-rows caption{text-align:left;color:var(--ink-2);font-size:var(--fs-small);padding-bottom:var(--sp-1)}
 /* the page head (Part 5): eyebrow, serif title, one sans sentence, tools at the right */
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--sp-5);flex-wrap:wrap}
-.ph-text{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}
+.ph-text{display:flex;flex-direction:column;gap:var(--sp-1);min-width:0}.ph-text > h1{overflow-wrap:anywhere}
 .ph-eyebrow{font-size:var(--fs-small);color:var(--ink-2);overflow-wrap:anywhere}
 .ph-desc{color:var(--ink-2)}
 /* what AIs read (0.4.23): one quiet line under a definition's head */
@@ -1344,7 +1344,10 @@ const agentWho = (by) => { const a = agentOf(by); return a === 'An agent' ? 'an 
 const importedBy = (by) => { const b = String(by || '').trim().toLowerCase(); return !!b && !b.includes('agent'); };
 // who sent a proposal: the agent, or the person whose own import it is
 const senderOf = (via) => importedBy(via) ? (anonBy(via) ? 'A person' : whoSaid(via)) : agentOf(via);
-const labelOf = (n) => /[a-z]/.test(String(n || '')) ? human(snake(n)) : String(n || '');
+// a name in words as the server's `review::label` writes it (0.4.34 review): `StartSupplierSync` "Start supplier sync",
+// `HTTPSync` "Http sync", `KPI` as it is
+const labelOf = (n) => /[a-z]/.test(String(n || '')) ? human(labelSnake(n)) : String(n || '');
+const labelSnake = (s) => { const c = Array.from(String(s)), up = (x) => x !== x.toLowerCase(), low = (x) => x !== x.toUpperCase(); let o = ''; c.forEach((x, i) => { if (up(x)) { if (i > 0 && (low(c[i - 1]) || /[0-9]/.test(c[i - 1]) || (i + 1 < c.length && low(c[i + 1]))) && !o.endsWith('_')) o += '_'; o += x.toLowerCase(); } else if (x === '-' || x === ' ') o += '_'; else o += x; }); return o; };
 // a name inside a sentence (0.4.34): "Can I start supplier sync?" for StartSupplierSync, never "startsuppliersync"; KPI stays
 const lowLabel = (n) => /[a-z]/.test(String(n || '')) ? labelOf(n).toLowerCase() : String(n || '');
 // a long name breaks at its underscores and between its words (0.4.34): `required_mappings_<wbr>verified_<wbr>…`,
@@ -1510,6 +1513,8 @@ function facts(){
   const types = O.types || [], rels = O.relationships || [], rules = O.constraints || [];
   const gapTypes = types.filter(t => t.described < t.fields);
   const unbound = types.filter(t => !t.has_source);
+  // a shape whose kinds have the rows, none of its own (0.4.34 review): named apart, never counted without data
+  const shapes = types.filter(t => t.rows_in_kinds);
   const relsNoDesc = rels.filter(r => !r.description || !r.description.trim());
   const noOwner = rules.filter(r => !r.owner);
   const metrics = O.metrics || [], metricsNoOwner = metrics.filter(m => !m.owner), fns = O.functions || [];
@@ -1517,7 +1522,7 @@ function facts(){
   const described = types.reduce((n, t) => n + t.described, 0);
   const ready = !types.length ? 0 : Math.round(100 * ((described / totalFields) * 0.5 + (rels.length ? (rels.length - relsNoDesc.length) / rels.length : 1) * 0.3 + (types.length ? (types.length - unbound.length) / types.length : 1) * 0.2));
   const words = (O.glossary || []).length, wordsNoDesc = (O.glossary || []).filter(g => !(g.description || '').trim()).length;
-  return { types, rels, rules, metrics, metricsNoOwner, fns, gapTypes, unbound, relsNoDesc, noOwner, ready, words, wordsNoDesc, pending: O.proposals_pending || 0 };
+  return { types, rels, rules, metrics, metricsNoOwner, fns, gapTypes, unbound, shapes, relsNoDesc, noOwner, ready, words, wordsNoDesc, pending: O.proposals_pending || 0 };
 }
 const rulesFor = (name) => (O.constraints || []).filter(c => c.applies_to === name || (O.relationships || []).some(r => r.name === c.applies_to && (r.from === name || r.to === name)));
 const aAn = (n) => (/^[aeiou]/i.test(String(n || '')) ? 'an ' : 'a ') + n;
@@ -1537,7 +1542,7 @@ function noteGrades(rows){ for (const r of rows || []) { if (!r || typeof r !== 
 // its length (the rest are holes, which filter, map and forEach skip)
 function pagedFacts(){
   const F = O.paged.facts || {}, C = O.paged.counts || {}, pad = (xs, n) => { const a = (xs || []).slice(); a.length = Math.max(n || 0, a.length); return a; };
-  return { types: pad(SAMPLE('types'), C.entities), rels: pad(SAMPLE('links'), C.links), rules: pad([], C.guardrails), metrics: pad(SAMPLE('metrics'), C.metrics), metricsNoOwner: pad(F.metrics_without_owner_sample, F.metrics_without_owner), fns: pad(SAMPLE('functions'), C.functions), gapTypes: pad(F.gap_sample, F.gap_types), unbound: pad(F.unbound_sample, F.unbound), relsNoDesc: pad([], F.links_without_sentence), noOwner: pad(F.guardrails_without_owner_sample, F.guardrails_without_owner), ready: F.ready || 0, words: C.words || 0, wordsNoDesc: F.words_without_description || 0, pending: O.proposals_pending || 0 };
+  return { types: pad(SAMPLE('types'), C.entities), rels: pad(SAMPLE('links'), C.links), rules: pad([], C.guardrails), metrics: pad(SAMPLE('metrics'), C.metrics), metricsNoOwner: pad(F.metrics_without_owner_sample, F.metrics_without_owner), fns: pad(SAMPLE('functions'), C.functions), gapTypes: pad(F.gap_sample, F.gap_types), unbound: pad(F.unbound_sample, F.unbound), shapes: pad(F.shapes_sample, F.shapes), relsNoDesc: pad([], F.links_without_sentence), noOwner: pad(F.guardrails_without_owner_sample, F.guardrails_without_owner), ready: F.ready || 0, words: C.words || 0, wordsNoDesc: F.words_without_description || 0, pending: O.proposals_pending || 0 };
 }
 // One list on a screen: the rows from `start`, at most `max` of them in the page at a time. Scrolling
 // to its end fetches the next page and lets the first go; "Show earlier" brings them back.
@@ -2181,7 +2186,7 @@ function renderNav(){
   // Build: eight chapters (Words is the fifth, People the eighth since 0.4.21: it fills from steps 1 to 7). The status at the right is a drawn check when the chapter is complete, else the real count
   // of things needing attention (decision 3); folded, the count sits at the icon's top right.
   const build = [
-    ['sources', 'Sources', 'cylinder', !(O.sources||[]).length ? (f.unbound.length ? `none yet · ${plural(f.unbound.length, 'entity', 'entities')} without data` : 'none yet') : `${plural((O.sources||[]).length, 'source')} · ${f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') + ' without data' : (f.types.length ? 'every entity has data' : 'no entities yet')}`, f.unbound.length],
+    ['sources', 'Sources', 'cylinder', !(O.sources||[]).length ? (f.unbound.length ? `no sources yet · ${plural(f.unbound.length, 'entity', 'entities')} without data` : 'no sources yet') : `${plural((O.sources||[]).length, 'source')} · ${f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') + ' without data' : (f.types.length ? 'every entity has data' : 'no entities yet')}`, f.unbound.length],
     ['entities', 'Entities', 'cube', f.types.length ? `${f.types.length} · ${f.gapTypes.length ? f.gapTypes.length + ' need plain words' : 'every field described'}` : 'none yet: start here', f.types.length ? f.gapTypes.length : 1],
     ['links', 'Links', 'link', f.rels.length ? `${f.rels.length} · ${f.relsNoDesc.length ? f.relsNoDesc.length + ' without a sentence' : 'every link explained'}` : 'none yet', f.relsNoDesc.length],
     ['logic', 'Logic', 'chart', `${countOr(f.metrics.length, 'metric')} · ${countOr(f.fns.length, 'function')}${f.metricsNoOwner.length ? ' · ' + f.metricsNoOwner.length + ' with no owner' : ''}`, f.metricsNoOwner.length],
@@ -2191,7 +2196,8 @@ function renderNav(){
     ['people', 'People', 'people', 'who is named in your data', 0]
   ];
   // the counts are the server's (0.4.20): the same numbers a chat card draws
-  (O.build || []).forEach((b, i) => { if (build[i] && b && typeof b.todo === 'number') { build[i][4] = b.todo; if (b.step === 'People' && b.words) build[i][3] = b.words; } });
+  // and Sources' words (0.4.34 review): the shapes named apart, and a shared base, as the summary says them
+  (O.build || []).forEach((b, i) => { if (build[i] && b && typeof b.todo === 'number') { build[i][4] = b.todo; if (b.step === 'People' && b.words) build[i][3] = b.words; if (b.step === 'Sources' && b.words) build[i][3] = (O.sources || []).length ? `${plural((O.sources || []).length, 'source')} · ${b.words}` : b.words; } });
   // Known questions (0.4.22) took the place of How to use it; an app that put its own link there keeps it, after it
   const qn = O.questions ? (O.questions.recheck || 0) + (O.questions.past || 0) : 0;
   const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['questions', 'Known questions', 'chat', 'what people ask, and who checked the answer', qn], ['usage', 'How to use it', 'chat', 'the app’s own link', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
@@ -5533,14 +5539,26 @@ async function badgeNames(kind, without, have){
   return L.failed ? have.filter(Boolean) : L.rows;
 }
 // one strip: what the number counts, the first names (each opens its own page), "and N more", what to do
-const badgeStrip = (id, head, names, n, after) => `<div class="card need step-strip" id="${id}" role="note"><b>${head}</b>${names.length ? `<div class="strip-names">${names.slice(0, STRIP_NAMES).join(' · ')}${n > Math.min(names.length, STRIP_NAMES) ? ` <span class="hint">and ${grouped(n - Math.min(names.length, STRIP_NAMES))} more</span>` : ''}</div>` : ''}${after || ''}</div>`;
-// Sources: the entities with no data behind them (a shape whose kinds have the data is not one)
+const badgeStrip = (id, head, names, n, after, calm) => `<div class="card${calm ? '' : ' need'} step-strip" id="${id}" role="note"><b>${head}</b>${names.length ? `<div class="strip-names">${names.slice(0, STRIP_NAMES).join(' · ')}${n > Math.min(names.length, STRIP_NAMES) ? ` <span class="hint">and ${grouped(n - Math.min(names.length, STRIP_NAMES))} more</span>` : ''}</div>` : ''}${after || ''}</div>`;
+// Sources: the entities with no data behind them (a shape whose kinds have the data is not one), then the shapes
+// whose kinds have the rows, named apart (0.4.34 review): Lorefile can't tell whether one also has rows of its own
 async function sourcesStrip(f){
+  return (await unboundStrip(f)) + shapesStrip(f);
+}
+async function unboundStrip(f){
   const n = f.unbound.length; if (!n) return '';
   const rows = await badgeNames('entity', 'data', f.unbound);
   const names = rows.map(t => `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">${esc(t.name)}</button>`);
+  // on a shared base (spaces build on this one), each customer's rows live in the space built on it, bound to a kind
+  const what = O.built_on ? `<span>Spaces build on this one: each binds its own kind of these (<span class="mono">extends</span>, with its own source). Give one a source here only when every space built on it reads the same rows.</span>` : '<span>Each needs a source: where its rows live.</span>';
   return badgeStrip('strip-sources', `${esc(plural(n, 'entity', 'entities'))} ${n === 1 ? 'has' : 'have'} no data yet`, names, n,
-    `<div class="row"><span>Each needs a source: where its rows live.</span>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div><div class="hint">Not sure where it lives yet? A source with status “proposed” says so.</div>`);
+    `<div class="row">${what}${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div><div class="hint">Not sure where it lives yet? A source with status “proposed” says so.</div>`);
+}
+function shapesStrip(f){
+  const all = f.shapes || [], n = all.length; if (!n) return '';
+  const names = all.filter(Boolean).slice(0, STRIP_NAMES).map(t => `<button type="button" class="lnk" onclick="go('entities',${jq(t.name)})">${esc(t.name)}</button>${(t.kinds || []).length ? ` <span class="hint">(${esc(t.kinds.join(', '))})</span>` : ''}`);
+  return badgeStrip('strip-shapes', `${n === 1 ? '1 shape has' : `${esc(grouped(n))} shapes have`} no rows of ${n === 1 ? 'its' : 'their'} own: ${n === 1 ? 'its kinds have' : 'their kinds have'} them`, names, n,
+    `<div class="hint">If one has rows of its own too, give it a source. If its rows are only its kinds’, <span class="mono">rows: kinds</span> in its YAML says so.</div>`, true);
 }
 // Entities: the entities with fields that have no plain words, each with how many
 async function entitiesStrip(f){
@@ -6072,13 +6090,15 @@ function entityNotes(d, ft, own, undesc){
   dl += row('Source', src ? `<span>${esc(src.connection)} → table ${esc(src.table || '')} <span class="hint">(${esc(srcWordsFor(src))})</span></span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
     : rowsOf ? `<span>${esc(d.extends)}'s rows where ${esc(ft.where)}</span>${stamp(TR('binding', d.name), { small: true, oneLine: true })}<div class="gr-act">${gradeActs('binding', d.name)}</div>`
     : d.inline_instances ? `<span>${esc(plural(d.inline_instances, 'row'))} written in its file <button type="button" class="lnk" onclick="switchTab('data')">See them</button></span>`
+    : ft.has_source && ft.has_rows === false ? `<span>Its kinds have the rows: ${(d.kinds || []).map(k => `<button type="button" class="lnk" onclick="go('entities',${jq(k.name)})">${esc(k.name)}</button>`).join(', ')}</span>${ft.rows_in_kinds ? '<div class="hint">If it has rows of its own too, give it a source.</div>' : ''}`
+    : O.built_on ? `<span>No data here: each space built on this one may bind its own kind of it</span>${ro() ? '' : `<div><button class="small" onclick="switchTab('data')">Bind a table</button></div>`}`
     : `<span class="warnc">No data behind it yet</span>${ro() ? '' : `<div><button class="small" onclick="switchTab('data')">Bind a table</button></div>`}`);
   if (d.iri) dl += row('IRI', `<span class="iri" title="The standard identity other tools (OWL, SKOS, SHACL, Apache Ossie) know this entity by. Set it with iri: in the YAML.">${esc(d.iri)}</span>`);
   h += `<dl class="notes-dl">${dl}</dl>`;
   const look = [];
   if (undesc.length) look.push([`${plural(undesc.length, 'field has', 'fields have')} no plain words`.replace(/^1 fields have/, '1 field has'), ro() ? '' : `<button class="small" onclick="ui.typeTab='fields';addWords(${jq('f-' + undesc[0].name)})">Add words</button>`]);
   if (!d.description) look.push(['No description yet', ro() ? '' : `<button class="small" onclick="addWords('desc')">Write it</button>`]);
-  if (!src && !rowsOf && !d.inline_instances) look.push(['No data behind it', '']);
+  if (!src && !rowsOf && !d.inline_instances && !ft.has_source && !O.built_on) look.push(['No data behind it', '']);
   if (!d.owner) look.push(['Nobody owns it yet', '']);
   h += `<div class="nt-sec"><div class="nt-sec-h">Look at</div>${look.length ? look.map(([t, b]) => `<div class="nt-look"><b>${esc(t)}</b>${b}</div>`).join('') : '<div class="hint">Nothing here: every field has words and it has data behind it.</div>'}</div>`;
   h += refsSection(d);
@@ -6651,7 +6671,7 @@ let USAGE_Q = [], QTRY = { q: '', out: null, busy: false };
 // the questions this space could answer from its definitions, made up from them on the spot: nobody checked them
 function alsoAnswer(){
   const f = facts(); const T = f.types; const terms = SAMPLE('terms') || O.glossary || []; const acts = SAMPLE('actions') || O.actions || []; const rels = f.rels;
-  const t0 = T[0] && T[0].name; const bound = PAGED() ? SAMPLE('bound') : T.find(t => t.has_source);
+  const t0 = T[0] && T[0].name; const bound = PAGED() ? SAMPLE('bound') : T.find(t => t.has_source && t.has_rows !== false);
   const q = [];
   if (t0) q.push(['Understand', `What is a ${t0}, and what do we track about it?`, `describe("${t0}")`, { name: 'describe', arguments: { name: t0 } }]);
   if (terms[0]) q.push(['Understand', `What do people mean by "${terms[0].term}"?`, `describe("${terms[0].term}") → it is the entity ${terms[0].means}`, { name: 'describe', arguments: { name: terms[0].term } }]);
@@ -7806,7 +7826,7 @@ async function renderRules(v){
   const looks = [f2.noOwner.length ? [`${esc(plural(f2.noOwner.length, 'guardrail'))} with no sign-off`, '<span class="hint">marked ! in the list</span>'] : null, unreached ? [`${esc(plural(unreached, 'guardrail'))} no action runs`, `<button class="small" onclick="ui.cov.tab='unreached';go('rules','coverage')">Coverage</button>`] : null];
   const t = TR('guardrail', c.id);
   const notes = frameAbout(`About ${esc(c.id)}`, stamp(t, { big: true }), [['Signs off', `${ownerPicker('guardrail', c.id, c.owner || '')}${c.owner ? '' : '<span class="warnc small">Nobody signs off on it yet.</span>'}`], ['Severity', tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')], ['Grade', stamp(t, { small: true, oneLine: true })]]) + stepLooks(looks, 'Every guardrail is signed off, and some action runs each.');
-  const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: esc(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('guardrail', c.id)]) });
+  const head = pageHead({ eyebrow: `${crumb('Build', 'Guardrails')} · <span class="mono">${esc(c.id)}</span>`, title: breakName(c.name), desc: `${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps')} ${esc(cap(c.when || whenOf(c)))}`, menu: ([ro() ? null : ['Edit in ' + c.file, `openEditor(${jq(c.file)},${jq(c.id)},'constraint')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('guardrail', c.id)]) });
   v.innerHTML = framePage({ list, listName: 'Guardrails', at, head, read: readLine('guardrail', c.id), top: roBanner(), lead: nameBar(), tabs, tab, body, notes, about: 'About this guardrail', sum: (c.owner ? owner(c.owner) : 'nobody signs off') + ' · ' + (sevLabel[c.severity] || c.severity), back: 'Guardrails', label: c.name });
   frameScroll();
 }
@@ -8061,6 +8081,7 @@ function verdictHtml(R){
 // Part 4, move 1). Every row opens the thing's own page; the lists behind the other tabs and screens are as before.
 // Each list comes from /api/list?about=<entity>, the rows MCP list(kind=…, about=…) gives an agent. ---
 async function hubBody(d, own, inh){
+  const ft = (await rowOf('entity', d.name, PAGED())) || {};
   const name = d.name, L = (kind, limit) => api(listUrl(kind, { about: name, limit })).then(r => (r && !r.error ? r : { rows: [], total: 0 })).catch(() => ({ rows: [], total: 0 }));
   const [ML, AL, WL, GL] = await Promise.all([L('metric', 50), L('action', 50), L('word', 50), L('guardrail', 100)]);
   [ML, AL, WL, GL].forEach(x => noteGrades(x.rows || []));
@@ -8070,7 +8091,7 @@ async function hubBody(d, own, inh){
   const tabLink = (tab, label) => `<button type="button" class="lnk" onclick="switchTab('${tab}')">${esc(label)}</button>`;
   // where it sits and where its rows are, in one line
   const src = d.source && d.source.connection ? d.source : null;
-  const meta = [`Area ${esc(d.domain || 'none')}`, d.owner ? `Owner ${esc(owner(d.owner))}` : 'No owner yet', d.extends ? `a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : '', src ? `Rows in ${esc(src.connection)}${src.table ? ' · ' + esc(src.table) : ''} <span class="hint">(${esc(srcWords(src.kind))})</span> · ${tabLink('data', 'How an agent reads it')}` : (d.extends ? `Rows: ${esc(d.extends)}'s` : d.inline_instances ? `${esc(plural(d.inline_instances, 'row'))} in its file · ${tabLink('data', 'See them')}` : 'No data behind it yet')].filter(Boolean);
+  const meta = [`Area ${esc(d.domain || 'none')}`, d.owner ? `Owner ${esc(owner(d.owner))}` : 'No owner yet', d.extends ? `a kind of <button type="button" class="lnk" onclick="go('entities',${jq(d.extends)})">${esc(d.extends)}</button>` : '', src ? `Rows in ${esc(src.connection)}${src.table ? ' · ' + esc(src.table) : ''} <span class="hint">(${esc(srcWords(src.kind))})</span> · ${tabLink('data', 'How an agent reads it')}` : (d.extends ? `Rows: ${esc(d.extends)}'s` : d.inline_instances ? `${esc(plural(d.inline_instances, 'row'))} in its file · ${tabLink('data', 'See them')}` : ft.has_source && ft.has_rows === false ? `Rows: its kinds’ (${esc((d.kinds || []).map(k => k.name).join(', '))})` : O.built_on ? 'No data here: spaces built on it bind their own' : 'No data behind it yet')].filter(Boolean);
   let h = `<div class="hub-meta">${meta.map(m => `<span>${m}</span>`).join('')}</div>`;
   // fields and links: one line each; the tab has the rest
   const undesc = own.filter(p => !(p.description || '').trim()).length;

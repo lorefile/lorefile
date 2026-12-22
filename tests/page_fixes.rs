@@ -96,8 +96,13 @@ fn post(server: &Server, path: &str, who: &str, body: Json) -> Json {
 
 /// The text of MCP's `summary`, on the agent token.
 fn summary_text(server: &Server) -> String {
+    tool_text(server, "summary", json!({}))
+}
+
+/// The text of one MCP tool's answer, on the agent token.
+fn tool_text(server: &Server, tool: &str, args: Json) -> String {
     let auth = format!("Bearer {}", AGENT);
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "summary", "arguments": {} } }).to_string();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } }).to_string();
     let (_, text) = http(server.addr(), "POST", "/mcp", &[("Authorization", &auth), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &body);
     let line = text.lines().find_map(|l| l.strip_prefix("data: ")).map(str::to_string).unwrap_or(text);
     let j: Json = serde_json::from_str(&line).unwrap_or_else(|_| panic!("{}", line));
@@ -138,7 +143,7 @@ fn node(script: &str) -> Option<Json> {
     Some(serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{}: {}", e, String::from_utf8_lossy(&out.stdout))))
 }
 
-const WORDS: [&str; 8] = ["esc", "jq", "snake", "human", "labelOf", "lowLabel", "breakName", "aAn"];
+const WORDS: [&str; 9] = ["esc", "jq", "snake", "human", "labelOf", "labelSnake", "lowLabel", "breakName", "aAn"];
 
 /// Bug 1: a guardrail on an action named in CamelCase says "When running Start supplier sync", on its page, in its
 /// "Checked" line and in the list's heading; `refund_order` still reads "Refund order", and a name in capitals stays.
@@ -168,12 +173,13 @@ fn an_action_in_camel_case_reads_as_words_in_its_guardrails() {
     assert!(!PAGE.contains("human(act.action).toLowerCase()") && !PAGE.contains("human(n).toLowerCase()"), "no action's name is squashed into one word");
     // and its own words, when the server's are missing, split CamelCase too
     let script = format!(
-        "{}\nconst linkWords = (n) => String(n || '').replace(/_/g, ' ');\nlet O = {{ relationships: [], types: [], actions: [{{ action: 'StartSupplierSync' }}, {{ action: 'refund_order' }}, {{ action: 'KPI' }}] }};\n{}\nconsole.log(JSON.stringify([whenOf({{ applies_to: 'StartSupplierSync' }}), whenOf({{ applies_to: 'refund_order' }}), whenOf({{ applies_to: 'KPI' }}), lowLabel('StartSupplierSync'), lowLabel('KPI')]));",
+        "{}\nconst linkWords = (n) => String(n || '').replace(/_/g, ' ');\nlet O = {{ relationships: [], types: [], actions: [{{ action: 'StartSupplierSync' }}, {{ action: 'refund_order' }}, {{ action: 'KPI' }}] }};\n{}\nconsole.log(JSON.stringify([whenOf({{ applies_to: 'StartSupplierSync' }}), whenOf({{ applies_to: 'refund_order' }}), whenOf({{ applies_to: 'KPI' }}), lowLabel('StartSupplierSync'), lowLabel('KPI'), labelOf('HTTPSync'), labelOf('SyncHTTPOrders'), labelOf('APIKey2Go')]));",
         helpers(&WORDS, &[]),
         constant("whenOf")
     );
     if let Some(got) = node(&script) {
-        assert_eq!(got, json!(["when running Start supplier sync", "when running Refund order", "when running KPI", "start supplier sync", "KPI"]));
+        // a name that starts with capitals reads as the server's `review::label` writes it (0.4.34 review)
+        assert_eq!(got, json!(["when running Start supplier sync", "when running Refund order", "when running KPI", "start supplier sync", "KPI", "Http sync", "Sync http orders", "Api key2 go"]));
     }
 }
 
@@ -258,8 +264,8 @@ fn a_long_guardrail_name_wraps_in_its_row_and_its_mark_shows() {
     }
 }
 
-/// Bug 4: acme has no sources and 3 entities with no rows. The badge says 3, the sidebar's line "none yet · 3 entities
-/// without data", and the top of the Sources page names the 3, each opening its entity, with New source and how to
+/// Bug 4: acme has no sources and 3 entities with no rows. The badge says 3, the sidebar's line "no sources yet · 3
+/// entities without data" (0.4.34 review: "none yet" read as no entities in `summary`), and the top of the Sources page names the 3, each opening its entity, with New source and how to
 /// say a place nobody confirmed. A shared shape whose kinds have the data is no entity without data (globex).
 #[test]
 fn the_sources_badge_is_explained_at_the_top_of_sources() {
@@ -273,10 +279,10 @@ fn the_sources_badge_is_explained_at_the_top_of_sources() {
     let server = start(&s);
     let sum = get(&server, "/api/summary");
     let step = sum["build"][0].clone();
-    assert_eq!((step["step"].as_str(), step["todo"].as_u64(), step["words"].as_str()), (Some("Sources"), Some(3), Some("none yet · 3 entities without data")), "{}", step);
+    assert_eq!((step["step"].as_str(), step["todo"].as_u64(), step["words"].as_str()), (Some("Sources"), Some(3), Some("no sources yet · 3 entities without data")), "{}", step);
     // needs::build's words reach the AI's summary too
     let text = summary_text(&server);
-    assert!(text.contains("none yet · 3 entities without data (Sources)"), "{}", text);
+    assert!(text.contains("Build: no sources yet · 3 entities without data (Sources)"), "{}", text);
     // the server lists every one of them, for a space the page loads in pages
     let without = get(&server, "/api/list?kind=entity&without=data");
     let mut names: Vec<&str> = without["rows"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
@@ -291,18 +297,22 @@ fn the_sources_badge_is_explained_at_the_top_of_sources() {
     let nav = function("renderNav");
     let line = &nav[nav.find("['sources', 'Sources', 'cylinder',").unwrap()..];
     let line = &line[..line.find('\n').unwrap()];
-    assert!(line.contains("`none yet · ${plural(f.unbound.length, 'entity', 'entities')} without data`"), "{}", line);
+    assert!(line.contains("`no sources yet · ${plural(f.unbound.length, 'entity', 'entities')} without data`"), "{}", line);
+    // the server's words win where the page has them (0.4.34 review): shapes and a shared base said the same way
+    assert!(nav.contains("if (b.step === 'Sources' && b.words) build[i][3] = "), "{}", nav);
     // and Sources draws the strip at its top, with no source as with one open
     let src = function("renderSources");
     assert!(src.contains("const strip = editing ? '' : await sourcesStrip(f);") && src.contains("+ strip + empty + ") && src.contains("top: roBanner() + strip + "), "{}", src);
     let script = format!(
-        "{}\nconst grouped = (n) => Number(n || 0).toLocaleString('en-US');\nconst plural = (n, word, many) => `${{n}} ${{n === 1 ? word : (many || word + 's')}}`;\nconst icon = (n) => `[${{n}}]`;\nconst ro = () => false, PAGED = () => false;\nlet ui = {{}};\nconst O = {{ sources: [] }}, types = {};\nconst f = {{ types, unbound: types.filter(t => !t.has_source) }};\n{}\n{}\n{}\n{}\nconst navRow = {};\n(async () => {{ console.log(JSON.stringify({{ strip: await sourcesStrip(f), nav: [navRow[3], navRow[4]], none: await sourcesStrip({{ unbound: [] }}) }})); }})();",
+        "{}\nconst grouped = (n) => Number(n || 0).toLocaleString('en-US');\nconst plural = (n, word, many) => `${{n}} ${{n === 1 ? word : (many || word + 's')}}`;\nconst icon = (n) => `[${{n}}]`;\nconst ro = () => false, PAGED = () => false;\nlet ui = {{}};\nconst O = {{ sources: [] }}, types = {};\nconst f = {{ types, unbound: types.filter(t => !t.has_source) }};\n{}\n{}\n{}\n{}\n{}\n{}\nconst navRow = {};\n(async () => {{ console.log(JSON.stringify({{ strip: await sourcesStrip(f), nav: [navRow[3], navRow[4]], none: await sourcesStrip({{ unbound: [] }}) }})); }})();",
         helpers(&WORDS, &[]),
         types,
         constant("STRIP_NAMES"),
         function("badgeNames"),
         constant("badgeStrip"),
         function("sourcesStrip"),
+        function("unboundStrip"),
+        function("shapesStrip"),
         line.trim().trim_end_matches(',')
     );
     let Some(got) = node(&script) else { return };
@@ -313,11 +323,13 @@ fn the_sources_badge_is_explained_at_the_top_of_sources() {
     }
     assert!(!strip.contains("Region") && !strip.contains("more</span>"), "{}", strip);
     assert!(strip.contains("Each needs a source: where its rows live.") && strip.contains("[plus] New source") && strip.contains("Not sure where it lives yet? A source with status “proposed” says so."), "{}", strip);
-    assert_eq!((got["nav"].clone(), got["none"].as_str()), (json!(["none yet · 3 entities without data", 3]), Some("")), "{}", got);
+    assert_eq!((got["nav"].clone(), got["none"].as_str()), (json!(["no sources yet · 3 entities without data", 3]), Some("")), "{}", got);
 }
 
 /// Bug 4, the shape: globex's `DailySpend` is a shared shape its two kinds extend, each bound to a table of its own.
-/// The kinds have the data, so the shape is not counted, nor listed, as an entity without data; `Note` still is.
+/// The kinds have the data, so the shape is not counted, nor listed, as an entity without data; `Note` still is. It is
+/// named apart (0.4.34 review, ontology 5): Lorefile can't tell whether it has rows of its own too. `Sale`, whose rows
+/// are its kinds' (`rows: kinds`), is neither. `where_is` and the entity page say where its kinds' rows are.
 #[test]
 fn a_shape_whose_kinds_have_the_data_is_not_without_data() {
     let s = space(&[
@@ -326,17 +338,82 @@ fn a_shape_whose_kinds_have_the_data_is_not_without_data() {
         ("types/daily_spend.yaml", "entity: DailySpend\ndescription: What was spent on one day, on one channel.\nproperties:\n  day: { type: date, key: true, description: The day. }\n  amount: { type: number, description: What was spent. }\n"),
         ("types/meta_spend.yaml", "entity: MetaSpend\nextends: DailySpend\ndescription: Spend on Meta.\nsource: { connection: globex_bigquery, table: meta_spend, key: day }\n"),
         ("types/search_spend.yaml", "entity: SearchSpend\nextends: DailySpend\ndescription: Spend on search.\nsource: { connection: globex_bigquery, table: search_spend, key: day }\n"),
+        ("types/sale.yaml", "entity: Sale\ndescription: One sale.\nrows: kinds\nproperties:\n  sale_id: { type: string, key: true, description: Its id. }\n"),
+        ("types/shop_sale.yaml", "entity: ShopSale\nextends: Sale\ndescription: A sale in a shop.\nsource: { connection: globex_bigquery, table: shop_sales, key: sale_id }\n"),
         ("types/note.yaml", "entity: Note\ndescription: A note someone wrote.\nproperties:\n  note_id: { type: string, key: true, description: Its id. }\n"),
     ]);
     let server = start(&s);
     let sum = get(&server, "/api/summary");
     let step = sum["build"][0].clone();
-    assert_eq!((step["todo"].as_u64(), step["words"].as_str()), (Some(1), Some("1 entity without data")), "{}", step);
-    let shape = sum["types"].as_array().unwrap().iter().find(|t| t["name"] == "DailySpend").cloned().unwrap();
-    assert_eq!(shape["has_source"], true, "its kinds have the data: {}", shape);
+    assert_eq!((step["todo"].as_u64(), step["words"].as_str()), (Some(1), Some("1 entity without data · 1 shape: its kinds have the rows")), "{}", step);
+    let row = |n: &str| sum["types"].as_array().unwrap().iter().find(|t| t["name"] == n).cloned().unwrap();
+    let shape = row("DailySpend");
+    assert_eq!((shape["has_source"].clone(), shape["has_rows"].clone(), shape["rows_in_kinds"].clone()), (json!(true), json!(false), json!(true)), "its kinds have the data: {}", shape);
+    let sale = row("Sale");
+    assert_eq!((sale["has_source"].clone(), sale["rows_in_kinds"].clone()), (json!(true), json!(false)), "its rows are its kinds': {}", sale);
+    assert_eq!(sum.get("built_on"), None, "nothing builds on globex");
     let without = get(&server, "/api/list?kind=entity&without=data");
     assert_eq!(without["rows"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Note"], "{}", without);
+    // an AI asks where its rows are: its kinds', each named
+    let said = tool_text(&server, "where_is", json!({ "type": "DailySpend" }));
+    assert!(said.contains("DailySpend has no binding of its own; its kinds have rows: MetaSpend, SearchSpend. Ask where_is about each.") && !said.contains("concept only"), "{}", said);
     server.stop().unwrap();
+    // the Sources page names it apart, calm, with what to do if it has rows of its own
+    let script = format!(
+        "{}\nconst grouped = (n) => Number(n || 0).toLocaleString('en-US');\nconst plural = (n, word, many) => `${{n}} ${{n === 1 ? word : (many || word + 's')}}`;\nconst icon = (n) => `[${{n}}]`;\nconst ro = () => false, PAGED = () => false;\nlet ui = {{}};\nconst O = {{ sources: [1] }}, types = {};\nconst f = {{ types, unbound: [], shapes: types.filter(t => t.rows_in_kinds) }};\n{}\n{}\n{}\n{}\n{}\n{}\n(async () => {{ console.log(JSON.stringify({{ strip: await sourcesStrip(f) }})); }})();",
+        helpers(&WORDS, &[]),
+        sum["types"],
+        constant("STRIP_NAMES"),
+        function("badgeNames"),
+        constant("badgeStrip"),
+        function("sourcesStrip"),
+        function("unboundStrip"),
+        function("shapesStrip"),
+    );
+    if let Some(got) = node(&script) {
+        let strip = got["strip"].as_str().unwrap();
+        assert!(strip.starts_with("<div class=\"card step-strip\" id=\"strip-shapes\"") && strip.contains("<b>1 shape has no rows of its own: its kinds have them</b>") && strip.contains(">DailySpend</button> <span class=\"hint\">(MetaSpend, SearchSpend)</span>"), "{}", strip);
+        assert!(strip.contains("If one has rows of its own too, give it a source.") && !strip.contains("Sale<") && !strip.contains("strip-sources"), "{}", strip);
+    }
+    // the entity page says where its kinds' rows are, never "No data behind it yet"
+    let notes = function("entityNotes");
+    assert!(notes.contains("ft.has_source && ft.has_rows === false ? `<span>Its kinds have the rows: ") && notes.contains("!ft.has_source && !O.built_on) look.push(['No data behind it', ''])"), "{}", notes);
+    // and "Could also answer" asks where data lives of an entity with rows of its own
+    assert!(PAGE.contains("T.find(t => t.has_source && t.has_rows !== false)"));
+}
+
+/// The 0.4.34 review (ontology 5a): on a shared base, an entity without data may be a shape whose kinds live in the
+/// spaces built on it. The base's Sources words and page say so, and never ask for a customer's table in the base.
+#[test]
+fn a_shared_base_never_asks_for_a_customers_table() {
+    let s = space(&[
+        ("acme-base/ontology.yaml", "name: acme-base\nformat: 5\n"),
+        ("acme-base/types/order.yaml", "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: Its id. }\n"),
+        ("client-globex/ontology.yaml", "name: client-globex\nformat: 5\nuses: [{ space: acme-base }]\n"),
+        ("client-globex/sources/globex_db.yaml", "connection: globex_db\nkind: postgres\ndescription: Globex's shop.\n"),
+        ("client-globex/types/globex_order.yaml", "entity: GlobexOrder\nextends: Order\ndescription: An order in globex's shop.\nsource: { connection: globex_db, table: orders, key: order_id }\n"),
+    ]);
+    let server = Server::start(&s.0.join("acme-base"), &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let sum = get(&server, "/api/summary");
+    assert_eq!(sum["built_on"], true, "{}", sum["built_on"]);
+    assert_eq!(sum["build"][0]["words"], "no sources yet · 1 entity without data here: spaces built on this one bind their own kinds", "{}", sum["build"][0]);
+    assert!(summary_text(&server).contains("Build: no sources yet · 1 entity without data here: spaces built on this one bind their own kinds (Sources)"));
+    server.stop().unwrap();
+    let script = format!(
+        "{}\nconst grouped = (n) => Number(n || 0).toLocaleString('en-US');\nconst plural = (n, word, many) => `${{n}} ${{n === 1 ? word : (many || word + 's')}}`;\nconst icon = (n) => `[${{n}}]`;\nconst ro = () => false, PAGED = () => false;\nlet ui = {{}};\nconst O = {{ sources: [], built_on: true }}, types = {};\nconst f = {{ types, unbound: types.filter(t => !t.has_source), shapes: [] }};\n{}\n{}\n{}\n{}\n{}\n{}\n(async () => {{ console.log(JSON.stringify({{ strip: await sourcesStrip(f) }})); }})();",
+        helpers(&WORDS, &[]),
+        sum["types"],
+        constant("STRIP_NAMES"),
+        function("badgeNames"),
+        constant("badgeStrip"),
+        function("sourcesStrip"),
+        function("unboundStrip"),
+        function("shapesStrip"),
+    );
+    if let Some(got) = node(&script) {
+        let strip = got["strip"].as_str().unwrap();
+        assert!(strip.contains("Spaces build on this one: each binds its own kind of these") && !strip.contains("Each needs a source"), "{}", strip);
+    }
 }
 
 /// Bug 5: acme has 10 entities, 2 of them with fields that have no plain words. The badge says 2, the strip at the

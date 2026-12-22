@@ -459,6 +459,52 @@ fn m9_learn_run_and_learn_file_refuse_a_private_definition_before_comparing_and_
     assert!(answer(&r[0]).contains("description of Patron"), "{}", r[0]);
 }
 
+/// The 0.4.34 review's blocker: a save's `stops_more` never names a private guardrail (its id, its name or its rule), a
+/// private action or a private field to a caller that doesn't see private definitions, through propose_patch,
+/// propose_change, propose_bundle and learn_run. Where a private guardrail stops the action it says "a private rule",
+/// as a check does (B4). Asked with include_private by a caller that may (stdio), everything is said.
+#[test]
+fn a_saves_stops_more_never_names_what_is_private_to_a_caller_who_does_not_see_it() {
+    let new_action = "action: close_engagement\ndescription: Close an engagement.\ninputs:\n  engagement: Engagement\n";
+    let gate = json!({ "op": "add_constraint", "id": "EN-011", "name": "a day at most", "applies_to": "Engagement", "rule": "engagement.hours <= 24", "severity": "block", "rationale": "Nobody works more." });
+    let with_key = |mut j: Json, k: &str, v: Json| {
+        j[k] = v;
+        j
+    };
+    let calls = || -> Vec<(&'static str, Json)> {
+        vec![
+            ("propose_patch", json!({ "op": "add_action", "action": "close_engagement", "description": "Close an engagement.", "inputs": { "engagement": "Engagement" }, "reason": "r" })),
+            ("propose_patch", with_key(gate.clone(), "reason", json!("r"))),
+            ("propose_change", json!({ "file": "actions/close_engagement.yaml", "content": new_action, "reason": "r" })),
+            ("propose_bundle", json!({ "files": [{ "path": "actions/close_engagement.yaml", "content": new_action }], "reason": "r" })),
+            ("learn_run", json!({ "run_name": "closing, 22 Dec", "run_at": "2026-12-22", "steps": [{ "n": 1, "action": "log_hours", "result": "Refused: too many hours" }], "claims": [with_key(gate.clone(), "evidence_step", json!(1))], "answers": { "by": "Dana", "confirmed": [1] }, "reason": "r" })),
+        ]
+    };
+    for asked in [false, true] {
+        for (tool, mut args) in calls() {
+            if asked {
+                args["include_private"] = json!(true);
+            }
+            // each in a space of its own: stdio may write
+            let (_s, dir) = Scratch::fixture("stops-more");
+            let r = tools(&dir, true, &[(tool, args.clone())]);
+            let j: Json = serde_json::from_str(&answer(&r[0])).unwrap_or_else(|_| panic!("{} {}", tool, r[0]));
+            let said: Vec<String> = j["stops_more"].as_array().unwrap_or_else(|| panic!("{} gave no stops_more: {}", tool, j)).iter().map(|l| l.as_str().unwrap().to_string()).collect();
+            let all = r[0].to_string();
+            if asked {
+                assert!(said.iter().any(|l| l.contains("EN-009 (engagement.hourly_secret < 500)") || l.contains("bill_quietly")), "{} with include_private: {:?}", tool, said);
+                continue;
+            }
+            assert!(leaks(&all).is_empty(), "{} shows {:?}: {:?}", tool, leaks(&all), said);
+            for hidden in ["EN-009", "PT-007", "hourly_secret < 500", "(private) now stops", "(private) stops", "Once accepted, (private)"] {
+                assert!(!all.contains(hidden), "{} shows {}: {:?}", tool, hidden, said);
+            }
+            // what it may read is still said, the private rule as a check says it
+            assert!(said.iter().any(|l| l.contains("EN-001 (engagement.hours > 0) and a private rule pass") || l.contains("log_hours") && l.contains("EN-011 (engagement.hours <= 24)")), "{}: {:?}", tool, said);
+        }
+    }
+}
+
 #[test]
 fn propose_patch_and_propose_change_refuse_a_private_definition_and_turning_private_off_waits_for_a_person() {
     let (_s, dir) = Scratch::fixture("held");

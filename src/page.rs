@@ -43,6 +43,8 @@ pub fn type_row(ont: &Ontology, t: &TypeDef) -> Json {
     json!({
         "name": t.name, "domain": ont.domain_of(&t.name), "description": t.description, "file": t.file, "key": t.key_property(),
         "fields": fields, "described": described, "has_source": has_source(ont, t),
+        // rows of its own, and a shape named apart (0.4.34 review): no rows of its own while its kinds have them
+        "has_rows": has_rows(ont, t), "rows_in_kinds": rows_in_kinds(ont, t),
         "source_kind": t.source.as_ref().and_then(|s| ont.sources.get(&s.connection)).map(|s| s.kind.clone()),
         // whether its rows are read here, as this build reads them (0.4.21): the page never guesses from the kind
         "source_reach": t.source.as_ref().and_then(|s| ont.sources.get(&s.connection)).map(crate::sources::reach),
@@ -60,19 +62,37 @@ fn has_source(ont: &Ontology, t: &TypeDef) -> bool {
     has_rows(ont, t) || kinds_have_rows(ont, &t.name)
 }
 
-/// Whether a kind of it, at any depth, has rows: stops at the first that does, each kind looked at once.
+/// Whether a kind of it, at any depth, has rows.
 fn kinds_have_rows(ont: &Ontology, name: &str) -> bool {
-    let (mut seen, mut todo) = (HashSet::new(), ont.kinds_of(name));
+    !kinds_with_rows(ont, name, 1).is_empty()
+}
+
+/// Its kinds, at any depth, that have rows, the first `most` of them: each kind looked at once, so a cycle can't loop.
+pub(crate) fn kinds_with_rows(ont: &Ontology, name: &str, most: usize) -> Vec<String> {
+    let (mut seen, mut todo, mut out) = (HashSet::new(), ont.kinds_of(name), Vec::new());
+    todo.reverse();
     while let Some(k) = todo.pop() {
+        if out.len() >= most {
+            break;
+        }
         if !seen.insert(k.clone()) {
             continue;
         }
         if ont.types.get(&k).is_some_and(|t| has_rows(ont, t)) {
-            return true;
+            out.push(k.clone());
         }
-        todo.extend(ont.kinds_of(&k));
+        let mut more = ont.kinds_of(&k);
+        more.reverse();
+        todo.extend(more);
     }
-    false
+    out
+}
+
+/// A shape named apart (0.4.34 review): no rows of its own, its kinds have them, and it doesn't say `rows: kinds`. It is
+/// no entity without data, but Lorefile can't tell whether it also has rows of its own nobody bound yet, so the page
+/// says so instead of counting it done.
+fn rows_in_kinds(ont: &Ontology, t: &TypeDef) -> bool {
+    !has_rows(ont, t) && !t.rows_are_kinds() && kinds_have_rows(ont, &t.name)
 }
 
 /// Rows behind it: its own source or inline rows, or its parent's when it picks the parent's rows.
@@ -178,6 +198,7 @@ fn fold(s: &str) -> (Vec<(u8, u32)>, String) {
 /// worked out here for a large space, with a few of each to name.
 pub(crate) fn facts(ont: &Ontology) -> Json {
     let (mut gap, mut gap_sample, mut unbound, mut unbound_sample) = (0usize, Vec::new(), 0usize, Vec::new());
+    let (mut shapes, mut shapes_sample) = (0usize, Vec::new());
     let (mut total_fields, mut total_described) = (0usize, 0usize);
     for t in ont.types.values() {
         let (d, f) = described(t);
@@ -193,6 +214,11 @@ pub(crate) fn facts(ont: &Ontology) -> Json {
             unbound += 1;
             if unbound_sample.len() < 5 {
                 unbound_sample.push(type_row(ont, t));
+            }
+        } else if rows_in_kinds(ont, t) {
+            shapes += 1;
+            if shapes_sample.len() < 5 {
+                shapes_sample.push(type_row(ont, t));
             }
         }
     }
@@ -213,6 +239,8 @@ pub(crate) fn facts(ont: &Ontology) -> Json {
     json!({
         "gap_types": gap, "gap_sample": gap_sample,
         "unbound": unbound, "unbound_sample": unbound_sample,
+        // the shapes whose kinds have the rows, named apart (0.4.34 review)
+        "shapes": shapes, "shapes_sample": shapes_sample,
         "links_without_sentence": no_sentence,
         "guardrails_without_owner": unowned.len(),
         "guardrails_without_owner_sample": unowned.iter().take(8).map(|c| json!(c)).collect::<Vec<_>>(),
@@ -1434,11 +1462,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("actions")).unwrap();
         std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
-        for name in ["StartSupplierSync", "refund_order", "KPI"] {
+        for name in ["StartSupplierSync", "refund_order", "KPI", "HTTPSync"] {
             std::fs::write(dir.join(format!("actions/{}.yaml", name)), format!("action: {}\ndescription: Something acme does.\n", name)).unwrap();
         }
         let ont = crate::edit::compile_many(&dir, &Default::default()).unwrap();
-        for (name, said) in [("StartSupplierSync", "Start supplier sync"), ("refund_order", "Refund order"), ("KPI", "KPI")] {
+        // a name that starts with capitals reads as the page's `labelOf` writes it too (0.4.34 review)
+        for (name, said) in [("StartSupplierSync", "Start supplier sync"), ("refund_order", "Refund order"), ("KPI", "KPI"), ("HTTPSync", "Http sync")] {
             assert_eq!(group_words(&ont, name), format!("When running {}", said));
         }
         let _ = std::fs::remove_dir_all(&dir);

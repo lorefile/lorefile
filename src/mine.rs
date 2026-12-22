@@ -732,13 +732,19 @@ static HEADLINES: std::sync::LazyLock<std::sync::Mutex<HashMap<HeadlineKey, Opti
 /// The most headlines kept, for every space in the process together: past it they are all let go, and worked out again.
 const MOST_HEADLINES: usize = 512;
 
+/// What keeps `save_headline`'s answers: the branch's tip, and with `bases` (the person's own view) the tips of their
+/// branch in each space this one builds on; a reviewer's reads each base as it is live.
+pub fn headline_tips(main: &crate::spaces::Loaded, d: &Draft, bases: bool) -> String {
+    if bases { format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id)) } else { format!("{}:live", d.tip) }
+}
+
 /// What a corrected save does as a whole, for its card (0.4.34): its files just before it against just after its
 /// last correction (`save_pair`), in `review::save_words`'s words. Its first commit's subject says what the first try
 /// did, and each correction's only what it changed. `None` when it can't be worked out, or says nothing: the card keeps
-/// the subject. Worked out once while the branch's tip stays the same, so the Publish screen stays light.
-pub fn save_headline(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, s: &Save, bases: bool) -> Option<String> {
-    let tips = if bases { format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id)) } else { format!("{}:live", d.tip) };
-    let key: HeadlineKey = (main.dir.clone(), format!("{}#{}", d.branch, s.id), tips, main.fp);
+/// the subject. Worked out once while the branch's tip stays the same, so the Publish screen stays light. `tips`:
+/// `headline_tips`, read once for every save of a request (0.4.34 review: a git read per save, for an answer kept).
+pub fn save_headline(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, s: &Save, bases: bool, tips: &str) -> Option<String> {
+    let key: HeadlineKey = (main.dir.clone(), format!("{}#{}", d.branch, s.id), tips.to_string(), main.fp);
     if let Some(h) = HEADLINES.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return h.clone();
     }

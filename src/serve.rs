@@ -2254,13 +2254,21 @@ fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (O
     (repo, tips)
 }
 
-/// How many saves a person's branch here holds that aren't published, when they have one (0.4.34): what the page's own
-/// `summary` says they read.
-fn page_branch_saves(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str) -> Option<usize> {
+/// How many saves a person's branch here holds that aren't published, and whether the page reads their branch of a
+/// space this one builds on (0.4.33, as `view_for` lays it over main): what the page's own `summary` says they read
+/// (0.4.34). `None` when they have neither, and read main.
+fn page_branch_saves(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str) -> Option<(usize, bool)> {
+    let bases = !crate::compose::branch_tips(dir, draft).is_empty();
     let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
-    let repo = repo.filter(|_| tips.contains_key(draft))?;
-    let d = crate::branch::draft(&repo, draft).ok().flatten()?;
-    crate::mine::saves(&repo, &d).ok().map(|s| crate::mine::unpublished(&s))
+    let here = repo.filter(|_| tips.contains_key(draft)).and_then(|repo| {
+        let d = crate::branch::draft(&repo, draft).ok().flatten()?;
+        crate::mine::saves(&repo, &d).ok().map(|s| crate::mine::unpublished(&s))
+    });
+    match (here, bases) {
+        (Some(n), _) => Some((n, bases)),
+        (None, true) => Some((0, true)),
+        (None, false) => None,
+    }
 }
 
 /// After a draft save, Publish, Discard, Update or Start history: look at git again next time.
@@ -3023,14 +3031,19 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
     let (lets, stops, after) = match viewed {
         Ok((v, _)) => {
             let whole = crate::review::compare_whole(&main.ont, &v.ont);
-            (crate::review::lets_through(&main.ont, &v.ont, &whole), crate::review::stops_more(&main.ont, &v.ont, &whole), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count()))
+            // in the page's words (0.4.34 review): an action by its label, a guardrail by its id and name, as the box's
+            // other list says them; "now stops", since the box says what publishing does
+            let page = crate::review::StopsFor { page: true, ..Default::default() };
+            (crate::review::lets_through(&main.ont, &v.ont, &whole), crate::review::stops_more(&main.ont, &v.ont, &whole, page), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count()))
         }
         Err(_) => (vec![], vec![], None),
     };
     // a corrected save says what it does as a whole, its first try kept beside it (0.4.34): worked out for those alone,
     // and kept while the branch's tip stays the same. A reviewer's, against each base as it is live
-    for s in all.iter().filter(|s| s.live() && !s.corrected.is_empty()) {
-        if let Some(words) = crate::mine::save_headline(&main, &repo, &d, s, asked.is_none()) {
+    let corrected: Vec<&crate::mine::Save> = all.iter().filter(|s| s.live() && !s.corrected.is_empty()).collect();
+    let tips = if corrected.is_empty() { String::new() } else { crate::mine::headline_tips(&main, &d, asked.is_none()) };
+    for s in corrected {
+        if let Some(words) = crate::mine::save_headline(&main, &repo, &d, s, asked.is_none(), &tips) {
             if let Some(c) = cards.iter_mut().find(|c| c["id"] == s.id.as_str()) {
                 c["first_summary"] = json!(s.summary);
                 c["summary"] = json!(words);
@@ -7386,7 +7399,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         },
         None => None,
     };
-    let mut branch_read: Option<usize> = None;
+    let mut branch_read: Option<(usize, bool)> = None;
     let st = match (&reading, header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
         (Some((v, _, _)), _, _) => v.clone(),
         (None, Some(n), false) => {
@@ -7504,6 +7517,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
             // the sidebar's seven Build counts and the Needs you sum, worked out in Rust (chat cards): the page, the
             // MCP `summary` and `needs_you`, and their cards read the same numbers
             j["build"] = json!(crate::needs::build(ont));
+            // a space others build on (a shared base): its Sources page says each of them binds its own kinds, and never
+            // asks for a customer's table here (0.4.34 review)
+            if !space.builtin && !crate::compose::built_on(&ont.named).is_empty() {
+                j["built_on"] = json!(true);
+            }
             // known questions (preview `known-questions@1`): the sidebar's count, and whether the page keeps them
             if crate::questions::is_on(ont) {
                 j["questions"] = json!(crate::questions::counts(ont));

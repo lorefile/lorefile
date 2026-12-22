@@ -76,13 +76,16 @@ impl Suggested {
 }
 
 /// A character that shows as nothing, or turns the text around it: refused in a rule, taken out of a reason, so the
-/// words the owner reads and adds are the words every AI reads (the 0.4.34 security review, B1).
+/// words the owner reads and adds are the words every AI reads (the 0.4.34 security review, B1). Every format
+/// character (Unicode's general category Cf, the interlinear annotation marks U+FFF9 to U+FFFB among them: the second
+/// review, N2), every control, and the fillers and selectors that show as nothing.
 fn invisible(c: char) -> bool {
     c.is_control()
         || matches!(c as u32,
-            0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E
-            | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8 | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+            0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x115F..=0x1160
+            | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
 /// A rule's words as they are kept: one line, its spaces and line breaks made single spaces; `Err` with why when it
@@ -339,6 +342,12 @@ mod tests {
         for bad in [hidden.as_str(), "a\u{2060}b", "\u{feff}a", "a\u{3164}b", "a\u{00ad}b", "a\u{fe0f}b"] {
             assert!(clean(bad).unwrap_err().contains("every character of it one that shows"), "{:?}", bad);
         }
+        // every format character (Cf), the interlinear annotation marks among them (the second security review, N2)
+        for c in ['\u{fff9}', '\u{fffa}', '\u{fffb}', '\u{0600}', '\u{06dd}', '\u{070f}', '\u{08e2}', '\u{110bd}', '\u{13430}', '\u{e0001}'] {
+            assert!(clean(&format!("a{}b rule", c)).is_err(), "U+{:04X}", c as u32);
+        }
+        // and what shows is kept: letters of every script, signs, emoji
+        assert!(clean("Keep acme-base's names in English: café, naïve, ±5 %, 東京, 🙂.").is_ok());
         assert!(same("Keep  acme-base GENERIC", "keep acme-base generic"));
     }
 

@@ -230,6 +230,27 @@ fn the_limits_are_said_and_nothing_changes() {
     assert_eq!((now["max_rules"].clone(), now["max_chars"].clone()), (json!(20), json!(300)));
 }
 
+/// The 0.4.34 security review (N3): a suggested rule's `names` holds a private entity only for an AI that asked for
+/// private definitions and may read them, as every other answer; the agent token may, and is told it only when it asks.
+#[test]
+fn a_suggested_rules_names_hold_a_private_entity_only_when_asked() {
+    let f = acme("names-private");
+    put(&f.0, "client-globex/types/margin_note.yaml", "entity: MarginNote\ndescription: What acme keeps on one order.\nprivate: true\nproperties:\n  note_id: { type: string, key: true, description: Its id. }\n");
+    let server = start(&f.0);
+    let addr = server.addr();
+    let names = |extra: Json| -> Json {
+        let mut args = json!({ "op": "suggest_house_rule", "space": "client-globex", "rule": format!("Never show a MarginNote or an Order to a customer ({}).", extra.is_null()) });
+        if !extra.is_null() {
+            args["include_private"] = extra;
+        }
+        let (said, bad) = call(addr, AGENT, "propose_patch", args);
+        assert!(!bad, "{}", said);
+        serde_json::from_str::<Json>(&said).unwrap()["names"].clone()
+    };
+    assert_eq!(names(Json::Null), json!(["Order"]));
+    assert_eq!(names(json!(true)), json!(["MarginNote", "Order"]));
+}
+
 /// Test 3: an AI suggests a rule; nothing is added until the owner says so in Needs you. Add puts it at the end; Not
 /// now leaves the list as it was. A rule there already, or waiting already, is refused, as is a batch.
 #[test]

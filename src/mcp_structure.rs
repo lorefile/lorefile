@@ -138,7 +138,10 @@ impl Hub<'_> {
         // says of them may belong on them (the 0.4.34 ontology review, 1)
         let want = Some(get("space")).filter(|s| !s.is_empty());
         let space = self.pick(want.as_deref()).ok().filter(|id| self.reg().info(id).is_some_and(|s| !s.builtin));
-        let names = space.as_deref().and_then(|id| self.reg().get(id).ok()).map(|l| names_in(&rule, &l.ont, self.may_private)).unwrap_or_default();
+        // a private name only to a caller who asked for private definitions and may read them, as every other answer
+        // (the 0.4.34 security review, N3)
+        let asked = args.get("include_private").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")));
+        let names = space.as_deref().and_then(|id| self.reg().get(id).ok()).map(|l| names_in(&rule, &l.ont, asked && self.may_private)).unwrap_or_default();
         match crate::house_rules::suggest(&root, &rule, &get("reason"), &self.author(), person, space.clone(), names.clone()) {
             Ok(s) => {
                 let mut answer = json!({
@@ -159,17 +162,17 @@ impl Hub<'_> {
     }
 }
 
-/// The entities and metrics of `ont` a rule names, as words (`Order`, `orders`, `revenue`): never a private one to a
-/// caller who may not read it.
-fn names_in(rule: &str, ont: &crate::ontology::Ontology, may_private: bool) -> Vec<String> {
+/// The entities and metrics of `ont` a rule names, as words (`Order`, `orders`, `revenue`): a private one only to a
+/// caller who asked for private definitions and may read them (`shows_private`).
+fn names_in(rule: &str, ont: &crate::ontology::Ontology, shows_private: bool) -> Vec<String> {
     let words: Vec<String> = rule.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
     let says = |name: &str| {
         let n = name.to_lowercase();
         words.iter().any(|w| *w == n || w.strip_suffix('s') == Some(n.as_str()))
     };
     let private = crate::private::PrivateSet::of(ont);
-    let entities = ont.types.keys().filter(|n| may_private || !private.is_private(crate::private::Kind::Entity, n));
-    let metrics = ont.metrics.keys().filter(|n| may_private || !private.is_private(crate::private::Kind::Metric, n));
+    let entities = ont.types.keys().filter(|n| shows_private || !private.is_private(crate::private::Kind::Entity, n));
+    let metrics = ont.metrics.keys().filter(|n| shows_private || !private.is_private(crate::private::Kind::Metric, n));
     let mut out: Vec<String> = entities.chain(metrics).filter(|n| says(n)).cloned().collect();
     out.sort();
     out.dedup();
