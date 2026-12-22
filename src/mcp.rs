@@ -5501,7 +5501,7 @@ impl Hub<'_> {
         // when to offer a house rule (0.4.34): to a caller that may suggest somewhere and is offered propose_patch with
         // every op (`core` offers four)
         #[cfg(feature = "serve")]
-        let suggest = (self.may_suggest_somewhere() && self.tools.has("propose_patch") && self.tools != ToolSet::Core).then(|| format!(" {}", crate::house_rules::SUGGEST_RULE)).unwrap_or_default();
+        let suggest = if self.may_suggest_somewhere() && self.tools.has("propose_patch") && self.tools != ToolSet::Core { format!(" {}", crate::house_rules::SUGGEST_RULE) } else { String::new() };
         #[cfg(not(feature = "serve"))]
         let suggest = String::new();
         // a small set (#40): `core` has its own short text; `stable` or a list says what it offers, last
