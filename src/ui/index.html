@@ -284,7 +284,7 @@ footer a.ft-app{font-weight:var(--fw-strong)}
 .lg-h{padding:0!important;margin-top:var(--sp-5)!important}.lg-h .hint{text-transform:none;letter-spacing:0;font-weight:var(--fw-normal)}
 .lg-after{display:flex;gap:var(--sp-3)}
 .f-line{display:flex;align-items:baseline;gap:var(--sp-2) var(--sp-3);flex-wrap:wrap;line-height:1.5}
-.f-name{font-family:var(--mono);font-size:var(--fs-ui);font-weight:var(--fw-mid)}
+.f-name{font-family:var(--mono);font-size:var(--fs-ui);font-weight:var(--fw-mid);min-width:0;overflow-wrap:anywhere}
 .f-kind{font-size:var(--fs-small);color:var(--ink-2)}.f-kind.more{text-decoration:underline dotted;text-underline-offset:3px;cursor:help}
 button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:var(--ink)}
 /* a sentence people wrote: read as text, a pencil always beside it, click or Enter to edit in place (Part 8) */
@@ -380,7 +380,7 @@ button.lnk{background:none;border:none;color:var(--accent);padding:0;min-height:
 button.lnk.quiet{color:var(--ink-2);font-size:var(--fs-small);text-decoration:underline;text-underline-offset:2px;margin-left:var(--sp-2)}
 /* cards: only for something you pick up or act on as one thing */
 .card{background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);padding:var(--sp-4) var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-2)}
-.card.need{border-color:var(--warn);background:var(--warn-soft)}.card.sel{border-color:var(--accent);background:var(--accent-soft)}
+.card.need{border-color:var(--warn);background:var(--warn-soft)}.step-strip .strip-names{line-height:1.6;overflow-wrap:anywhere}.card.sel{border-color:var(--accent);background:var(--accent-soft)}
 .tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--sp-2)}.tpl-grid .card{margin:0}
 button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:disabled){background:var(--tint)}button.card.sel:hover{background:var(--accent-soft)}
 /* tags (Part 9): one .tag with a tone; square-ish; small capitals for severities. Only count badges are round. */
@@ -400,6 +400,9 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .aside .stamp.accepted,.aside .stamp.checked{box-shadow:inset 0 0 0 var(--sp-1) var(--card),inset 0 0 0 calc(var(--sp-1) + var(--hair)) currentColor}
 .stamp.big{transform:rotate(2deg)}
 .stamp.small{padding:0 var(--sp-2);letter-spacing:.04em}.stamp.small.accepted,.stamp.small.checked{padding:var(--sp-1) var(--sp-2)}
+/* a stamp of two lines or more stays in its column (0.4.34): a long name wraps, the date takes its own line; in Notes,
+   a one-line stamp wraps in its cell */
+.stamp.two{white-space:normal;max-width:100%}.stamp.two > span{overflow-wrap:anywhere}.nt-title > .stamp{flex:none;max-width:var(--w-stamp)}.notes-dl .stamp{white-space:normal}
 /* pills and chips (folded into .tag screen by screen) */
 .pill{display:inline-block;font-size:var(--fs-small);font-weight:var(--fw-strong);padding:var(--sp-1) var(--sp-3);border-radius:var(--r-control);border:var(--hair) solid var(--rule);background:var(--paper);color:var(--ink-2)}.pill.warn{background:var(--warn-soft);color:var(--warn)}.pill.plain{color:var(--ink-2)}
 .sev{display:inline-block;font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;padding:0 var(--sp-2);border-radius:var(--r-stamp);line-height:1.5}
@@ -555,6 +558,8 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .list .item{display:flex;align-items:center;gap:var(--sp-3);text-align:left;background:transparent;border:none;border-radius:var(--r-control);padding:0 var(--sp-3);min-height:32px;width:100%;font-weight:var(--fw-normal)}
 .list .item:hover:not(:disabled){background:var(--tint)}.list .item.active{background:var(--accent-soft);font-weight:var(--fw-strong)}
 .list .item .gap{margin-left:auto;font-size:var(--fs-small);font-weight:var(--fw-strong);color:var(--warn)}
+/* a row's name wraps in the row (at its underscores first); its mark and tags never shrink, so "!" always shows (0.4.34) */
+.list .item .nm{min-width:0;overflow-wrap:anywhere}.list .item .gap{flex:none;white-space:nowrap}
 .list .item[data-depth="1"]{padding-left:calc(var(--sp-3) + var(--sp-4))}.list .item[data-depth="2"]{padding-left:calc(var(--sp-3) + var(--sp-7))}.list .item[data-depth="3"]{padding-left:calc(var(--sp-3) + var(--sp-7) + var(--sp-4))}
 .list .item.two{align-items:flex-start;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);line-height:1.35}.list .item.two .tag{margin-top:var(--sp-1)}
 .idx-filters{display:flex;flex-wrap:wrap;gap:var(--sp-1)}.idx-filters .chip{margin:0}
@@ -1333,6 +1338,11 @@ const importedBy = (by) => { const b = String(by || '').trim().toLowerCase(); re
 // who sent a proposal: the agent, or the person whose own import it is
 const senderOf = (via) => importedBy(via) ? (anonBy(via) ? 'A person' : whoSaid(via)) : agentOf(via);
 const labelOf = (n) => /[a-z]/.test(String(n || '')) ? human(snake(n)) : String(n || '');
+// a name inside a sentence (0.4.34): "Can I start supplier sync?" for StartSupplierSync, never "startsuppliersync"; KPI stays
+const lowLabel = (n) => /[a-z]/.test(String(n || '')) ? labelOf(n).toLowerCase() : String(n || '');
+// a long name breaks at its underscores and between its words (0.4.34): `required_mappings_<wbr>verified_<wbr>…`,
+// `Purchase<wbr>Order`, so it wraps in a narrow list instead of running past it
+const breakName = (s) => esc(s).replace(/_/g, '_<wbr>').replace(/([a-z0-9])([A-Z])/g, '$1<wbr>$2');
 // a heading in capitals never runs names together (0.4.19): "When linking MarketingTableMapping to Client" → "When
 // linking Marketing table mapping to Client"
 const wordsOf = (s) => String(s || '').replace(/\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b/g, m => labelOf(m));
@@ -1504,7 +1514,7 @@ function facts(){
 }
 const rulesFor = (name) => (O.constraints || []).filter(c => c.applies_to === name || (O.relationships || []).some(r => r.name === c.applies_to && (r.from === name || r.to === name)));
 const aAn = (n) => (/^[aeiou]/i.test(String(n || '')) ? 'an ' : 'a ') + n;
-const whenOf = (c) => { const rels = (O.relationships || []).filter(r => r.name === c.applies_to || `${r.from}.${r.name}` === c.applies_to); const act = (O.actions || []).find(a => a.action === c.applies_to); const t = (O.types || []).find(x => x.name === c.applies_to); if (rels.length === 1 || (rels.length && String(c.applies_to).includes('.'))) { const r = rels[0]; return `when an action creates the link ${r.from} ${linkWords(r.name)} ${r.to}, or takes both ${aAn(r.from)} and ${aAn(r.to)} that are linked`; } if (rels.length) return `only when an action that lists it in checks creates a \`${c.applies_to}\` link (two entities declare one, so it can't say which it guards)`; if (act) return `when running ${human(act.action).toLowerCase()}`; return t && t.extends ? `whenever an action takes ${aAn(c.applies_to)}, or ${aAn(t.extends)} whose row is one` : `whenever an action takes ${aAn(c.applies_to)}`; };
+const whenOf = (c) => { const rels = (O.relationships || []).filter(r => r.name === c.applies_to || `${r.from}.${r.name}` === c.applies_to); const act = (O.actions || []).find(a => a.action === c.applies_to); const t = (O.types || []).find(x => x.name === c.applies_to); if (rels.length === 1 || (rels.length && String(c.applies_to).includes('.'))) { const r = rels[0]; return `when an action creates the link ${r.from} ${linkWords(r.name)} ${r.to}, or takes both ${aAn(r.from)} and ${aAn(r.to)} that are linked`; } if (rels.length) return `only when an action that lists it in checks creates a \`${c.applies_to}\` link (two entities declare one, so it can't say which it guards)`; if (act) return `when running ${labelOf(act.action)}`; return t && t.extends ? `whenever an action takes ${aAn(c.applies_to)}, or ${aAn(t.extends)} whose row is one` : `whenever an action takes ${aAn(c.applies_to)}`; };
 
 // ---------- a large space loads in pages (readiness spec, work package 5) ----------
 // Over 150 entities /api/summary is a small first answer: O.paged holds the counts, the facts and a
@@ -2164,7 +2174,7 @@ function renderNav(){
   // Build: eight chapters (Words is the fifth, People the eighth since 0.4.21: it fills from steps 1 to 7). The status at the right is a drawn check when the chapter is complete, else the real count
   // of things needing attention (decision 3); folded, the count sits at the icon's top right.
   const build = [
-    ['sources', 'Sources', 'cylinder', !(O.sources||[]).length ? 'none yet' : `${plural((O.sources||[]).length, 'source')} · ${f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') + ' without data' : (f.types.length ? 'every entity has data' : 'no entities yet')}`, f.unbound.length],
+    ['sources', 'Sources', 'cylinder', !(O.sources||[]).length ? (f.unbound.length ? `none yet · ${plural(f.unbound.length, 'entity', 'entities')} without data` : 'none yet') : `${plural((O.sources||[]).length, 'source')} · ${f.unbound.length ? plural(f.unbound.length, 'entity', 'entities') + ' without data' : (f.types.length ? 'every entity has data' : 'no entities yet')}`, f.unbound.length],
     ['entities', 'Entities', 'cube', f.types.length ? `${f.types.length} · ${f.gapTypes.length ? f.gapTypes.length + ' need plain words' : 'every field described'}` : 'none yet: start here', f.types.length ? f.gapTypes.length : 1],
     ['links', 'Links', 'link', f.rels.length ? `${f.rels.length} · ${f.relsNoDesc.length ? f.relsNoDesc.length + ' without a sentence' : 'every link explained'}` : 'none yet', f.relsNoDesc.length],
     ['logic', 'Logic', 'chart', `${countOr(f.metrics.length, 'metric')} · ${countOr(f.fns.length, 'function')}${f.metricsNoOwner.length ? ' · ' + f.metricsNoOwner.length + ' with no owner' : ''}`, f.metricsNoOwner.length],
@@ -2381,22 +2391,32 @@ const longDate = (at) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(at || ''); 
 // a grade's words: the stamp's class, its short words, its second line, and the whole sentence
 function stampWords(t){
   t = t || { grade: 'ungraded' };
-  const who = whoSaid(t.by), when = shortDate(t.at);
-  let cls, words, sub = '', say;
+  // the person's name where People knows the sign-in (0.4.34): "Dana Reyes", the full id kept in the sentence
+  const id = whoSaid(t.by), named = personName(id), who = named || id, when = shortDate(t.at);
+  const whoFull = named ? `${named} (${id})` : whoWords(t.by);
+  let cls, words, sub = '', say, at = '';
   if (t.grade === 'undescribed') { cls = 'undescribed'; words = 'Not described yet'; say = 'Not described yet: agents have no words for it'; }
   else if (t.changed_since) { cls = 'changed'; words = 'Changed since graded'; say = `Changed since ${whoWords(t.was_by)} graded it: look again`; }
-  else if (t.grade === 'checked') { cls = 'checked'; words = 'Checked against rows'; sub = `${who} · ${when}`; say = `Checked against ${t.against || 'a source'} by ${whoWords(t.by)} on ${longDate(t.at)}: agents use it`; }
-  else if (t.grade === 'accepted') { cls = 'accepted'; words = 'Accepted'; sub = `${who} · ${when}`; say = `Accepted by ${whoWords(t.by)} on ${longDate(t.at)}: agents use it`; }
-  else if (t.grade === 'proposed' && importedBy(t.by)) { cls = 'proposed'; words = 'Imported'; sub = 'Not reviewed'; say = `Imported by ${who} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
+  else if (t.grade === 'checked') { cls = 'checked'; words = 'Checked against rows'; sub = who; at = when; say = `Checked against ${t.against || 'a source'} by ${whoFull} on ${longDate(t.at)}: agents use it`; }
+  else if (t.grade === 'accepted') { cls = 'accepted'; words = 'Accepted'; sub = who; at = when; say = `Accepted by ${whoFull} on ${longDate(t.at)}: agents use it`; }
+  else if (t.grade === 'proposed' && importedBy(t.by)) { cls = 'proposed'; words = 'Imported'; sub = 'Not reviewed'; say = `Imported by ${named ? whoFull : id} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else if (t.grade === 'proposed') { cls = 'proposed'; words = 'Agent wrote'; sub = 'Not reviewed'; say = `Written by ${agentWho(t.by)} on ${longDate(t.at)}, not reviewed: agents say it is unverified`; }
   else { cls = 'ungraded'; words = 'Ungraded'; say = 'Ungraded: nobody has said who stands behind this yet'; }
-  return { cls, words, sub, say: t.say || say };
+  // the server's own sentence, when it sent one, names the person too: what is read aloud is what shows
+  const told = t.say && named ? t.say.split(`by ${id}`).join(`by ${whoFull}`) : t.say;
+  // who and when: one line ("Sam · 22 Dec"); `who`, `at` and `signin` for a stamp that has room for more lines
+  return { cls, words, sub: at ? `${sub} · ${at}` : sub, say: told || say, who: sub, at, signin: at && !named && / at /.test(id) ? id : '' };
 }
+// the stamp's own lines (0.4.34): what it is, then who, then when on its own line when the two don't fit together in
+// the stamp's column. A sign-in People hasn't been read for yet is filled in with the name once it is (fillStampNames).
+const STAMP_LINE = 15;
 function stamp(t, opts){
   const o = opts || {}; t = t || { grade: 'ungraded' };
-  const { cls, words, sub, say } = stampWords(t);
+  const { cls, words, sub, say, who, at, signin } = stampWords(t);
   const two = sub && !o.oneLine;
-  return `<span class="stamp ${cls}${o.big ? ' big' : ''}${o.small ? ' small' : ''}" role="img" aria-label="${esc(say)}" title="${esc(say)}"><span>${esc(words)}${sub && !two ? ' · ' + esc(sub) : ''}</span>${two ? `<span>${esc(sub)}</span>` : ''}</span>`;
+  const whoSpan = `<span${signin ? ` data-signin="${esc(signin)}"` : ''}>${esc(who)}</span>`;
+  const lines = !two ? '' : !at ? `<span>${esc(sub)}</span>` : who.length + at.length + 3 > STAMP_LINE ? `${whoSpan}<span>${esc(at)}</span>` : `<span>${whoSpan} · ${esc(at)}</span>`;
+  return `<span class="stamp ${cls}${two ? ' two' : ''}${o.big ? ' big' : ''}${o.small ? ' small' : ''}" role="img" aria-label="${esc(say)}" title="${esc(say)}"><span>${esc(words)}${sub && !two ? ' · ' + esc(sub) : ''}</span>${lines}</span>`;
 }
 // a long list whose rows all carry one stamp says it once, in a line above the rows, and the rows carry none
 // (landscape spec 2026-12-01, Part 4, move 2). Rule 2 of the design system holds: nothing is silent, the line
@@ -4688,11 +4708,16 @@ async function renderGraph(v){ pl.overlay = null; await renderPlaneShell(v); }
 let PEOPLE = null, PEOPLE_AT = 0;
 async function loadPeople(force){
   if (!force && PEOPLE && PEOPLE.space === SPACE && Date.now() - PEOPLE_AT < 15000) return PEOPLE;
-  try { const r = await api(B + '/api/people'); if (r && r.people) { PEOPLE = r; PEOPLE.space = SPACE; PEOPLE_AT = Date.now(); } } catch (e) {}
+  try { const r = await api(B + '/api/people'); if (r && r.people) { PEOPLE = r; PEOPLE.space = SPACE; PEOPLE_AT = Date.now(); fillStampNames(); } } catch (e) {}
   return PEOPLE || { people: [], other_spaces: [], unowned: {}, same_person: [] };
 }
 const foldName = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/\s+/).filter(Boolean).join(' ');
 const personOf = (name) => { const f = foldName(name); return f ? ((PEOPLE && PEOPLE.people) || []).find(p => foldName(p.name) === f || (p.also || []).some(a => foldName(a) === f)) : null; };
+// the person a stamp's name is (0.4.34), as People has them: "dana at acme.com" → "Dana Reyes" (another spelling of
+// theirs, or a sign-in People joined to them). Nothing when People doesn't say, for a team, or when it is the name itself
+const personName = (id) => { const f = foldName(id); if (!f || !PEOPLE) return ''; const p = personOf(id) || (PEOPLE.people || []).find(x => (x.signs_in_as || []).some(a => foldName(a) === f)); return p && p.kind !== 'team' && foldName(p.name) !== f ? p.name : ''; };
+// a stamp drawn before People was read says the sign-in; once People is read, the person's name (0.4.34)
+function fillStampNames(){ if (typeof document === 'undefined') return; document.querySelectorAll('.stamp [data-signin]').forEach(el => { const n = personName(el.getAttribute('data-signin')); if (n) { el.textContent = n; el.removeAttribute('data-signin'); } }); }
 // the owner name rule: the name rule plus & and /, and never an address
 const ownerOk = (n) => n.length <= 60 && /^[\p{L}\p{N} .'_&/-]+$/u.test(n) && !/agent/i.test(n) && !n.toLowerCase().split(/\s+/).includes('via');
 // how an owner reads: the main name of whoever it is ("written as Vinay" on hover), "(left)", addresses as teams
@@ -5453,7 +5478,7 @@ ui.bt = {};
 const frameTabOf = (tabs) => { const want = ui.bt[route.screen]; return (tabs.find(([k]) => k === want) || tabs[0] || [''])[0]; };
 function frameTab(k){ ui.bt[route.screen] = k; render(); }
 // a row of the list: the name, a hint after it, a mark at its end
-const frameItem = (on, L, i, go_, label, hint, mark, title) => `<button class="item ${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''} ${L ? lstAt(L, i) : ''} ${title ? `title="${esc(title)}"` : ''} onclick="${go_}"><span>${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>${mark || ''}</button>`;
+const frameItem = (on, L, i, go_, label, hint, mark, title) => `<button class="item ${on ? 'active' : ''}" ${on ? 'aria-current="page"' : ''} ${L ? lstAt(L, i) : ''} ${title ? `title="${esc(title)}"` : ''} onclick="${go_}"><span class="nm">${label}${hint ? ` <span class="hint">${hint}</span>` : ''}</span>${mark || ''}</button>`;
 // Notes: the item's own facts, then what to look at in the step (each row a sentence and its button)
 const frameAbout = (title, stampHtml, rows) => `<div class="nt-title"><h2>${title}</h2>${stampHtml || ''}</div>${rows.filter(Boolean).length ? `<dl class="notes-dl">${rows.filter(Boolean).map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>` : ''}`;
 const stepLooks = (looks, none) => { const rows = (looks || []).filter(Boolean); return `<div class="nt-sec"><div class="nt-sec-h">Look at, in this step</div>${rows.length ? rows.map(([t, b]) => `<div class="nt-look"><b>${t}</b>${b || ''}</div>`).join('') : `<div class="hint">${esc(none || 'Nothing to look at in this step.')}</div>`}</div>`; };
@@ -5492,12 +5517,47 @@ function frameScroll(){
   if (r.top < b.top || r.bottom > b.bottom) el.scrollIntoView({ block: 'center' });
 }
 
+// --- what a Build badge counts, said at the top of the page it opens, with the same number (0.4.34) ---
+// the things a badge counts, named: every one in a small space; in a paged one, the first STRIP_NAMES the server lists
+const STRIP_NAMES = 50;
+async function badgeNames(kind, without, have){
+  if (!PAGED()) return have.filter(Boolean);
+  const L = await lstOpen('badge-' + kind + '-' + without, listUrl(kind, { without }), STRIP_NAMES);
+  return L.failed ? have.filter(Boolean) : L.rows;
+}
+// one strip: what the number counts, the first names (each opens its own page), "and N more", what to do
+const badgeStrip = (id, head, names, n, after) => `<div class="card need step-strip" id="${id}" role="note"><b>${head}</b>${names.length ? `<div class="strip-names">${names.slice(0, STRIP_NAMES).join(' · ')}${n > Math.min(names.length, STRIP_NAMES) ? ` <span class="hint">and ${grouped(n - Math.min(names.length, STRIP_NAMES))} more</span>` : ''}</div>` : ''}${after || ''}</div>`;
+// Sources: the entities with no data behind them (a shape whose kinds have the data is not one)
+async function sourcesStrip(f){
+  const n = f.unbound.length; if (!n) return '';
+  const rows = await badgeNames('entity', 'data', f.unbound);
+  const names = rows.map(t => `<button type="button" class="lnk" onclick="ui.typeTab='data';go('entities',${jq(t.name)})">${esc(t.name)}</button>`);
+  return badgeStrip('strip-sources', `${esc(plural(n, 'entity', 'entities'))} ${n === 1 ? 'has' : 'have'} no data yet`, names, n,
+    `<div class="row"><span>Each needs a source: where its rows live.</span>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div><div class="hint">Not sure where it lives yet? A source with status “proposed” says so.</div>`);
+}
+// Entities: the entities with fields that have no plain words, each with how many
+async function entitiesStrip(f){
+  const n = f.gapTypes.length; if (!n) return '';
+  const rows = await badgeNames('entity', 'words', f.gapTypes);
+  const names = rows.map(t => `<button type="button" class="lnk" onclick="ui.typeTab='fields';go('entities',${jq(t.name)})">${esc(t.name)}</button> <span class="hint">(${grouped((t.fields || 0) - (t.described || 0))})</span>`);
+  return badgeStrip('strip-entities', `${esc(plural(n, 'entity', 'entities'))} ${n === 1 ? 'has' : 'have'} fields with no plain words yet`, names, n);
+}
+// Words: the words with no description (a word with two meanings says which one)
+async function wordsStrip(f){
+  const n = f.wordsNoDesc; if (!n) return '';
+  const rows = await badgeNames('word', 'description', (O.glossary || []).filter(g => !(g.description || '').trim()));
+  const twice = (g) => rows.filter(x => x.term === g.term).length > 1;
+  const names = rows.map(g => `<button type="button" class="lnk" onclick="go('words',${jq(g.term)})">“${esc(g.term)}”</button>${twice(g) ? ` <span class="hint">→ ${esc(g.means)}</span>` : ''}`);
+  return badgeStrip('strip-words', `${esc(plural(n, 'word'))} ${n === 1 ? 'has' : 'have'} no description yet`, names, n);
+}
+
 // --- sources (step 1): grouped by kind of place; About, Feeds, Files and YAML ---
 const PLACE_ORDER = ['data', 'files', 'notes', 'websites', 'ai_tools'];
 async function renderSources(v){
   const f = facts();
   const editing = !!ui.editor;
   const SL = await lstOpenNear('sources', listUrl('source', { q: LQ.sources, sort: 'place' }), 300, editing ? '' : route.arg);
+  const strip = editing ? '' : await sourcesStrip(f);
   if (route.screen !== 'sources') return;
   SL.rows.forEach(s => { SRC[s.connection] = s; s.__key = s.connection; });
   const counts = (SL.extra && SL.extra.places) || [], words = (k) => (counts.find(c => c.place === k) || {}).words || cap(k);
@@ -5508,7 +5568,7 @@ async function renderSources(v){
     const p = s.place || 'data'; if (p !== g) { g = p; list += `<h4>${esc(words(p))}</h4>`; }
     const marks = s.marks || [], warn = marks.find(m => m !== 'AI reads' && m !== 'AI saves here');
     const mark = s.retired ? retiredTag(s.retired) : warn ? `<span class="gap" title="${esc(warn)}">!</span>` : '';
-    list += frameItem(name === s.connection, SL, i, `go('sources',${jq(s.connection)})`, esc(s.connection), esc(s.file_store ? s.file_store.kind_words : s.kind), mark, [s.description, warn].filter(Boolean).join(' · '));
+    list += frameItem(name === s.connection, SL, i, `go('sources',${jq(s.connection)})`, breakName(s.connection), esc(s.file_store ? s.file_store.kind_words : s.kind), mark, [s.description, warn].filter(Boolean).join(' · '));
   });
   if (!SL.rows.length && !SL.failed) list += `<div class="hint idx-foot">${LQ.sources ? 'No places match.' : 'No places yet.'}</div>`;
   list += lstFoot(SL);
@@ -5518,7 +5578,7 @@ async function renderSources(v){
   if (editing) { v.innerHTML = frameOther(list, 'Sources', phoneBack('Sources', 'cancelEdit()') + editorHtml()); wireEditor(); return; }
   if (!name) {
     const empty = SL.total || (O.sources || []).length ? '' : `<div class="empty-st"><p>No places yet. A place says where things live: rows in <span class="serif">a Shopify export, a Postgres database or an MCP server</span>, or your files in a GitHub repo or a Drive folder.</p>${ro() ? '' : `<button class="small" onclick="startNew('source')">${icon('plus', 'sm')} New source</button>`}</div>`;
-    v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), 'list');
+    v.innerHTML = frameOther(list, 'Sources', roBanner() + stepHead(1, 'Sources', 'Where your data and files live. Lorefile keeps the addresses; your AI reads and saves with its own logins.') + strip + empty + (SL.total ? '' : lead('places', `A source is a few lines of YAML: a name, a kind (csv, parquet, duckdb, postgres, s3, bigquery, snowflake, mcp) and where it is, and if you like who owns it, how far its rows are the truth, who may see them and how long they are kept. Credentials come from environment variables, never from the file, and this page shows a setting by its name only.`, 'Each place is a few lines of YAML.')), 'list');
     return;
   }
   const s = SL.rows.find(x => x.connection === name) || await rowOf('source', name, true);
@@ -5557,7 +5617,7 @@ async function renderSources(v){
   const factRows = [s.owner ? ['Owner', esc(s.owner)] : null, s.authority_words ? ['Truth', esc(cap(s.authority_words))] : null, s.sensitivity_words ? ['Seen by', esc(cap(s.sensitivity_words))] : null, s.retention ? ['Kept', esc(s.retention)] : null].filter(Boolean);
   const notes = frameAbout(`About ${esc(s.connection)}`, '', [['Kind', esc(words(s.place || 'data'))], ['Rows', esc(cap(where))]].concat(factRows).concat([s.retired ? ['Retired', retiredTag(s.retired)] : null, s.private ? ['Private', privateTag(s.private)] : null])) + stepLooks(looks, 'Every entity has data behind it.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Sources')} · <span class="mono">${esc(s.file || '')}</span>`, title: esc(s.connection), desc: esc(s.file_store ? s.file_store.kind_words : (SOURCE_WORDS[s.kind] || s.kind)), menu: ([ro() ? null : ['Edit the YAML file', `openEditor(${jq(s.file)},${jq(s.connection)},'source')`], ['Open the YAML file', "frameTab('yaml')"], flagItem('source', s.connection)]) });
-  v.innerHTML = framePage({ list, listName: 'Sources', head, read: readLine('source', s.connection), top: roBanner() + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
+  v.innerHTML = framePage({ list, listName: 'Sources', head, read: readLine('source', s.connection), top: roBanner() + strip + retiredHtml(s.retired) + privateHtml(s.private), tabs, tab, body, notes, about: 'About this source', sum: words(s.place || 'data') + ' · ' + where, back: 'Sources', label: s.connection });
   frameScroll();
 }
 
@@ -5927,7 +5987,7 @@ function extraHtml(d){
 }
 function fieldRow(p, d){
   const id = 'f-' + p.name;
-  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}${fieldWordNew(p, d)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div>${fieldWords(p, d)}</div>`;
+  return `<div class="lg f-row${p.retired ? ' is-retired' : ''}" id="fr-${skey(p.name)}"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${breakName(p.name)}</span>${kindWords(p)}${retiredTag(p.retired)}${privateTag(p.private)}${fieldWordNew(p, d)}</div><div class="lg-say" id="sayw-${skey(id)}">${sayHtml(id, p.description, { op: { op: 'set_property_description', type: d.name, property: p.name }, label: `the sentence for ${p.name}`, empty: `Not described yet. What does ${p.name} mean?` })}</div>${fieldWords(p, d)}</div>`;
 }
 // a field's other names (0.4.21): words that mean `Entity.field`, as chips under the description, and + Add,
 // which saves one word (add_term) into your branch. The line shows only when the field has words or the form is
@@ -5956,11 +6016,11 @@ async function addFieldWord(entity, field){
   await patch({ op: 'add_term', term, means: entity + '.' + field, reason: `People call the field ${field} of ${entity} "${term}".` });
 }
 function inheritedRow(p){
-  return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
+  return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${breakName(p.name)}</span>${kindWords(p)}<button type="button" class="lnk quiet" onclick="go('entities',${jq(p.from)})">Change on ${esc(p.from)} ›</button></div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described on ${esc(p.from)} yet.</p>`}</div></div>`;
 }
 // a field a field set gives the entity (format 3): read-only here, written once in the set's file
 function setRow(p){
-  return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described in the field set ${esc(p.field_set)} yet.</p>`}</div></div>`;
+  return `<div class="lg f-row from"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${breakName(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : `<p class="say-ro none">Not described in the field set ${esc(p.field_set)} yet.</p>`}</div></div>`;
 }
 // the entity's fields from each field set it includes, one section a set, with the set's own file to read
 async function setSections(d){
@@ -6127,7 +6187,7 @@ async function entIndex(){
   // the filter box goes by every entity of the space, folded ones too: folding never takes it away
   const every = Array.isArray(EL.extra.groups) ? EL.extra.groups.reduce((n, s) => n + (s.count || 0), 0) : 0;
   let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', every > EL.total ? { ...EL, total: every } : EL) + lstHead(EL);
-  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span>${depth ? '↳ ' : ''}${esc(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap}</span>` : ''}</button>`; };
+  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span class="nm">${depth ? '↳ ' : ''}${breakName(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap} to describe</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
   // each area's count and fields with no plain words from the server, a top area's with its sub-areas' added in
   const canFold = !q && Array.isArray(EL.extra.groups), shut = (g) => canFold && isFolded(g), G = {};
@@ -6168,7 +6228,6 @@ async function entIndex(){
     if (!EL.rows.length && !folded.length && !EL.failed) list += '<div class="hint idx-foot">No entities match.</div>';
   }
   list += lstFoot(EL);
-  if (f.types.length) list += `<div class="hint idx-foot">The number is how many fields still have no plain words.</div>`;
   return list;
 }
 // a fold, a filter or another page of rows draws the list column again, not the entity open beside it
@@ -6183,6 +6242,7 @@ async function renderThings(v){
   // arriving at an entity (not drawing the same one again) opens the area it is in
   if (route.arg && RENDERED !== 'entities/' + route.arg && entFolds().length) { const d0 = await describe(route.arg); if (d0 && !d0.error) entReveal(d0.domain); }
   const list = await entIndex();
+  const strip = await entitiesStrip(f);
   const L = (inner) => listCol(list, '', 'Entities') + inner;
   if (ui.newType) { v.innerHTML = L(main(phoneBack('Entities', "ui.newType=null;go('entities')") + newTypeHtml(), '', 'reading')); return; }
   const name = route.arg || (f.types[0] && f.types[0].name);
@@ -6199,7 +6259,7 @@ async function renderThings(v){
   const desc = `<div class="lg no-line lg-desc"><span class="lg-stamp">${stamp(d.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-say" id="sayw-desc">${sayHtml('desc', d.description, { op: { op: 'set_type_description', type: d.name }, label: `the description of ${d.name}`, empty: `Not described yet. What is a ${d.name}, in plain words?` })}</div></div>`;
   // the step's own look-at, under the entity's (0.4.21): entities with fields not described
   const notes = entityNotes(d, ft, own, undesc) + stepLooks(f.gapTypes.length ? [[`${esc(plural(f.gapTypes.length, 'entity', 'entities'))} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields with no plain words`, '<span class="hint">the number in the list</span>']] : [], 'Every field of every entity is described.');
-  v.innerHTML = framePage({ list, listName: 'Entities', at: '', head, read: readLine('entity', d.name), top: roBanner() + retiredHtml(d.retired) + privateHtml(d.private) + fromHtml('entity', d.name, d), lead: desc, tabs, tab: ui.typeTab, onTab: (k) => `switchTab('${k}')`, tabsId: 'ent-tabs', body, notes, about: 'About this entity', sum: (d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''), back: 'Entities', label: d.name });
+  v.innerHTML = framePage({ list, listName: 'Entities', at: '', head, read: readLine('entity', d.name), top: roBanner() + strip + retiredHtml(d.retired) + privateHtml(d.private) + fromHtml('entity', d.name, d), lead: desc, tabs, tab: ui.typeTab, onTab: (k) => `switchTab('${k}')`, tabsId: 'ent-tabs', body, notes, about: 'About this entity', sum: (d.domain || 'Other') + (d.owner ? ' · ' + owner(d.owner) : ''), back: 'Entities', label: d.name });
   if (ui.typeTab === 'graph') mountEntityGraph(d.name);
   // arriving from the jump list on a field: bring it into view
   if (ui.focusField) { const row = $('fr-' + skey(ui.focusField)); ui.focusField = null; if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); setTimeout(() => row.classList.remove('flash'), 1600); } }
@@ -6520,6 +6580,7 @@ async function renderWords(v){
   const w = ui.wf, f = facts(), narrowed = !!(w.area || w.grade || w.about);
   if (!LISTS.words) v.innerHTML = main(loadingHtml('Reading the words…'), '', 'reading');
   const L = await lstOpenNear('words', listUrl('word', { q: LQ.words, area: w.area, grade: w.grade, about: w.about, sort: w.sort, choices: 1 }), 300, route.arg);
+  const strip = await wordsStrip(f);
   if (route.screen !== 'words') return;
   L.rows.forEach(g => { g.__key = g.term; });
   const C = (L.extra && L.extra.choices) || {};
@@ -6534,7 +6595,7 @@ async function renderWords(v){
   const two = (O.diagnostics || []).filter(d => d.code === 'W117').length;
   const looks = two ? [[`${esc(plural(two, 'word'))} ${two === 1 ? 'has' : 'have'} two meanings`, '<span class="hint">agents pick one at random</span>']] : [];
   if (!term) {
-    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + (f.words ? '' : `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under Also called, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`), 'list');
+    v.innerHTML = frameOther(list, 'Words', roBanner() + stepHead(5, 'Words', `What people call things. The words people use for the things in ${esc(O.manifest.name)}, each tied to the entity it means.`) + strip + (f.words ? '' : `<div class="empty-st"><p>No words yet. When people say “BRS” and mean LoadAuthorisation, write it down: on the entity's page under Also called, or an agent saves it with <span class="mono">propose_patch</span> (add_term).</p></div>`), 'list');
     return;
   }
   // a word with two meanings is one row per meaning: About shows both, side by side
@@ -6558,7 +6619,7 @@ async function renderWords(v){
   const t = TR('term', g.term);
   const notes = frameAbout(`About “${esc(g.term)}”`, stamp(t, { big: true }), [['Area', esc(g.area || 'none')], ['Grade', `${stamp(t, { small: true, oneLine: true })}`], g.comes_from ? ['Came from', fromTag(g) + fromActs('term', g.term, g)] : null, g.retired ? ['Retired', retiredTag(g.retired)] : null, g.private ? ['Private', privateTag(g.private)] : null]) + stepLooks(looks, 'No word has two meanings.');
   const head = pageHead({ eyebrow: `${crumb('Build', 'Words')}${g.file ? ` · <span class="mono">${esc(g.file)}</span>` : ''}`, title: `“${esc(g.term)}”`, desc: `means ${esc(mine.map(wordMeansText).join(' or '))}`, menu: ([['Open the YAML file', "frameTab('yaml')"], flagItem('word', g.term)]) });
-  v.innerHTML = framePage({ list, listName: 'Words', head, read: readLine('word', g.term), top: roBanner() + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
+  v.innerHTML = framePage({ list, listName: 'Words', head, read: readLine('word', g.term), top: roBanner() + strip + nameBar(), tabs, tab, body, notes, about: 'About this word', sum: `means ${wordMeansText(g)}`, back: 'Words', label: g.term });
   frameScroll();
 }
 // --- one field set (screen-gaps batch 5, Find #5): a search hit for it opens its fields and who includes it.
@@ -6569,7 +6630,7 @@ async function renderFieldSet(v){
   let d = null; try { d = await api(B + '/api/describe?name=' + encodeURIComponent(name)); } catch (e) {}
   if (route.screen !== 'fieldset' || route.arg !== name) return;
   if (!d || d.kind !== 'field_set') { v.innerHTML = main(`<div class="card need"><b>No field set called ${esc(name)}</b><div class="row"><button class="small" onclick="go('entities')">Entities</button></div></div>`, '', 'reading'); return; }
-  const fields = (d.properties || []).map(p => `<div class="lg f-row"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${esc(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : '<p class="say-ro none">Not described yet.</p>'}</div></div>`).join('');
+  const fields = (d.properties || []).map(p => `<div class="lg f-row"><span class="lg-stamp">${stamp(p.description ? { grade: 'ungraded' } : { grade: 'undescribed' })}</span><div class="lg-line f-line"><span class="f-name">${breakName(p.name)}</span>${kindWords(p)}</div><div class="lg-say">${p.description ? `<p class="say-ro">${esc(p.description)}</p>` : '<p class="say-ro none">Not described yet.</p>'}</div></div>`).join('');
   const users = d.included_by || [];
   const head = pageHead({ eyebrow: `${crumb('Build', 'Field set')} · <span class="mono">${esc(d.file || '')}</span>`, title: esc(d.name), desc: esc(d.description || 'Shared fields, written once.'), tools: d.file ? yamlBtn(d.file, d.name, 'file', 'Edit YAML', 'View YAML') : '' });
   v.innerHTML = main(head + `<div class="hint">${esc(d.how || '')} Agents read it with <span class="mono">describe("${esc(d.name)}")</span>.</div><h4 class="lg-h">Its fields · ${(d.properties || []).length}</h4><div class="lg-rows">${fields}</div><h4 class="lg-h">Included by ${esc(plural(users.length, 'entity', 'entities'))}</h4><div class="chiplist">${users.slice(0, 300).map(u => `<button type="button" class="lnk" onclick="go('entities',${jq(u)})">${esc(u)}</button>`).join('')}${users.length > 300 ? `<span class="hint">+${users.length - 300} more</span>` : ''}</div>` + extraHtml(d), '', 'reading');
@@ -6588,10 +6649,10 @@ function alsoAnswer(){
   if (t0) q.push(['Understand', `What is a ${t0}, and what do we track about it?`, `describe("${t0}")`, { name: 'describe', arguments: { name: t0 } }]);
   if (terms[0]) q.push(['Understand', `What do people mean by "${terms[0].term}"?`, `describe("${terms[0].term}") → it is the entity ${terms[0].means}`, { name: 'describe', arguments: { name: terms[0].term } }]);
   if (rels[0]) q.push(['Understand', `What is connected to ${rels[0].from}, two steps out?`, `neighbors("${rels[0].from}", depth 2)`, { name: 'neighbors', arguments: { name: rels[0].from, depth: 2 } }]);
-  if (f.metrics.length) f.metrics.forEach(m => q.push(['Numbers', `What was ${human(m.name).toLowerCase()} yesterday${m.grain ? ', per ' + m.grain : ''}?`, `describe("${m.name}") gives the recipe; the agent fetches the rows from ${srcOf(m)} with its own login and computes it`, { name: 'describe', arguments: { name: m.name } }]));
+  if (f.metrics.length) f.metrics.forEach(m => q.push(['Numbers', `What was ${lowLabel(m.name)} yesterday${m.grain ? ', per ' + m.grain : ''}?`, `describe("${m.name}") gives the recipe; the agent fetches the rows from ${srcOf(m)} with its own login and computes it`, { name: 'describe', arguments: { name: m.name } }]));
   if (bound) q.push(['Numbers', `Where does ${bound.name} data live, and can you read it here?`, `where_is("${bound.name}")`, { name: 'where_is', arguments: { type: bound.name } }]);
-  acts.slice(0, 3).forEach(a => { const n = a.action || a.name; const ins = Object.keys(a.inputs || {}); q.push(['Act', `Can I ${human(n).toLowerCase()}${ins.length ? ' this ' + ins[0] : ''}?`, `constraints_for("${n}") lists what must hold; validate("${n}", {${ins.join(', ')}}) checks the real rows and answers pass, warn or blocked, with reasons and who must approve`, { name: 'constraints_for', arguments: { name: n } }]); });
-  f.fns.forEach(fn => q.push(['Run', `Run ${human(fn.name).toLowerCase()} for ${Object.keys(fn.inputs || {}).join(' and ') || 'me'}.`, `describe("${fn.name}") → the contract; then the agent ${runsText(fn.runs)}`, { name: 'describe', arguments: { name: fn.name } }]));
+  acts.slice(0, 3).forEach(a => { const n = a.action || a.name; const ins = Object.keys(a.inputs || {}); q.push(['Act', `Can I ${lowLabel(n)}${ins.length ? ' this ' + ins[0] : ''}?`, `constraints_for("${n}") lists what must hold; validate("${n}", {${ins.join(', ')}}) checks the real rows and answers pass, warn or blocked, with reasons and who must approve`, { name: 'constraints_for', arguments: { name: n } }]); });
+  f.fns.forEach(fn => q.push(['Run', `Run ${lowLabel(fn.name)} for ${Object.keys(fn.inputs || {}).join(' and ') || 'me'}.`, `describe("${fn.name}") → the contract; then the agent ${runsText(fn.runs)}`, { name: 'describe', arguments: { name: fn.name } }]));
   return q;
 }
 // the three steps to connect an AI (moved here from "How to use it" to the top of Agents, where connections are)
@@ -7706,7 +7767,7 @@ async function renderRules(v){
   const selId = adding || covering ? '' : (route.arg || (rules[0] && rules[0].id));
   let list = `<div class="row"><button class="small add-btn" ${ro()?'disabled':''} onclick="go('rules','new')">${icon('plus', 'sm')} New guardrail</button><button type="button" class="small ${covering ? 'on' : ''}" ${covering ? 'aria-current="page"' : ''} onclick="go('rules','coverage')">Coverage</button></div><div class="idx-filters">${filters}</div><label class="sr" for="rule-q">Filter guardrails</label><input id="rule-q" class="idx-q" placeholder="Filter by entity or words…" value="${esc(ui.ruleQuery)}" oninput="ui.ruleQuery=this.value;ruleTyped()">` + lstHead(RL);
   let g = null, rowsHtml = '';
-  rules.forEach((c, i) => { if (c.applies_to !== g) { g = c.applies_to; rowsHtml += `<h4>${esc(wordsOf(c.group || g))}</h4>`; } rowsHtml += `<button class="item two ${selId===c.id?'active':''}" ${selId===c.id?'aria-current="page"':''} ${lstAt(RL, i)} title="${esc(c.id + ': ' + c.name)}" onclick="go('rules',${jq(c.id)})">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')}<span>${esc(c.name)}</span>${c.owner ? '' : `<span class="gap" title="no one signs off yet">!</span>`}</button>`; });
+  rules.forEach((c, i) => { if (c.applies_to !== g) { g = c.applies_to; rowsHtml += `<h4>${esc(wordsOf(c.group || g))}</h4>`; } rowsHtml += `<button class="item two ${selId===c.id?'active':''}" ${selId===c.id?'aria-current="page"':''} ${lstAt(RL, i)} title="${esc(c.id + ': ' + c.name)}" onclick="go('rules',${jq(c.id)})">${tag(sevLabel[c.severity] || c.severity, tone(c.severity), 'caps small')}<span class="nm">${breakName(c.name)}</span>${c.owner ? '' : `<span class="gap" title="no one signs off yet">!</span>`}</button>`; });
   list += (rowsHtml || (RL.failed ? '' : '<div class="hint idx-foot">No guardrails match.</div>')) + lstFoot(RL);
   const at = adding || route.arg ? 'item' : 'list';
   const back = phoneBack('Guardrails', "go('rules')");

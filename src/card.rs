@@ -259,7 +259,8 @@ fn health(text: &str, page: Option<&str>) -> Option<Json> {
         let tag = format!("({})", step);
         let todo = todo_part.split(", ").find(|p| p.ends_with(&tag)).map(|p| p.trim_end_matches(&tag).trim().to_string());
         match todo {
-            Some(words) => build.push(json!({ "step": step, "n": i + 1, "todo": words.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1), "words": words })),
+            // the step's first number (0.4.34: "none yet · 3 entities without data" counts 3), else one thing to do
+            Some(words) => build.push(json!({ "step": step, "n": i + 1, "todo": words.split_whitespace().find_map(|n| n.parse::<u64>().ok()).unwrap_or(1), "words": words })),
             None if done_part.contains(step) || build_part == "every step done" => build.push(json!({ "step": step, "n": i + 1, "todo": 0, "words": "done" })),
             None => {}
         }
@@ -584,6 +585,9 @@ mod tests {
         for n in [24, 31, 12, 6, 3, 5, 9] {
             assert!(text.contains(&n.to_string()));
         }
+        // no source yet: the card counts the entities without data, as the page's badge does (0.4.34)
+        let none = of("summary", &json!({}), &json!({ "content": [{ "type": "text", "text": text.replace("3 entities without data (Sources)", "none yet · 3 entities without data (Sources)").replace("5 entities need plain words (Entities)", "none yet: start here (Entities)") }] }), None).unwrap();
+        assert_eq!((none["build"][0]["todo"].as_u64(), none["build"][0]["words"].as_str(), none["build"][1]["todo"].as_u64()), (Some(3), Some("none yet · 3 entities without data"), Some(1)), "{}", none);
         let strip = of("summary", &json!({ "task": "refund an order" }), &json!({ "content": [{ "type": "text", "text": "For refund an order: …\nStill wrong in how this space is modelled: 3 warnings" }] }), None).unwrap();
         assert_eq!((strip["card"].as_str(), strip["read_for"].as_str(), strip["warnings"].as_u64()), (Some("strip"), Some("refund an order"), Some(3)));
     }

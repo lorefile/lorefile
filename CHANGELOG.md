@@ -2,7 +2,7 @@
 
 ## 0.4.34 (2026-12-22)
 
-**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. The file format is still 5, no check's verdict changes, and no warning is added.
+**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. Also **five page fixes**, seen on a space with actions named in CamelCase, long guardrail names and entities with no data yet: action names read as words, stamps stay in their column, long names wrap, and each Build badge says what it counts at the top of the page it opens. The file format is still 5, no check's verdict changes, and no warning is added.
 
 ```
 BEFORE (0.4.33)                                        AFTER
@@ -33,6 +33,57 @@ The owner types "keep acme-base generic…"                + House rules from th
   - `propose_patch`'s description says a rule's two homes apart: a rule about one entity or field goes in its description, and one an action must pass is a guardrail.
 - **Where they are kept:** `.lorefile/workspace-house-rules.json`, beside `team.json`, and each suggestion as `workspace-house-rule-<id>.json`. A workspace kept in a bucket saves them with its lists, under the first space, so every server reads them; a save from any space's page works. `spaces.json` is untouched, so an older Lorefile reads every space as before and leaves the file alone.
 
+### Page fixes
+
+- **Action names read as words.** A guardrail on `StartSupplierSync` says "When running Start supplier sync", not "startsuppliersync": on its page, in its "Checked" line and in the Guardrails list's headings. `refund_order` reads "Refund order" (it read "refund order"), and a name in capitals stays as it is (`KPI`). So do the questions under Known questions › Could also answer ("Can I start supplier sync?", not "Can I startsuppliersync?").
+
+  ```
+  BEFORE (0.4.33)                                AFTER
+  STOPS  When running startsuppliersync          STOPS  When running Start supplier sync
+  WHEN RUNNING STARTSUPPLIERSYNC   (the list)    WHEN RUNNING START SUPPLIER SYNC
+  ```
+- **Stamps stay in their place.** An accepted or checked stamp's second line no longer runs over the text beside it: a long name wraps inside the stamp's column, and the date takes a line of its own when the two don't fit together; the one-line stamp on Notes' Grade line wraps in its cell. The stamp shows the person's name where People knows the sign-in: "Dana Reyes" for `dana at acme.com`, whether `people.yaml` lists it as another spelling of hers or People joined the sign-in to her name. Its title and what a screen reader hears keep the id: "Accepted by Dana Reyes (dana at acme.com) on 22 Dec". A stamp drawn before People is read shows the sign-in, and the name once it is.
+
+  ```
+  BEFORE (0.4.33)                                 AFTER
+  ┌──────────────────────────────┐                ┌──────────────┐
+  │ACCEPTED       Verify source s│cope and read…  │ ACCEPTED     │  Verify source scope and read
+  │DANA AT ACME.COM · 22 DEC     │                │ DANA REYES   │  permissions for the intended
+  └──────────────────────────────┘                │ 22 DEC       │  workspace…
+                                                  └──────────────┘
+  ```
+- **Long names wrap.** In the Guardrails list a long snake_case name breaks at its underscores onto a second line, and its "!" (nobody signs off) sits in a cell of its own that never shrinks, so it always shows. Every list's names wrap in their row the same way: a long entity name breaks between its words, a source's name and a field's name at their underscores.
+
+  ```
+  BEFORE (0.4.33)                                 AFTER
+  STOPS cursor_verified_before_onboarding  !      STOPS cursor_verified_before_            !
+  STOPS required_mappings_verified_before_onbo          onboarding
+                                                  STOPS required_mappings_verified_        !
+                                                        before_onboarding
+  ```
+- **A Build badge says what it counts, at the top of the page it opens, with the same number.**
+  - **Sources:** with no source yet, the sidebar said "none yet" beside a badge of 9, and the Sources page said only "No places yet". It now says "none yet · 9 entities without data", as it did once there was a source, and so do `summary`'s Build line and the chat card, whose Sources count is now 9 (it showed 1). The top of Sources names every one of them, each opening its entity's Data tab, with New source and one line for a place nobody has confirmed yet: a source with status "proposed".
+  - **Entities:** a strip at the top names the entities with fields that have no plain words, each with how many ("Company (4) · SalesProfile (20)"), and each row of the list says "4 to describe", not a bare 4. The line at the foot of the list ("The number is how many fields still have no plain words.") is gone.
+  - **Words:** its badge counts the words with no description, which its page never said; the top of Words now names them.
+  - A strip names the first 50, then "and N more". In a space the page loads in pages, it asks the server for them.
+
+  ```
+  BEFORE (0.4.33)                           AFTER
+  Sources       9   none yet                Sources       9   none yet · 9 entities without data
+  Sources page:                             Sources page:
+    No places yet.  [+ New source]            9 entities have no data yet
+                                              Supplier · PurchaseOrder · Invoice · …
+                                              Each needs a source: where its rows live.  [+ New source]
+                                              Not sure where it lives yet? A source with status "proposed" says so.
+  Entities list:                            Entities page, at the top:
+    Company        4                          3 entities have fields with no plain words yet
+    GeoTest       31                          Company (4) · GeoTest (31) · SalesProfile (20)
+    …                                       Entities list:
+    The number is how many fields still       Company        4 to describe
+    have no plain words.                      GeoTest       31 to describe
+  ```
+- **A shared shape whose kinds have the data is not "without data".** A shape other entities are kinds of (`DailySpend`, which `MetaSpend` and `SearchSpend` extend, each reading a table of its own) has no rows itself, so Sources, its badge, `summary` ("3 entities without data") and the readiness meter counted it. Now a shape whose kinds, at any depth, have rows has data.
+
 ### Upgrading from 0.4.33
 
 - **`GET /api/house-rules`** is new: `rules` (`text`, `by`, `at` each), `version`, `may_edit`, `max_rules`, `max_chars`, and for the owner `suggested` (`id`, `rule`, `reason`, `by`, `person`, `at`, `space`, `names` each). Anybody signed in on the page reads it, from any space's page; an AI's token never does (403).
@@ -40,6 +91,10 @@ The owner types "keep acme-base generic…"                + House rules from th
 - **`POST /api/house-rules/suggested/add`** and **`/not_now`** `{id}` decide an AI's suggestion. The owner only.
 - **`initialize`**'s instructions carry the rules after the scope line, and, to an AI that may suggest and is offered every op, one sentence on `suggest_house_rule`. **`summary`**'s text starts with them. An app that compares either with a fixed text sees the difference only in a workspace that has rules.
 - **`propose_patch`** gains the op `suggest_house_rule` (experimental). Its answer is `{suggested, rule, waits_for, note}`, with `names` and `also` when the rule names a definition.
+- **`GET /api/list`** takes `without`, what a Build badge counts: `data` or `words` on entities (the entities with no data behind them, or with fields that have no plain words), `description` on words. Any other is refused (400).
+- **An entity's `has_source`** (in `/api/summary`'s `types` and `/api/list`'s rows) is true for a shape whose kinds have rows, and the counts of entities without data (`unbound`, Sources' `todo`, the readiness meter) leave it out.
+- **A guardrail's `when` and `group`** (`/api/list?kind=guardrail`) name its action in words, as the page does: "when running Refund order" and "When running Start supplier sync", where 0.4.33 said "when running refund order" and "When running startsuppliersync".
+- **Sources' words with no source yet** are "none yet · 9 entities without data" (`/api/summary`'s `build`, and `summary`'s "At a glance" line); "none yet" when there are no entities without data. The chat card reads a step's count from the first number in its words.
 
 ### Checks whose answer changes
 
@@ -51,6 +106,7 @@ None. Every pinned verdict holds.
 - MCP's `needs_you` doesn't count suggested house rules: the page's Needs you does.
 - There is no command and no library call for them yet: the owner sets them on the page (`lorefile serve`).
 - In a workspace folder inside a git repository that keeps `.lorefile/` itself, the workspace's own files (house rules, the team's log, branch records) are read beside `team.json`, which moves into the git folder when the first person is added: rules set before that are no longer read. Set them again after adding people.
+- Links, Logic and Guardrails say their badge's number in Notes beside the page (Look at, in this step), not at its top. People's badge adds three things (pairs that may be one person, what someone who left still owns, owners written another way), and no line on its page says that number.
 
 ## 0.4.33 (2026-12-22)
 

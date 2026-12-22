@@ -53,8 +53,30 @@ pub fn type_row(ont: &Ontology, t: &TypeDef) -> Json {
     })
 }
 
-/// Rows behind it: its own source or inline rows, or its parent's when it picks the parent's rows.
+/// Data behind it: its own rows, or (a shape other entities are kinds of, 0.4.34) a kind's at any depth. A shape
+/// whose kinds each read a table of their own has no rows itself, and its kinds have the data: it is no entity
+/// "without data".
 fn has_source(ont: &Ontology, t: &TypeDef) -> bool {
+    has_rows(ont, t) || kinds_have_rows(ont, &t.name)
+}
+
+/// Whether a kind of it, at any depth, has rows: stops at the first that does, each kind looked at once.
+fn kinds_have_rows(ont: &Ontology, name: &str) -> bool {
+    let (mut seen, mut todo) = (HashSet::new(), ont.kinds_of(name));
+    while let Some(k) = todo.pop() {
+        if !seen.insert(k.clone()) {
+            continue;
+        }
+        if ont.types.get(&k).is_some_and(|t| has_rows(ont, t)) {
+            return true;
+        }
+        todo.extend(ont.kinds_of(&k));
+    }
+    false
+}
+
+/// Rows behind it: its own source or inline rows, or its parent's when it picks the parent's rows.
+fn has_rows(ont: &Ontology, t: &TypeDef) -> bool {
     t.source.is_some() || !t.instances.is_empty() || t.rows_of.as_ref().and_then(|b| ont.types.get(b)).map(|b| b.source.is_some() || !b.instances.is_empty()).unwrap_or(false)
 }
 
@@ -70,16 +92,6 @@ fn grade(ont: &Ontology, k: TKind, name: &str) -> Json {
     j["kind"] = json!(k);
     j["name"] = json!(name);
     j
-}
-
-/// "refund_order" → "Refund order", as the page writes an action's name.
-fn human(s: &str) -> String {
-    let s = s.replace('_', " ");
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
 }
 
 /// The areas as the contents list them: the ones ontology.yaml names, in its order, then
@@ -266,7 +278,7 @@ pub fn first_answer(st: &Loaded, pending: usize) -> Json {
     let advice = crate::validate::advise(ont);
     let advice_n = advice.len();
     let first_type = ont.types.values().next();
-    let bound = ont.types.values().find(|t| has_source(ont, t));
+    let bound = ont.types.values().find(|t| has_rows(ont, t));
     json!({
         "trust": trust,
         "manifest": manifest,
@@ -325,7 +337,8 @@ fn param<'a>(p: &'a HashMap<String, String>, k: &str) -> Option<&'a str> {
 /// `list`), or file, diagnostic, graded (the page's own). Filters: `area`, `owner`, `grade`,
 /// `severity`, `about`, `kind_of`, `q` (as `list`), the Layers' `on`, `light` and `changed`
 /// (see `Narrow`), `name` (exact names, comma-separated), `not_area`
-/// (entities outside one area), `level` and `code` (diagnostics), `review=1` (graded things
+/// (entities outside one area), `without` (what a Build badge counts: `data` or `words` on
+/// entities, `description` on words), `level` and `code` (diagnostics), `review=1` (graded things
 /// that need a person) with `area`, `outside=1` and `groups=1` (by area, as Accept this area
 /// counts them; each row then says its `areas`), `approver` (actions), `basis` and `grain`
 /// (metrics). `choices=1` adds what each of the kind's filters can be, each counted with the
@@ -455,6 +468,15 @@ pub fn list(st: &Loaded, p: &HashMap<String, String>, marks: Option<&Marks>) -> 
             let areas = Areas::of(ont);
             if let (Listed::Entity, Some(out)) = (k, param(p, "not_area")) {
                 names.retain(|n| areas.word(n) != out);
+            }
+            // what a Build badge counts, every one of it (0.4.34): the entities with no data behind them, those with
+            // fields that have no plain words, the words with no description
+            match (k, param(p, "without")) {
+                (_, None) => {}
+                (Listed::Entity, Some("data")) => names.retain(|n| ont.types.get(n).is_some_and(|t| !has_source(ont, t))),
+                (Listed::Entity, Some("words")) => names.retain(|n| ont.types.get(n).is_some_and(|t| described(t).0 < t.properties.len())),
+                (Listed::Word, Some("description")) => names.retain(|n| ont.word_entry(n).is_some_and(|g| g.description.trim().is_empty())),
+                (_, Some(w)) => return Err(format!("without={} is not a list of {}: entities take without=data or without=words, words take without=description", w, k.plural())),
             }
             sort(ont, k, &areas, &mut names, param(p, "sort"));
             // a retired definition comes last, marked with what replaced it (format 5 spec, D6)
@@ -739,8 +761,9 @@ fn source_extra(ont: &Ontology, data: &crate::data::DataLayer, s: &crate::schema
 }
 
 /// When an action's check runs a guardrail, in the page's words: "when an action links Order
-/// to Customer, or takes both", "when running refund order", or "whenever an action takes an
-/// Order". The guardrail's "Checked by" names the actions that do.
+/// to Customer, or takes both", "when running Refund order" (`StartSupplierSync` reads "Start
+/// supplier sync", 0.4.34), or "whenever an action takes an Order". The guardrail's "Checked by"
+/// names the actions that do.
 fn when_words(ont: &Ontology, c: &crate::schema::Constraint) -> String {
     let applies_to = c.applies_to.as_str();
     if !ont.relationship(applies_to).is_empty() {
@@ -750,7 +773,7 @@ fn when_words(ont: &Ontology, c: &crate::schema::Constraint) -> String {
         };
     }
     if let Some(a) = ont.action(applies_to) {
-        return format!("when running {}", human(&a.name).to_lowercase());
+        return format!("when running {}", crate::review::words::label(&a.name));
     }
     match ont.type_(applies_to) {
         Some(t) if t.parent.is_some() => format!("whenever an action takes {}, or {} whose row is one", crate::ontology::a_an(&t.name), crate::ontology::a_an(&t.parent.clone().unwrap_or_default())),
@@ -765,7 +788,7 @@ fn group_words(ont: &Ontology, applies_to: &str) -> String {
         return format!("When linking {} to {}", r.from, r.to);
     }
     if ont.actions.contains_key(applies_to) {
-        return format!("When running {}", human(applies_to).to_lowercase());
+        return format!("When running {}", crate::review::words::label(applies_to));
     }
     applies_to.to_string()
 }
@@ -1404,9 +1427,20 @@ mod tests {
         assert_eq!((worse("warn", "block"), worse("block", "info"), worse("", "info")), ("block", "block", "info"));
     }
 
+    /// An action's name in a guardrail's words (0.4.34): CamelCase split as snake_case is, a name in capitals as it is.
     #[test]
     fn an_action_reads_as_words() {
-        assert_eq!(human("refund_order"), "Refund order");
-        assert_eq!(human(""), "");
+        let dir = std::env::temp_dir().join(format!("lorefile-page-action-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("actions")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        for name in ["StartSupplierSync", "refund_order", "KPI"] {
+            std::fs::write(dir.join(format!("actions/{}.yaml", name)), format!("action: {}\ndescription: Something acme does.\n", name)).unwrap();
+        }
+        let ont = crate::edit::compile_many(&dir, &Default::default()).unwrap();
+        for (name, said) in [("StartSupplierSync", "Start supplier sync"), ("refund_order", "Refund order"), ("KPI", "KPI")] {
+            assert_eq!(group_words(&ont, name), format!("When running {}", said));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

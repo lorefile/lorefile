@@ -19,7 +19,8 @@ pub fn build(ont: &Ontology) -> Vec<Json> {
     let (unbound, gap, no_sentence, no_owner, words_bare, unsigned) = (n("unbound"), n("gap_types"), n("links_without_sentence"), n("metrics_without_owner"), n("words_without_description"), n("guardrails_without_owner"));
     let step = |i: usize, step: &str, todo: usize, words: String| json!({ "step": step, "n": i, "todo": todo, "words": words });
     vec![
-        step(1, "Sources", unbound, if sources == 0 { "none yet".into() } else if unbound > 0 { format!("{} without data", plural(unbound, "entity", "entities")) } else if types > 0 { "every entity has data".into() } else { "no entities yet".into() }),
+        // no source yet still says what its number counts (0.4.34): "none yet · 9 entities without data"
+        step(1, "Sources", unbound, if sources == 0 && unbound > 0 { format!("none yet · {} without data", plural(unbound, "entity", "entities")) } else if sources == 0 { "none yet".into() } else if unbound > 0 { format!("{} without data", plural(unbound, "entity", "entities")) } else if types > 0 { "every entity has data".into() } else { "no entities yet".into() }),
         step(2, "Entities", if types == 0 { 1 } else { gap }, if types == 0 { "none yet: start here".into() } else if gap > 0 { format!("{} need plain words", plural(gap, "entity", "entities")) } else { "every field described".into() }),
         step(3, "Links", no_sentence, if links == 0 { "none yet".into() } else if no_sentence > 0 { format!("{} without a sentence", plural(no_sentence, "link", "links")) } else { "every link explained".into() }),
         step(4, "Logic", no_owner, if no_owner > 0 { format!("{} with no owner", plural(no_owner, "metric", "metrics")) } else { format!("{} · {}", plural(metrics, "metric", "metrics"), plural(functions, "function", "functions")) }),
