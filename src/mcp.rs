@@ -2298,7 +2298,10 @@ impl<'a> Server<'a> {
         let mut ov: crate::loader::Overrides = m.draft.as_ref().map(|d| d.overrides()).unwrap_or_default();
         ov.extend(files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))));
         let after = crate::compose::on_branch(&m.id, || edit::compile_many(&ont.root, &ov)).ok()?;
-        let words = crate::review::save_words(ont, &after, &crate::review::compare_whole(ont, &after));
+        // a commit message, which Push takes off this computer: never a private definition's name, whoever saved it
+        // (the 0.4.34 re-check, S1)
+        let hide = crate::private::PrivateSet::of(&after);
+        let words = crate::review::save_words(ont, &after, &crate::review::compare_whole(ont, &after), Some(&hide));
         (!words.is_empty()).then_some(words)
     }
 

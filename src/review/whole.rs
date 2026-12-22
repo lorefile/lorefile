@@ -1252,7 +1252,8 @@ fn callers_removed(name: &str, was: &[String], now: &[String], takes: Takes) -> 
 /// What a save does as a whole, in one line (0.4.34): the headline of a corrected save's card on the Publish screen,
 /// and a bundle's save message. What changes what agents may do comes first, then a preview turned on or off and a
 /// change to the space itself, then how many of each kind it adds, changes and takes out. Empty when none of these.
-pub fn save_words(before: &Ontology, after: &Ontology, changes: &[Json]) -> String {
+/// `hide`: the private definitions it never names (a commit message, which Push takes off the computer).
+pub fn save_words(before: &Ontology, after: &Ontology, changes: &[Json], hide: Option<&crate::private::PrivateSet>) -> String {
     let and = |l: &[String]| crate::validate::and_words(&l.iter().map(String::as_str).collect::<Vec<_>>());
     let mut parts: Vec<String> = Vec::new();
     let lets = lets_through(before, after, changes);
@@ -1261,7 +1262,7 @@ pub fn save_words(before: &Ontology, after: &Ontology, changes: &[Json]) -> Stri
     }
     // an action that went through before and stops on more (a new action is counted among what it adds, 0.4.34 review)
     let mut stopped: Vec<String> = Vec::new();
-    for s in stops(before, after, changes, StopsFor::default()).into_iter().filter(|s| !s.new) {
+    for s in stops(before, after, changes, StopsFor { hide, ..Default::default() }).into_iter().filter(|s| !s.new) {
         if let Some(a) = s.on.filter(|a| !stopped.contains(a)) {
             stopped.push(a);
         }
@@ -1713,8 +1714,10 @@ mod tests {
         assert!(page.contains(&"Onboard supplier now stops unless SUP-002 (verified) passes.".to_string()) && page.contains(&"The new action Pay supplier stops unless SEC-007 (credit_cap) and SUP-002 (verified) pass.".to_string()), "{:?}", page);
         assert!(!page.iter().any(|l| l.contains("==")), "{:?}", page);
         // a brand-new action is no action that "stops more" in a save's headline: it is one the save adds
-        let words = save_words(&before, &after, &[]);
+        let words = save_words(&before, &after, &[], None);
         assert_eq!(words, "Stops more: QuietAudit and OnboardSupplier.");
+        // a commit message leaves the computer with Push: it never names a private action (the 0.4.34 re-check, S1)
+        assert_eq!(save_words(&before, &after, &[], Some(&set)), "Stops more: OnboardSupplier.");
         let _ = std::fs::remove_dir_all(&top);
     }
 

@@ -749,7 +749,8 @@ pub fn save_headline(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, s: &S
         return h.clone();
     }
     let said = save_pair(main, repo, d, s, bases).ok().and_then(|((b, _), (a, _))| {
-        let w = crate::review::save_words(&b, &a, &crate::review::compare_whole(&b, &a));
+        // the Publish screen's headline, read by people on the page, who read private definitions there
+        let w = crate::review::save_words(&b, &a, &crate::review::compare_whole(&b, &a), None);
         (!w.is_empty()).then_some(w)
     });
     let mut kept = HEADLINES.lock().unwrap_or_else(|e| e.into_inner());
