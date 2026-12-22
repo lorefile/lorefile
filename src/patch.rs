@@ -439,6 +439,121 @@ pub(crate) fn write_yaml(before: &str, value: &Yaml) -> Result<String, String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// JSON sent as a YAML file's text (0.4.34)
+// ---------------------------------------------------------------------------
+
+/// The key a file of each kind starts with, as Lorefile's own create ops write it: the first one a file has.
+const KIND_FIRST: [&str; 18] = ["entity", "entities", "relationship", "relationships", "action", "actions", "constraints", "connection", "sources", "metric", "metrics", "function", "functions", "field_set", "terms", "questions", "question", "name"];
+
+/// The kinds of file that hold a list of definitions: nothing but the list is put first.
+const LIST_FILES: [&str; 9] = ["entities", "relationships", "actions", "constraints", "sources", "metrics", "functions", "terms", "questions"];
+
+/// What follows the kind in a file of one definition Lorefile creates, when the file has it (`add_type`,
+/// `add_source`, `add_action`).
+const KIND_THEN: [&str; 6] = ["kind", "server", "extends", "where", "area", "description"];
+
+/// The key an item of each top-level list starts with.
+const ITEM_KEY: [(&str, &str); 8] = [("constraints", "id"), ("terms", "term"), ("entities", "entity"), ("actions", "action"), ("metrics", "metric"), ("functions", "function"), ("sources", "connection"), ("questions", "question")];
+
+/// The keys an item of a list is told apart by: a guardrail's id, a word's term.
+const ITEM_IDS: [&str; 11] = ["id", "term", "entity", "action", "metric", "function", "connection", "relationship", "question", "field_set", "name"];
+
+/// JSON an AI sent as a YAML file's whole text (`propose_change`, `propose_bundle`), written as YAML: `None` for
+/// anything else, which is kept exactly as sent. YAML text, its comments and layout with it, is never rewritten, and
+/// YAML's own flow style (`{entity: Supplier}`) is YAML, not JSON. An existing file keeps the order its keys had, at
+/// the top and inside each one it had (an item of a list matched by its id), with new keys after, in the order sent,
+/// and is written in its own style (`YamlStyle::of`). A new file is written in the house style, the kind first.
+/// trust.yaml and people.yaml are never touched: only Lorefile writes them, and they are refused as before.
+pub(crate) fn json_as_yaml(path: &str, content: &str, old: Option<&str>) -> Option<String> {
+    let p = path.trim().replace('\\', "/").to_ascii_lowercase();
+    let name = p.rsplit('/').next().unwrap_or("");
+    if !(p.ends_with(".yaml") || p.ends_with(".yml")) || edit::is_trust_file(name) || name.starts_with("people.") {
+        return None;
+    }
+    let t = content.trim_start();
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return None;
+    }
+    // JSON, and read as YAML for its value: the keys in the order they were sent
+    serde_json::from_str::<Json>(content).ok()?;
+    let sent: Yaml = serde_yaml::from_str(content).ok()?;
+    let had = old.filter(|o| !o.trim().is_empty());
+    let value = match had.and_then(|o| serde_yaml::from_str::<Yaml>(o).ok()).filter(|v| v.is_mapping() || v.is_sequence()) {
+        Some(was) => ordered_like(&was, sent),
+        None => kind_first(sent),
+    };
+    write_yaml(had.unwrap_or(""), &value).ok()
+}
+
+/// `now` with its keys in the order `was` has them, at every depth: what `was` has first, in its order, then what
+/// is new, in the order sent. An item of a list goes by the item of `was` it is the same as (`same_item`).
+fn ordered_like(was: &Yaml, now: Yaml) -> Yaml {
+    match (was, now) {
+        (Yaml::Mapping(w), Yaml::Mapping(mut n)) => {
+            let mut out = Mapping::new();
+            for (k, wv) in w {
+                if let Some(v) = n.shift_remove(k) {
+                    out.insert(k.clone(), ordered_like(wv, v));
+                }
+            }
+            for (k, v) in n {
+                out.insert(k, v);
+            }
+            Yaml::Mapping(out)
+        }
+        (Yaml::Sequence(w), Yaml::Sequence(n)) => Yaml::Sequence(
+            n.into_iter()
+                .map(|item| match w.iter().find(|x| same_item(x, &item)) {
+                    Some(x) => ordered_like(x, item),
+                    None => item,
+                })
+                .collect(),
+        ),
+        (_, n) => n,
+    }
+}
+
+/// Two items of a list that are one definition: the first of `ITEM_IDS` both have, with the same value.
+fn same_item(a: &Yaml, b: &Yaml) -> bool {
+    let (Some(a), Some(b)) = (a.as_mapping(), b.as_mapping()) else { return false };
+    ITEM_IDS.iter().find_map(|k| Some((a.get(*k)?, b.get(*k)?))).is_some_and(|(x, y)| x == y)
+}
+
+/// A new file's value with its kind first, then what Lorefile's own create ops write after it (`KIND_THEN`), then
+/// the rest in the order sent; each item of a top-level list with its own key first (a guardrail's `id`).
+fn kind_first(v: Yaml) -> Yaml {
+    let Yaml::Mapping(mut m) = v else { return v };
+    let Some(kind) = KIND_FIRST.iter().find(|k| m.contains_key(**k)).copied() else { return Yaml::Mapping(m) };
+    let then: &[&str] = if LIST_FILES.contains(&kind) { &[] } else { &KIND_THEN };
+    let mut out = Mapping::new();
+    for k in std::iter::once(kind).chain(then.iter().copied()) {
+        if let Some(x) = m.shift_remove(k) {
+            out.insert(key(k), x);
+        }
+    }
+    for (k, x) in m {
+        out.insert(k, x);
+    }
+    for (list, first) in ITEM_KEY {
+        if let Some(Yaml::Sequence(items)) = out.get_mut(list) {
+            for item in items.iter_mut() {
+                if let Yaml::Mapping(im) = item {
+                    if let Some(x) = im.shift_remove(first) {
+                        let mut o = Mapping::new();
+                        o.insert(key(first), x);
+                        for (k, v) in std::mem::take(im) {
+                            o.insert(k, v);
+                        }
+                        *im = o;
+                    }
+                }
+            }
+        }
+    }
+    Yaml::Mapping(out)
+}
+
 /// A metric source from the flat fields of a request: connection + table or tool, params, filter, measure.
 fn metric_source(ont: &Ontology, body: &Json, what: &str) -> Result<Mapping, String> {
     let connection = field(body, "connection");
@@ -5723,5 +5838,38 @@ mod tests {
             lists += was.len();
         }
         assert!(lists > 1000, "only {} list lines checked", lists);
+    }
+
+    /// 0.4.34: JSON an AI sent as a YAML file's text is written as YAML; YAML is never rewritten.
+    #[test]
+    fn json_sent_for_a_yaml_file_is_written_as_yaml_and_yaml_is_kept_as_sent() {
+        // a new file: the kind first, then its area and description, then the rest as sent, in the house style
+        let sent = r#"{"description": "Who acme buys from.", "properties": {"supplier_id": {"type": "string", "key": true}, "verified": {"type": "boolean"}}, "entity": "Supplier", "area": "Buying"}"#;
+        let y = json_as_yaml("types/supplier.yaml", sent, None).unwrap();
+        assert_eq!(y, "entity: Supplier\narea: Buying\ndescription: Who acme buys from.\nproperties:\n  supplier_id:\n    type: string\n    key: true\n  verified:\n    type: boolean\n");
+        assert_eq!(parse(&y), serde_yaml::from_str::<Yaml>(sent).unwrap(), "the same value");
+        // a list file: each guardrail with its id first
+        let rules = r#"{"constraints": [{"name": "verified", "applies_to": "Supplier", "rule": "verified == true", "id": "SUP-002", "severity": "block"}]}"#;
+        assert!(json_as_yaml("constraints/supplier.yaml", rules, Some("")).unwrap().starts_with("constraints:\n  - id: SUP-002\n    name: verified\n"));
+        // an existing file: its keys keep their order, at the top and inside each field it had; new keys come after,
+        // in the order sent; four spaces stay four spaces
+        let old = "entity: Supplier\ndescription: Who acme buys from.\nproperties:\n    supplier_id:\n        type: string\n        key: true\n    name:\n        type: string\nowner: Dana\n";
+        let sent = r#"{"owner": "Dana", "properties": {"name": {"description": "As on the invoice.", "type": "string"}, "supplier_id": {"key": true, "type": "string"}, "country": {"type": "string"}}, "area": "Buying", "description": "Who acme buys from.", "entity": "Supplier"}"#;
+        let y = json_as_yaml("types/supplier.yml", sent, Some(old)).unwrap();
+        assert_eq!(y, "entity: Supplier\ndescription: Who acme buys from.\nproperties:\n    supplier_id:\n        type: string\n        key: true\n    name:\n        type: string\n        description: As on the invoice.\n    country:\n        type: string\nowner: Dana\narea: Buying\n");
+        // a list item keeps its keys' order by its id, wherever it is in the list now
+        let old = "constraints:\n  - id: SUP-001\n    applies_to: Supplier\n    rule: name != \"\"\n    severity: block\n";
+        let sent = r#"{"constraints": [{"severity": "block", "rule": "verified == true", "id": "SUP-002", "applies_to": "Supplier"}, {"rule": "name != \"\"", "severity": "block", "applies_to": "Supplier", "id": "SUP-001"}]}"#;
+        let y = json_as_yaml("constraints/supplier.yaml", sent, Some(old)).unwrap();
+        let v = parse(&y);
+        let keys = |i: usize| v["constraints"][i].as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(keys(0), ["severity", "rule", "id", "applies_to"], "a new item as sent: {}", y);
+        assert_eq!(keys(1), ["id", "applies_to", "rule", "severity"], "an item it had, in its order: {}", y);
+        // YAML is never rewritten, flow style included; nor what isn't a YAML file, nor Lorefile's own files
+        for (path, text) in [("types/supplier.yaml", "# who we buy from\nentity: Supplier\n"), ("types/supplier.yaml", "{entity: Supplier, description: Who acme buys from.}"), ("types/supplier.yaml", "{\"entity\": \"Supplier\""), ("data/supplier.json", "{\"entity\": \"Supplier\"}"), ("trust.yaml", "{\"types\": {}}"), ("people.yaml", "{\"people\": []}")] {
+            assert_eq!(json_as_yaml(path, text, None), None, "{} {}", path, text);
+        }
+        // spaces before it are fine
+        assert!(json_as_yaml("glossary.yaml", "  \n {\"terms\": [{\"means\": \"Supplier\", \"term\": \"vendor\"}]}", None).unwrap().starts_with("terms:\n  - term: vendor\n    means: Supplier\n"));
     }
 }

@@ -24,7 +24,7 @@ pub mod big;
 pub mod picture;
 mod whole;
 
-pub use whole::{compare_whole, lets_through};
+pub use whole::{compare_whole, lets_through, save_words, stops_more};
 
 // ---------------------------------------------------------------------------
 // Words

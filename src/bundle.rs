@@ -49,6 +49,8 @@ pub struct Queued {
     pub summary: String,
     /// The sentence saying the bundle gives `ontology.yaml` a higher `format:` (0.3.5), when it does.
     pub format: Option<String>,
+    /// What it stops that went through before (0.4.34, `review::stops_more`): said in the answer, never warned.
+    pub stops_more: Vec<String>,
 }
 
 /// The size limits, in words, before anything is read further: at most `MAX_FILES` files and
@@ -198,6 +200,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     names.dedup();
     let whole = crate::review::compare_whole(ont, &after_ont);
     let loosens = !crate::review::lets_through(ont, &after_ont, &whole).is_empty();
+    let stops_more = crate::mcp::Server::stops_of(ont, &after_ont, &whole);
     // its counts the review's way, for Needs you (0.4.14): the review counts this same list
     let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
@@ -230,7 +233,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
     let fixes = out.fixes.clone();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -272,6 +275,10 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     // what it fixes of the warnings the space had (0.4.19)
     if let Some(w) = edit::fixes_words(&q.fixes) {
         j["fixes"] = json!(w);
+    }
+    // what it stops that went through before (0.4.34, experimental): only when there is any
+    if !q.stops_more.is_empty() {
+        j["stops_more"] = json!(edit::stops_shown(&q.stops_more));
     }
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {

@@ -54,7 +54,7 @@ const KINDS_RULE: &str = "Entities can be kinds of others (`extends`): a kind ge
 const KINDS_READ: &str = "Entities can be kinds of others (`extends`): a kind gets its parent's fields, key, links and guardrails, and often a source of its own (one client's or one brand's table), so ask `where_is` about the kind.";
 /// How to model, as every agent that may suggest is told it (0.4.14): the shapes Lorefile can use, each
 /// in one short sentence, and the warnings (W171, W172, W173) that answer when a suggestion misses one.
-const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why. Lorefile keeps what things mean and where they live, not the work itself: tasks, deadlines, who owes what and whether an invoice is paid stay in the tool that runs the work (a task tracker, a CRM); define such an entity once and bind it there as a source. An open question asks what a definition should say, never how the work stands.";
+const MODEL_RULES: &str = "Every entity says how its rows are told apart: a key, one field with `key: true` or several together (`date`, `location` and `campaign_id`). Where an entity's rows live goes in a source and the entity's binding (`add_source`, then `set_source`), never in text fields like `table_name` or `warehouse`, nor in `extra:`. A system nobody has confirmed yet is a source with `status: proposed`. Never invent a table, a field, a key or a name nobody gave you: leave it out and ask with a `decided:` entry, `status: open`. Every link says how its rows meet: a field named as the other end's key is enough; otherwise `via:` names the field, on either end, that holds the other end's key, or the link has its own table, or it says `resolved: elsewhere` (the pairs are kept where a check can't read them). A link is only for rows that name each other: when no row of one names a row of the other, there is no link; say it in the description. An open question is a `decided:` entry with `status: open` on the definition it is about, never a text field saying \"Open: …\"; it lands in To settle for a person. An entry is `status: open` only when it is a question a person must answer: write it as the question, ending in \"?\". A rule for how to record or read something (\"Record a counterproposal without inferring acceptance\") is not a question: put it in the description of the entity or field it is about. Why something was chosen (\"status stays text, new deals add states\") is a decision already made: `status: decided`, `by` the person who chose it, `at` the day; if nobody chose it but you, say it in the description and record no decision. When people call a field something else (\"POC\" for `onboarding_contact`), save it as a word that means `Entity.field`, never as text in the description. A description says what the thing is, in a paragraph: 2,000 characters at most (an area's 600); keep a thread or a document behind a link in it, and save what was decided as a decision. Before you add an entity, a link, a word or a metric, look at what is there (`summary`, `search`, `describe`): many people's agents write to one space, so extend what exists (a field, a row, a link, or a kind with `extends`), change what a definition says only when you were told it is wrong, and add a new one only when nothing fits, saying in its description how it differs. A column a table may have is a field of its entity, even when only some tables have it: a field that is not a key may be empty unless `required: true`, so say in its description when it is empty; never list columns with their types as text in another record. When one entity relates to another in two roles (the client that signs, the agency that supplies its data), give each role its own field holding the other's key and its own link (`via:` that field, its role in the description), never a sentence in a text field. Whether a system is agreed or live is said once, on its source (`status`, `description`), not in rows' text. A link or a file is the proof only for what is in it: a fact from an email, a call or a chat cites that. A decision's `by` is the person or team who said or decided it (a name or a role, as owners are). A document, an archive, a form, a system or another company is never a `by`: it goes in `source`. When a fact you were told names nobody, or you raise a question, `by` is the person you work for, never for a rule or a choice nobody made, never their company. When your decision answers an open question, say so with `supersedes` (the question's `id`, or the day it was asked); when you add a decision to a source, check its description and `status` still say what is true. Every propose answer lists the warnings your change adds and those still there in what it touched (`still_open`), most with a `fix`: fix each one you can from what you were told, send the corrected suggestion with `replaces` set to the `queued` id so the person reviews only that one, and tell the user which you left and why. A guardrail on an entity runs before every action that takes it, so a rule that a step itself makes true (`verified == true`) stops that step. To gate a later step (start a sync, go live, approve a copy), put the guardrail on that action: `applies_to` names the action and its rule reads the input (`supplier.verified == true`). `stops_more` in a save's answer says which actions your new guardrails stop. Lorefile keeps what things mean and where they live, not the work itself: tasks, deadlines, who owes what and whether an invoice is paid stay in the tool that runs the work (a task tracker, a CRM); define such an entity once and bind it there as a source. An open question asks what a definition should say, never how the work stands.";
 
 /// The line MODEL_RULES ends with where `list_templates` is offered (experimental).
 const TEMPLATES_RULE: &str = " When a space is empty or nearly so, offer the business templates (`list_templates`) before inventing a structure, and ask which describe the business.";
@@ -85,6 +85,11 @@ fn shared_note(ont: &Ontology, args: &Json) -> Option<String> {
         }
     }
     (!said.is_empty()).then(|| said.join("\n"))
+}
+
+/// What a save's answer says of a file sent as JSON and written as YAML (0.4.34): how the AI learns to send YAML.
+fn as_yaml_words(path: &str) -> String {
+    format!("{} came as JSON; it was written as YAML. Send YAML next time.", path.trim())
 }
 
 /// How `summary` starts and ends the layout of spaces it suggests (W195, 0.4.29).
@@ -135,6 +140,18 @@ pub const LIBRARY_VIA: &str = "agent via library";
 fn plural_warnings(n: usize) -> String {
     format!("{} warning{}", n, if n == 1 { "" } else { "s" })
 }
+
+/// The keys a save's answer may carry that may change within 0.4.x (0.4.34), as `stability/mcp.txt` lists them: the
+/// tool, the key, and what it holds. Each is there only when it says something.
+#[cfg(test)]
+pub const EXPERIMENTAL_ANSWER_KEYS: [(&str, &str, &str); 6] = [
+    ("learn_run", "stops_more", "list of text: each action the save now stops, and the guardrails that stop it"),
+    ("propose_bundle", "as_yaml", "list of text: each file that came as JSON and was written as YAML"),
+    ("propose_bundle", "stops_more", "list of text: each action the save now stops, and the guardrails that stop it"),
+    ("propose_change", "as_yaml", "list of text: the file, when it came as JSON and was written as YAML"),
+    ("propose_change", "stops_more", "list of text: each action the save now stops, and the guardrails that stop it"),
+    ("propose_patch", "stops_more", "list of text: each action the save now stops, and the guardrails that stop it"),
+];
 
 /// The tools that change an ontology: left out for a connection that may only read, and refused on shipped examples.
 const PROPOSE_TOOLS: [&str; 6] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema"];
@@ -724,7 +741,7 @@ fn tool_list_before_templates() -> Json {
             "description": "Propose a change to the ontology: send the full new text of one YAML file plus a reason. trust.yaml (the grades) and people.yaml (who is who) are written by Lorefile only and are refused here. It is compiled and checked first. When the server allows edits and the change is clean it is written; otherwise it is queued for a person to review in the web page, and you get the proposal id. Use it when you learn something the ontology is missing, such as a type, a field, a link or a guardrail. Look at what is there first and extend it before you add something new. Give every entity a key, put where rows live in a source and a binding (never in text fields), and write a question a person must answer as a `decided:` entry with `status: open`, ending in \"?\", whose `by` is a person or a team (a document, a form or a company goes in `source`); a rule about one entity or field goes in its description, and a rule an action must pass is a guardrail; a choice already made is `status: decided`; a description is a paragraph, 2,000 characters at most (an area's 600), with a thread kept behind a link and what was decided saved as a decision; the answer lists the warnings the file adds and those still open in it (`still_open`), each with its fix, and `replaces` sends the corrected file in place of your earlier one.",
             "inputSchema": { "type": "object", "properties": {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
-                "content": { "type": "string", "description": "The full new text of the file" },
+                "content": { "type": "string", "description": "The full new text of the file, as YAML" },
                 "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" },
@@ -737,7 +754,7 @@ fn tool_list_before_templates() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "files": { "type": "array", "minItems": 1, "maxItems": 500, "description": "Every file of the change", "items": { "type": "object", "additionalProperties": false, "required": ["path", "content"], "properties": {
                     "path": { "type": "string", "description": "Relative to the ontology folder, ending in .yaml, e.g. types/baggage/bags/bag.yaml" },
-                    "content": { "type": "string", "description": "The file's full new text" }
+                    "content": { "type": "string", "description": "The file's full new text, as YAML" }
                 } } },
                 "reason": { "type": "string", "description": "One or two sentences for the person who reviews it" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
@@ -816,6 +833,9 @@ pub struct Server<'a> {
     /// The person this caller's AI acts for (My branch), also where it keeps today's flow (a space with private
     /// definitions, and no branch): `needs_you`'s `for_you` is theirs (0.4.23 review).
     pub person: Option<String>,
+    /// The page's own view of a person's branch (`/api/tool`), with how many of its saves are not published: what
+    /// `summary`'s History line says they read (0.4.34). `None` where the view is main, or it is `mine`'s.
+    pub branch_read: Option<usize>,
 }
 
 /// What a call says about named releases (`Hub::with_space_release`).
@@ -1070,7 +1090,13 @@ pub const PRIVATE_TOOLS: [&str; 16] = ["summary", "search", "list", "describe", 
 impl<'a> Server<'a> {
     /// Share a data layer (and its open DuckDB) instead of opening a fresh one.
     pub fn with_data(ont: &'a Ontology, data: DataLayer<'a>) -> Self {
-        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None, releases: ReleaseSaid::default(), person: None }
+        Server { ont, data, edit: EditConfig::default(), reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: None, via: VIA.to_string(), guest: false, connection: None, unnamed: None, verified: None, link: None, asked: None, may_private: true, private_held: false, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: false, embedded: false, max_bundle: crate::bundle::MAX_BYTES, hint: "", mine: None, report: None, releases: ReleaseSaid::default(), person: None, branch_read: None }
+    }
+
+    /// The page's own view of a person's branch, and how many of its saves are not published (0.4.34).
+    pub fn with_branch_read(mut self, saves: Option<usize>) -> Self {
+        self.branch_read = saves;
+        self
     }
 
     /// The person this caller's AI acts for, whether or not it saves to their branch.
@@ -1121,7 +1147,7 @@ impl<'a> Server<'a> {
 
     /// The same server on another state of the space: the public view's.
     fn on<'b>(&self, l: &'b crate::spaces::Loaded) -> Server<'b> {
-        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None, releases: self.releases.clone(), person: self.person.clone() }
+        Server { ont: &l.ont, data: l.data(), edit: self.edit, reload_needed: Cell::new(false), saved: std::cell::RefCell::new(None), history_root: self.history_root.clone(), via: self.via.clone(), guest: self.guest, connection: self.connection.clone(), unnamed: self.unnamed.clone(), verified: self.verified.clone(), link: self.link.clone(), asked: self.asked.clone(), may_private: self.may_private, private_held: self.private_held, private: None, left_out: Vec::new(), tagging: Cell::new(false), sees: Cell::new(false), veil: None, whole: self.whole, embedded: self.embedded, max_bundle: self.max_bundle, hint: "", mine: None, report: None, releases: self.releases.clone(), person: self.person.clone(), branch_read: self.branch_read }
     }
 
     /// Answer inside an app (`lorefile::McpSession`, #38): the notes about private definitions
@@ -1298,12 +1324,24 @@ impl<'a> Server<'a> {
             }
             // what a chat card draws (0.4.20): the warnings after it, the rows it writes, the questions it asks
             out.warnings_after = Some(validate::validate(&after).diags.iter().filter(|d| d.level == crate::validate::Level::Warning).count());
+            // what it stops that went through before, against what the caller read (0.4.34)
+            out.stops_more = Self::stops_of(ont, &after, &[]);
             let (rows, more, asks, asks_more) = crate::card::save_extras(ont, &after);
             out.new_rows = rows;
             out.new_rows_more = more;
             out.open_questions = asks;
             out.open_questions_more = asks_more;
         }
+    }
+
+    /// What a save stops that went through before (0.4.34, `review::stops_more`), against what its caller read: nothing
+    /// when that read leaves out private definitions the space after it holds, which the sentences could name.
+    /// `changes`: the comparison of the two, when the caller has it (what it renamed).
+    pub(crate) fn stops_of(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<String> {
+        if crate::private::PrivateSet::of(before).is_empty() && !crate::private::PrivateSet::of(after).is_empty() {
+            return Vec::new();
+        }
+        crate::review::stops_more(before, after, changes)
     }
 
     /// What an answer adds to its note for the warnings the change adds (0.4.18), or `None` with none: with only
@@ -2153,6 +2191,17 @@ impl<'a> Server<'a> {
         if let Err(e) = crate::bundle::check_size_within(&files, self.max_bundle) {
             return Self::text(e, true);
         }
+        // JSON sent for a YAML file (0.4.34): written as YAML, in the file's own order and style (as the person's
+        // branch has it, for their own AI), and said so once a file; everything after reads the YAML
+        let pending = self.pending();
+        let mut as_yaml: Vec<String> = Vec::new();
+        for (path, content) in files.iter_mut() {
+            let old = crate::edit::safe_rel_path(path).ok().and_then(|rel| pending.get(&rel).cloned().or_else(|| crate::store::read(&ont.root, &rel).ok()));
+            if let Some(y) = patch::json_as_yaml(path, content, old.as_deref()) {
+                *content = y;
+                as_yaml.push(as_yaml_words(path));
+            }
+        }
         // what only Lorefile writes on a decision, or only a person (#67, #76): refused by name
         for (path, content) in &files {
             let was = crate::edit::safe_rel_path(path).ok().and_then(|rel| crate::store::read(&ont.root, &rel).ok()).unwrap_or_default();
@@ -2169,13 +2218,15 @@ impl<'a> Server<'a> {
         };
         let before = validate::validate(ont);
         if self.mine.is_some() {
-            let summary = match files.len() {
+            // what the save changes, as its card says it (0.4.34), not the files it sends; their names when it can't
+            // be told (the files don't load)
+            let summary = self.bundle_words(ont, &files).unwrap_or_else(|| match files.len() {
                 1 => { let (k, n) = edit::describe_content(&files[0].0, &files[0].1); if k.is_empty() || k == "file" { format!("changed {}", files[0].0) } else { format!("changed the {} {}", k, n) } }
                 n => format!("{} files: {}", n, files.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ")),
-            };
+            });
             let touched = edit::Touched::Files(files.iter().filter_map(|(f, _)| edit::safe_rel_path(f).ok()).collect());
             if let Some(a) = self.save_mine(&files, &summary, &reason, None, replaces.as_deref(), &before, Some(touched)) {
-                return a;
+                return Self::with_as_yaml(a, &as_yaml);
             }
         }
         let branch = self.history_root.is_some() && self.edit.policy != edit::CommitPolicy::Never;
@@ -2188,10 +2239,37 @@ impl<'a> Server<'a> {
                     // one decision at a time per space: looked at again and set aside under the decision lock
                     self.set_aside_replaced(ont, &id, &q.proposal.id, &mut j);
                 }
+                if !as_yaml.is_empty() {
+                    j["as_yaml"] = json!(as_yaml);
+                }
                 Self::text(Self::pretty(&j), false)
             }
             Err(e) => Self::text(e, true),
         }
+    }
+
+    /// A bundle save's message (0.4.34): what the files change as a whole, as a corrected save's card says it
+    /// (`review::save_words`), on the person's branch as it is. `None` when they don't load, or change nothing it says.
+    fn bundle_words(&self, ont: &Ontology, files: &[(String, String)]) -> Option<String> {
+        let m = self.mine.as_ref()?;
+        let mut ov: crate::loader::Overrides = m.draft.as_ref().map(|d| d.overrides()).unwrap_or_default();
+        ov.extend(files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))));
+        let after = crate::compose::on_branch(&m.id, || edit::compile_many(&ont.root, &ov)).ok()?;
+        let words = crate::review::save_words(ont, &after, &crate::review::compare_whole(ont, &after));
+        (!words.is_empty()).then_some(words)
+    }
+
+    /// A save's answer with what came as JSON and was written as YAML (0.4.34, `as_yaml`, experimental): one sentence
+    /// a file. An answer that is no save (a refusal) is left as it is.
+    fn with_as_yaml(answer: Json, said: &[String]) -> Json {
+        if said.is_empty() || answer["isError"].as_bool() == Some(true) {
+            return answer;
+        }
+        let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()).filter(|j| j.is_object()) else { return answer };
+        j["as_yaml"] = json!(said);
+        let mut answer = answer;
+        answer["content"][0]["text"] = json!(Self::pretty(&j));
+        answer
     }
 
     /// `propose_patch` with `op: record_check`: an agent reports a check. Always
@@ -3914,9 +3992,15 @@ impl<'a> Server<'a> {
                         Err(why) => Self::text(why, true),
                     };
                 }
+                // what this reader reads (0.4.34): a person's own AI, or their page, reads their branch over main
+                let reads = match (&self.mine, self.branch_read) {
+                    (Some(m), _) => edit::Reads::Branch { saves: m.live(), page: false },
+                    (None, Some(n)) => edit::Reads::Branch { saves: n, page: true },
+                    (None, None) => edit::Reads::Main,
+                };
                 let history = match &self.history_root {
                     Some(sr) => {
-                        let mut line = edit::history_line(&ont.root, sr);
+                        let mut line = edit::history_line(&ont.root, sr, reads);
                         if self.guest && line.starts_with("History: kept by the repository at ") {
                             // an OAuth connection is not told where things are on this machine
                             line = "History: kept by a repository outside the ontology; accepted changes stay uncommitted unless the server runs with --commit-edits.".to_string();
@@ -4014,6 +4098,12 @@ impl<'a> Server<'a> {
                         return Self::text(format!("{} changed since you read it: read it again (describe with `yaml: true`), make your change on that text, and send it with the new `seen`. (nothing was written)", file), true);
                     }
                 }
+                // JSON sent for a YAML file (0.4.34): written as YAML, in the file's own order and style, and said so;
+                // everything after reads the YAML
+                let (content, as_yaml) = match patch::json_as_yaml(&file, &content, old.as_deref()) {
+                    Some(y) => (y, vec![as_yaml_words(&file)]),
+                    None => (content, Vec::new()),
+                };
                 let content = match old.map(|o| crate::decisions::keep(&o, &content, &file)) {
                     Some((kept, n)) if n > 0 => {
                         reason = format!("{} (Lorefile kept {} decision list{} the new text left out)", reason.trim(), n, if n == 1 { "" } else { "s" });
@@ -4035,7 +4125,7 @@ impl<'a> Server<'a> {
                     let (kind, name) = edit::describe_content(&rel, &content);
                     let summary = if kind.is_empty() || kind == "file" { String::new() } else { format!("changed the {} {}", kind, name) };
                     if let Some(a) = self.save_mine(&[(file.clone(), content.clone())], &summary, &reason, None, replaces.as_deref(), &before, Some(edit::Touched::Files(vec![rel]))) {
-                        return a;
+                        return Self::with_as_yaml(a, &as_yaml);
                     }
                 }
                 let (mut out, mut queued) = Self::propose(ont, self.edit, &before, &file, &content, &reason, &self.via, None, "", None);
@@ -4052,7 +4142,7 @@ impl<'a> Server<'a> {
                 }
                 let review = queued.as_ref().and_then(|p| self.review_link(&p.id));
                 let answer = Self::propose_change_result(&out, self.edit, queued.as_ref(), "", review, self.hint_for(&out));
-                self.with_replaced(ont, answer, replaces, &out, queued.as_ref())
+                Self::with_as_yaml(self.with_replaced(ont, answer, replaces, &out, queued.as_ref()), &as_yaml)
             }
             "propose_bundle" => self.propose_bundle(ont, args),
             "propose_patch" if Self::arg_str(args, &["op"]).as_deref() == Some("record_check") => Self::record_check(ont, args, &self.via),
@@ -4733,6 +4823,10 @@ impl<'a> Server<'a> {
         // what it fixes of the warnings the space had (0.4.19)
         if let Some(w) = edit::fixes_words(&out.fixes) {
             j["fixes"] = json!(w);
+        }
+        // what it stops that went through before (0.4.34, experimental)
+        if !out.stops_more.is_empty() {
+            j["stops_more"] = json!(edit::stops_shown(&out.stops_more));
         }
         if let Some(words) = Self::adds_words(&out, Some(p), replaces.is_some() || earlier.as_ref().is_some_and(|e| e.via == self.via)) {
             j["fix_first"] = json!(format!("{}.", crate::self_check::cap_first(&words)));

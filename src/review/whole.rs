@@ -1069,6 +1069,201 @@ pub fn lets_through(before: &Ontology, after: &Ontology, changes: &[Json]) -> Ve
     out
 }
 
+// ---------------------------------------------------------------------------
+// What stops now (0.4.34)
+// ---------------------------------------------------------------------------
+
+/// The most characters of a guardrail's rule a sentence quotes.
+const RULE_SHOWN: usize = 80;
+
+/// "SUP-002 (verified == true)": a guardrail by its id and its rule, so whoever reads it sees what it tests.
+fn rule_said(c: &Constraint) -> String {
+    let r = c.rule.split_whitespace().collect::<Vec<_>>().join(" ");
+    let r = if r.chars().count() > RULE_SHOWN { format!("{}…", r.chars().take(RULE_SHOWN - 1).collect::<String>().trim_end()) } else { r };
+    if r.is_empty() { c.id.clone() } else { format!("{} ({})", c.id, r) }
+}
+
+/// One thing a change stops that went through before, and the action or function it is about (none for a
+/// guardrail no action runs).
+pub(crate) struct Stop {
+    pub(crate) on: Option<String>,
+    pub(crate) sentence: String,
+}
+
+/// What a change stops that went through before, each as a sentence (0.4.34): each action that now stops on more (a
+/// blocking guardrail its check runs now and didn't, or ran only to warn), a new action's blocking guardrails, an
+/// approval it now needs, fewer who may ask for it, and a new blocking guardrail no action runs yet. `lets_through`'s
+/// other half: said, never warned, since Lorefile can't tell a right gate ("shipping stops an unpaid order") from a
+/// wrong one. A guardrail renamed (as `changes` says, or the same rule on the same thing under another id) is the
+/// same one.
+pub fn stops_more(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<String> {
+    stops(before, after, changes).into_iter().map(|s| s.sentence).collect()
+}
+
+pub(crate) fn stops(before: &Ontology, after: &Ontology, changes: &[Json]) -> Vec<Stop> {
+    let mut out: Vec<Stop> = Vec::new();
+    let gone: Vec<&Constraint> = before.constraints.values().filter(|c| !after.constraints.contains_key(&c.id)).collect();
+    // the id a guardrail had before
+    let was_id = |id: &str| -> String {
+        if let Some(c) = changes.iter().find(|c| c["kind"] == "rule" && c["op"] == "rename" && c["name"] == id) {
+            return text(c, "from").to_string();
+        }
+        if before.constraints.contains_key(id) {
+            return id.to_string();
+        }
+        let same = after.constraints.get(id).and_then(|now| gone.iter().find(|g| g.rule.trim() == now.rule.trim() && g.applies_to.trim() == now.applies_to.trim() && g.severity == now.severity));
+        same.map(|g| g.id.clone()).unwrap_or_else(|| id.to_string())
+    };
+    let and = |l: &[String]| crate::validate::and_words(&l.iter().map(String::as_str).collect::<Vec<_>>());
+    let takes = |a: &crate::schema::ActionDef| -> BTreeSet<String> { a.inputs.values().map(|v| v.trim().to_string()).collect() };
+    let mut ran: HashSet<String> = HashSet::new();
+    for now in after.actions.values() {
+        // the same action, or the one that went taking what this one takes (renamed)
+        let was = before.actions.get(&now.name).or_else(|| {
+            let like: Vec<&crate::schema::ActionDef> = before.actions.values().filter(|b| !after.actions.contains_key(&b.name) && !now.inputs.is_empty() && takes(b) == takes(now)).collect();
+            (like.len() == 1).then(|| like[0])
+        });
+        let plan = after.check_plan(now);
+        ran.extend(plan.runs.iter().map(|p| p.rule.id.clone()));
+        let had: HashMap<String, Severity> = was.map(|w| before.check_plan(w).runs.iter().map(|p| (p.rule.id.clone(), p.rule.severity)).collect()).unwrap_or_default();
+        let new: Vec<&crate::reach::Planned<'_>> = plan.runs.iter().filter(|p| p.rule.severity == Severity::Block && had.get(&was_id(&p.rule.id)) != Some(&Severity::Block)).collect();
+        if !new.is_empty() {
+            let rules: Vec<String> = new.iter().map(|p| rule_said(p.rule)).collect();
+            let pass = if new.len() == 1 { "passes" } else { "pass" };
+            let mut s = match was {
+                Some(_) => format!("{} now stops unless {} {}", now.name, and(&rules), pass),
+                None => format!("The new action {} stops unless {} {}", now.name, and(&rules), pass),
+            };
+            let raised: Vec<String> = new.iter().filter_map(|p| had.get(&was_id(&p.rule.id)).map(|sv| format!("{} only {} before", p.rule.id, if *sv == Severity::Warn { "warned" } else { "gave a note" }))).collect();
+            if !raised.is_empty() {
+                s = format!("{}: {}", s, and(&raised));
+            }
+            out.push(Stop { on: Some(now.name.clone()), sentence: format!("{}.", s) });
+        }
+        let Some(w) = was else { continue };
+        // an approval it needs now, from somebody who didn't approve it before
+        let approved: HashSet<String> = w.approvals.iter().flat_map(|a| a.names()).map(|n| n.to_lowercase()).collect();
+        for a in now.approvals.iter().filter(|a| !w.approvals.contains(a)) {
+            let names: Vec<String> = a.names().into_iter().filter(|n| !approved.contains(&n.to_lowercase())).collect();
+            if !names.is_empty() {
+                let when = a.when.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(|x| format!(" when {}", x)).unwrap_or_default();
+                out.push(Stop { on: Some(now.name.clone()), sentence: format!("{} now needs {} to approve it{}.", now.name, and(&names), when) });
+            }
+        }
+        out.extend(callers_removed(&now.name, &w.may_be_called_by, &now.may_be_called_by).into_iter().map(|s| Stop { on: Some(now.name.clone()), sentence: s }));
+    }
+    for now in after.functions.values() {
+        if let Some(was) = before.functions.get(&now.name) {
+            out.extend(callers_removed(&now.name, &was.may_be_called_by, &now.may_be_called_by).into_iter().map(|s| Stop { on: Some(now.name.clone()), sentence: s }));
+        }
+    }
+    // a new blocking guardrail no action's check runs: it stops nothing yet
+    for c in after.constraints.values().filter(|c| c.severity == Severity::Block && !ran.contains(&c.id) && !before.constraints.contains_key(&was_id(&c.id))) {
+        out.push(Stop { on: None, sentence: format!("{} is new; no action runs it yet.", rule_said(c)) });
+    }
+    out
+}
+
+/// Fewer who may ask for an action or a function: `callers_added`'s other half. A list made empty lets anybody ask,
+/// which `lets_through` says.
+fn callers_removed(name: &str, was: &[String], now: &[String]) -> Vec<String> {
+    if now.is_empty() {
+        return vec![];
+    }
+    let of = |l: &[String]| -> Vec<String> { l.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(crate::schema::NOBODY)).collect() };
+    let (w, n) = (of(was), of(now));
+    if was.is_empty() {
+        return vec![if n.is_empty() { format!("No AI app may ask for {} now. Before, any could.", name) } else { format!("Only {} may ask for {} now. Before, any AI app could.", n.join(", "), name) }];
+    }
+    let gone: Vec<String> = w.into_iter().filter(|x| !n.iter().any(|y| y.eq_ignore_ascii_case(x))).collect();
+    if gone.is_empty() { vec![] } else { vec![format!("{} may no longer ask for {}.", gone.join(", "), name)] }
+}
+
+/// What a save does as a whole, in one line (0.4.34): the headline of a corrected save's card on the Publish screen,
+/// and a bundle's save message. What changes what agents may do comes first, then a preview turned on or off and a
+/// change to the space itself, then how many of each kind it adds, changes and takes out. Empty when none of these.
+pub fn save_words(before: &Ontology, after: &Ontology, changes: &[Json]) -> String {
+    let and = |l: &[String]| crate::validate::and_words(&l.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut parts: Vec<String> = Vec::new();
+    let lets = lets_through(before, after, changes);
+    if !lets.is_empty() {
+        parts.push(format!("lets agents do more ({})", plural(lets.len(), "change")));
+    }
+    let mut stopped: Vec<String> = Vec::new();
+    for s in stops(before, after, changes) {
+        if let Some(a) = s.on.filter(|a| !stopped.contains(a)) {
+            stopped.push(a);
+        }
+    }
+    if !stopped.is_empty() {
+        let mut shown: Vec<String> = stopped.iter().take(3).cloned().collect();
+        if stopped.len() > 3 {
+            shown.push(format!("{} more", stopped.len() - 3));
+        }
+        parts.push(format!("stops more: {}", and(&shown)));
+    }
+    let on_in = |o: &Ontology| -> Vec<String> { o.previews_on.iter().map(|n| n.name.clone()).collect() };
+    let (pb, pa) = (on_in(before), on_in(after));
+    for (names, word) in [(pa.iter().filter(|n| !pb.contains(n)).cloned().collect::<Vec<_>>(), "on"), (pb.iter().filter(|n| !pa.contains(n)).cloned().collect(), "off")] {
+        if !names.is_empty() {
+            parts.push(format!("turns the preview{} {} {}", if names.len() == 1 { "" } else { "s" }, and(&names), word));
+        }
+    }
+    // the space itself, but for its previews (said above)
+    for c in changes.iter().filter(|c| c["kind"] == "space") {
+        let mut what: Vec<String> = Vec::new();
+        for d in c["diffs"].as_array().into_iter().flatten().filter(|d| !text(d, "at").starts_with("preview")) {
+            let w = text(d, "what").to_string();
+            if !w.is_empty() && !what.contains(&w) {
+                what.push(w);
+            }
+        }
+        if !what.is_empty() {
+            parts.push(format!("changes the space itself ({})", and(&what)));
+        }
+    }
+    if changes.iter().any(|c| c["kind"] == "policy") {
+        parts.push("changes the space's policy".into());
+    }
+    if changes.iter().any(|c| c["kind"] == "people") {
+        parts.push("changes the list of people".into());
+    }
+    // how many of each kind, in the order a person reads a new area
+    let order = ["area", "entity", "field_set", "link", "action", "rule", "metric", "function", "source", "word"];
+    let (mut adds, mut changed, mut removes) = (Vec::new(), Vec::new(), Vec::new());
+    let count = |k: &str, op: &str| changes.iter().filter(|c| c["kind"] == k && (c["op"] == op || (op == "change" && c["op"] == "rename"))).count();
+    let questions = |n: usize| format!("{} known question{}", crate::ontology::grouped(n), if n == 1 { "" } else { "s" });
+    let (qb, qa) = (&before.questions, &after.questions);
+    let q_json = |q: &crate::questions::QuestionDef| serde_json::to_value(q).unwrap_or_default();
+    let q_add = qa.keys().filter(|k| !qb.contains_key(*k)).count();
+    let q_gone = qb.keys().filter(|k| !qa.contains_key(*k)).count();
+    let q_changed = qa.iter().filter(|(k, q)| qb.get(*k).is_some_and(|b| q_json(b) != q_json(q))).count();
+    for k in order {
+        if k == "word" {
+            for (n, list) in [(q_add, &mut adds), (q_changed, &mut changed), (q_gone, &mut removes)] {
+                if n > 0 {
+                    list.push(questions(n));
+                }
+            }
+        }
+        for (op, list) in [("add", &mut adds), ("change", &mut changed), ("remove", &mut removes)] {
+            let n = count(k, op);
+            if n > 0 {
+                list.push(super::kind_noun(k, n));
+            }
+        }
+    }
+    for (word, list) in [("adds", adds), ("changes", changed), ("takes out", removes)] {
+        if !list.is_empty() {
+            parts.push(format!("{} {}", word, and(&list)));
+        }
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("{}.", edit::sentence(&parts.join("; ")))
+}
+
 /// An approval that is gone with none in its place. One that only reads differently (another name,
 /// another `when`) is a change, and whether it asks less can't be told.
 fn approvals_gone(action: &str, was: &[Approval], now: &[Approval]) -> Vec<String> {

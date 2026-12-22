@@ -2254,6 +2254,15 @@ fn space_drafts(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path) -> (O
     (repo, tips)
 }
 
+/// How many saves a person's branch here holds that aren't published, when they have one (0.4.34): what the page's own
+/// `summary` says they read.
+fn page_branch_saves(ctx: &Ctx, space_id: &str, dir: &Path, spaces_root: &Path, draft: &str) -> Option<usize> {
+    let (repo, tips) = space_drafts(ctx, space_id, dir, spaces_root);
+    let repo = repo.filter(|_| tips.contains_key(draft))?;
+    let d = crate::branch::draft(&repo, draft).ok().flatten()?;
+    crate::mine::saves(&repo, &d).ok().map(|s| crate::mine::unpublished(&s))
+}
+
 /// After a draft save, Publish, Discard, Update or Start history: look at git again next time.
 fn forget_drafts(ctx: &Ctx, space_id: &str) {
     let mut d = ctx.drafts.lock().unwrap_or_else(|e| e.into_inner());
@@ -3010,10 +3019,24 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
             }
         }
     }
-    let (lets, after) = match viewed {
-        Ok((v, _)) => (crate::review::lets_through(&main.ont, &v.ont, &crate::review::compare_whole(&main.ont, &v.ont)), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count())),
-        Err(_) => (vec![], None),
+    // what the branch lets agents do that main doesn't, and what it stops that went through (0.4.34)
+    let (lets, stops, after) = match viewed {
+        Ok((v, _)) => {
+            let whole = crate::review::compare_whole(&main.ont, &v.ont);
+            (crate::review::lets_through(&main.ont, &v.ont, &whole), crate::review::stops_more(&main.ont, &v.ont, &whole), Some(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count()))
+        }
+        Err(_) => (vec![], vec![], None),
     };
+    // a corrected save says what it does as a whole, its first try kept beside it (0.4.34): worked out for those alone,
+    // and kept while the branch's tip stays the same. A reviewer's, against each base as it is live
+    for s in all.iter().filter(|s| s.live() && !s.corrected.is_empty()) {
+        if let Some(words) = crate::mine::save_headline(&main, &repo, &d, s, asked.is_none()) {
+            if let Some(c) = cards.iter_mut().find(|c| c["id"] == s.id.as_str()) {
+                c["first_summary"] = json!(s.summary);
+                c["summary"] = json!(words);
+            }
+        }
+    }
     let seen = asked.as_ref().and(ask.as_ref()).and_then(|a| crate::asks::shown(&space.dir, &repo, a).ok().flatten()).map(|s| s.seen);
     json_response(200, &json!({
         "on": true,
@@ -3024,6 +3047,7 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         "unpublished": crate::mine::unpublished(&all),
         "saves": cards,
         "lets_through": lets,
+        "stops_more": stops,
         "warnings_after": after,
         "review_required": ctx.require_review || req.suggests_only(),
         "seen": seen,
@@ -7362,14 +7386,22 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         },
         None => None,
     };
+    let mut branch_read: Option<usize> = None;
     let st = match (&reading, header_name(req).filter(|_| !reviewing), space.builtin || !base_edit.allow) {
         (Some((v, _, _)), _, _) => v.clone(),
-        (None, Some(n), false) => view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n)),
+        (None, Some(n), false) => {
+            // `summary` through the page's own tool says what the person reads: their branch, and how many of its
+            // saves aren't published (0.4.34)
+            if path == "/api/tool" && str_field(&body, "name") == "summary" {
+                branch_read = page_branch_saves(ctx, &space_id, &space.dir, &spaces_root, &draft_key(req, &n));
+            }
+            view_for(ctx, &space_id, &space.dir, &spaces_root, st, &draft_key(req, &n))
+        }
         _ => st,
     };
 
     let ont = &st.ont;
-    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) }).with_private(&st);
+    let mcp = McpServer::with_data(ont, st.data()).with_history(if space.builtin { None } else { Some(spaces_root.clone()) }).with_private(&st).with_branch_read(branch_read);
     // the whole plane of this version of the space: kept per space, worked out once (WP 2, 5)
     let plane_conns = || -> Vec<Json> { ctx.oauth.as_ref().map(|o| o.connections_json(req.me.id())["connections"].as_array().cloned().unwrap_or_default()).unwrap_or_default() };
     let plane_version = || crate::plane::version(&st.dir, &st.fp, &plane_conns());

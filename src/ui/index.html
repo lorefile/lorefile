@@ -1201,9 +1201,13 @@ function drawPublish(v){
   const from = Object.entries(by).map(([w, n]) => `${w} (${n})`);
   const first = live[0] || out[0];
   h += `<div class="pub-sum">${esc(plural(live.length, 'save'))}, from ${esc(from.length > 1 ? from.slice(0, -1).join(', ') + ' and ' + from[from.length - 1] : from[0] || 'nobody')}${first ? `, since ${esc(shortDate(first.at))} ${esc(pubWhen(first.at))}` : ''}.${r.warnings_after !== null && r.warnings_after !== undefined ? ` After this: ${esc(plural(r.warnings_after, 'warning'))}.` : ''}</div>`;
-  // what changes what agents may do, at the top, as the review screen has it
-  const lets = r.lets_through || [];
-  h += `<section class="hub-sec">${secHead('Changes what agents may do')}<div class="card pub-lets${lets.length ? ' warned' : ''}">${lets.length ? lets.map(l => `<div>${esc(l)}</div>`).join('') : 'None of these saves changes a guardrail, a skip, an approval, who may call, or the policy.'}</div></section>`;
+  // what changes what agents may do, at the top, as the review screen has it (0.4.34: what lets more through, warned;
+  // then what now stops, calm; and only with neither, that nothing changes)
+  const lets = r.lets_through || [], stops = r.stops_more || [];
+  const pubRows = (l) => `${l.slice(0, 12).map(t => `<div>${esc(t)}</div>`).join('')}${l.length > 12 ? `<details><summary class="lnk">Show all ${fmtN(l.length)}</summary>${l.slice(12).map(t => `<div>${esc(t)}</div>`).join('')}</details>` : ''}`;
+  const stopsHtml = stops.length ? `<div class="caps">Stops more</div>${pubRows(stops)}` : '';
+  const letsBody = lets.length ? pubRows(lets) + stopsHtml : stops.length ? `<div>Nothing here lets agents do more.</div>${stopsHtml}` : 'Nothing here changes what agents may do.';
+  h += `<section class="hub-sec">${secHead('Changes what agents may do')}<div class="card pub-lets${lets.length ? ' warned' : ''}">${letsBody}</div></section>`;
   const card = (x) => {
     const no = of && P.left[x.id] !== undefined, open = !!P.open[x.id], hold = held(x);
     const mark = hold || no ? '☐' : '☑';
@@ -1212,7 +1216,10 @@ function drawPublish(v){
     else if (!hold) acts.push(no ? `<button class="small" onclick="pubLeave(${jq(x.id)},false)">Undo</button>` : `<button class="small" onclick="pubLeave(${jq(x.id)},true)">Not now on this</button>`);
     const lines = [];
     if (x.reason) lines.push(`<span class="hint">“${esc(x.reason.length > 240 ? x.reason.slice(0, 239) + '…' : x.reason)}”</span>`);
-    if ((x.corrected || []).length) lines.push(`<span class="hint">corrected ${x.corrected.length === 1 ? 'once' : x.corrected.length + ' times'}: ${esc(x.corrected[x.corrected.length - 1])}</span>`);
+    // a corrected save's headline says what it does as a whole (0.4.34); its first try and each correction, folded
+    const fixes = x.corrected || [], times = fixes.length === 1 ? 'once' : fixes.length + ' times';
+    if (fixes.length && x.first_summary) lines.push(`<details><summary class="lnk">First sent as</summary><span class="hint">${esc(x.first_summary)}</span>${fixes.map(c => `<br><span class="hint">Corrected: ${esc(c)}</span>`).join('')}</details>`);
+    else if (fixes.length) lines.push(`<span class="hint">corrected ${times}: ${esc(fixes[fixes.length - 1])}</span>`);
     if (x.denied) lines.push(`<span class="hint">The space’s policy says an agent may not change this (${esc(x.denied.join('; '))}): make it your own by editing it on the page.</span>`);
     else if (x.approvers) lines.push(`<span class="hint">The space’s policy asks for ${esc(String(x.approvers))} people: ${of ? (x.approvers > 2 ? 'more than you and the person who asked, so it stays on their branch.' : 'the person who asked, and you.') : 'ask for a review, and another person’s Accept is the second.'}</span>`);
     if (x.not_now) lines.push(`<span class="hint">${esc(x.not_now.by)} said not now${x.not_now.why ? ': “' + esc(x.not_now.why) + '”' : ''}</span>`);
@@ -1222,7 +1229,7 @@ function drawPublish(v){
     const more = open ? `<div class="pub-more">${changes}<div class="hint">Files: ${esc((x.files || []).join(', ') || 'none')}</div><div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div></div>` : '';
     const sharedOpen = !open && x.shared && det && !det.error ? pubChangesHtml(x.id, det, true) : '';
     const sharedTag = x.shared ? ` <span class="stamp small pc-change" title="${esc('Every space built on this, and its customer keys, read these')}">${esc(plural(x.shared, 'shared shape'))}</span>` : '';
-    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)} · ${esc(pubWhen(x.at))}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span><span class="grow pub-what">${esc(x.summary)}${sharedTag}</span>${acts.join('')}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
+    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)} · ${esc(pubWhen(x.at))}${fixes.length && x.first_summary ? ` · corrected ${times}` : ''}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span><span class="grow pub-what">${esc(x.summary)}${sharedTag}</span>${acts.join('')}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
   };
   h += `<section class="hub-sec">${secHead(of ? 'Saves' : 'Saves to publish', live.length)}${live.map(card).join('')}</section>`;
   if (out.length) h += `<section class="hub-sec">${secHead('Taken out', out.length)}${out.map(x => `<div class="card pub-card left"><div class="row"><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)}</span><span class="grow pub-what">${esc(x.summary)}</span>${of ? '' : `<button class="small" onclick="pubDo('bring_back',${jq(x.id)})">Bring back</button>`}</div></div>`).join('')}</section>`;

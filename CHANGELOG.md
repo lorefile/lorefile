@@ -2,7 +2,7 @@
 
 ## 0.4.34 (2026-12-22)
 
-**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. Also **five page fixes**, seen on a space with actions named in CamelCase, long guardrail names and entities with no data yet: action names read as words, stamps stay in their column, long names wrap, and each Build badge says what it counts at the top of the page it opens. The file format is still 5, no check's verdict changes, and no warning is added.
+**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. Also **five page fixes**, seen on a space with actions named in CamelCase, long guardrail names and entities with no data yet: action names read as words, stamps stay in their column, long names wrap, and each Build badge says what it counts at the top of the page it opens. And **five fixes found by checking an AI's save**: JSON sent for a YAML file is written as YAML, the Publish screen and a save's answer say what new guardrails stop, a corrected save's card says what the save does now, and `summary` tells a person's own AI it reads their branch. The file format is still 5, no check's verdict changes, and no warning is added.
 
 ```
 BEFORE (0.4.33)                                        AFTER
@@ -84,6 +84,53 @@ The owner types "keep acme-base generic…"                + House rules from th
   ```
 - **A shared shape whose kinds have the data is not "without data".** A shape other entities are kinds of (`DailySpend`, which `MetaSpend` and `SearchSpend` extend, each reading a table of its own) has no rows itself, so Sources, its badge, `summary` ("3 entities without data") and the readiness meter counted it. Now a shape whose kinds, at any depth, have rows has data.
 
+### What an AI's save says
+
+A person's own AI saved a new area to its person's branch in one save (5 entities, 7 blocking guardrails and 2 actions), then corrected 4 files with `propose_bundle`. Lorefile said 0 errors and 0 warnings, but the branch's diff, the Publish screen and `summary` showed five things wrong.
+
+- **An AI that sends JSON gets YAML files.** `propose_change` and `propose_bundle` saved `content` exactly as sent, and JSON is YAML, so it compiled: but the YAML files page and History showed JSON, the kind key ended up last, and the diff was the whole file twice. Now JSON-shaped content for a `.yaml`/`.yml` file is written as YAML: a new file in the house style with its kind first (`entity:`, `action:`, `constraints:`), an existing one with its keys in the order the file had them (at the top and inside each field it had, a list's items matched by their id), new keys after in the order sent, in the file's own indentation. Everything after reads the YAML: the checks, the save, Accept. The answer says so, once a file. YAML is never rewritten: its comments and layout stay as sent, and so does YAML's own flow style (`{entity: Supplier}`). trust.yaml and people.yaml are refused as before. The tool descriptions say "the file's full new text, as YAML".
+
+  ```
+  BEFORE (what was saved)          AFTER
+  {                                entity: Supplier
+    "description": "…",            area: Buying
+    "properties": {                description: …
+      "supplier_id": { … }         properties:
+    },                               supplier_id:
+    "entity": "Supplier",              type: string
+    "area": "Buying"                   key: true
+  }
+                                   "as_yaml": ["types/supplier.yaml came as JSON; it was written as YAML. Send YAML next time."]
+  ```
+- **The Publish screen says what now stops.** "Changes what agents may do" listed only what lets more through, so a save that added 7 blocking guardrails read "None of these saves changes a guardrail, a skip, an approval, who may call, or the policy." Now it has three states: what lets more through, warned, as before; "Nothing here lets agents do more.", then **Stops more**: each action that now stops on more and the guardrails that stop it, a guardrail raised to block, a new action with blocking guardrails, an approval it now needs, fewer who may ask for it, and a new blocking guardrail no action runs yet ("SUP-004 (…) is new; no action runs it yet."), 12 then Show all; and only with neither, "Nothing here changes what agents may do." The same on a reviewer's view of someone's branch.
+
+  ```
+  BEFORE                                          AFTER
+  CHANGES WHAT AGENTS MAY DO                      CHANGES WHAT AGENTS MAY DO
+  None of these saves changes a guardrail, a      Nothing here lets agents do more.
+  skip, an approval, who may call, or the         STOPS MORE
+  policy.                                         OnboardSupplier now stops unless SUP-001 (filled(supplier_id)),
+                                                    SUP-002 (verified == true) and SUP-003 (filled(country)) pass.
+  ```
+- **An AI is told what its new guardrails stop.** Lorefile runs an entity's guardrails before every action that takes it, so a rule that a step itself makes true (`verified == true`) stops that step: the AI's own setup action, whose job is to do the checking, was stopped on every new row, and nothing said so. Now the answers of `propose_patch`, `propose_change`, `propose_bundle` and `learn_run` carry `stops_more` (experimental), only when it isn't empty: each action this save stops that went through before, against what the caller read, naming each rule with what it tests. It is not a warning: Lorefile can't tell a right gate ("shipping stops an unpaid order") from a wrong one. The server's instructions say to put a gate for a later step on that action (`applies_to` names it, the rule reads the input: `supplier.verified == true`), and that `stops_more` says which actions new guardrails stop.
+
+  ```
+  BEFORE (the AI's answer)       AFTER
+  "warnings": 0                  "warnings": 0,
+  → the AI says "done"           "stops_more": ["OnboardSupplier now stops unless SUP-002 (verified == true) passes."]
+                                 → the AI sees its own setup step is stopped, and moves the gate to the step after it
+  ```
+- **A corrected save says what it does now.** A save the AI corrects (`replaces`) is one card, but its headline was the first try's subject, and each correction added only its own subject, of which the card showed the last. Now a corrected save's headline counts what the save as a whole changes (just before it against its last correction), with what changes what agents may do, a preview turned on or off and a change to the space itself first: "Turns the preview known-questions on; adds 1 entity and 1 action." The first try and each correction are folded under **First sent as**, and the card says "corrected 2 times". It is worked out only for saves with corrections, and kept while the branch's tip stays the same. A save never corrected keeps its subject. A `propose_bundle` save's own message says what changed ("Stops more: ReviewSupplier; adds 1 action; changes 2 guardrails."), not "2 files: constraints/existing.yaml, …", so History and the `corrected` lines read the same way.
+- **`summary` says what a person's own AI reads.** Its History line ended "Agents read `main` …: a person's unpublished draft and a proposal still waiting are never in what you read", even to an AI that reads its person's branch: an AI that believed it might think its save didn't land, and save again. Now it says the branch, with how many saves aren't published, and so does the page's own `summary`. An AI that reads main, and a customer key, read the old line.
+
+  ```
+  BEFORE (a person's own AI, 1 unpublished save)        AFTER
+  … Agents read `main`, the branch the folder has       … You read `main` with your person's branch over it: their 1
+  checked out: a person's unpublished draft and a       unpublished save is in what you read. Other people's branches
+  proposal still waiting are never in what you read.    and suggestions still waiting are not.
+  ```
+  With none: "Your branch has nothing unpublished: you read `main`."
+
 ### Upgrading from 0.4.33
 
 - **`GET /api/house-rules`** is new: `rules` (`text`, `by`, `at` each), `version`, `may_edit`, `max_rules`, `max_chars`, and for the owner `suggested` (`id`, `rule`, `reason`, `by`, `person`, `at`, `space`, `names` each). Anybody signed in on the page reads it, from any space's page; an AI's token never does (403).
@@ -94,6 +141,12 @@ The owner types "keep acme-base generic…"                + House rules from th
 - **`GET /api/list`** takes `without`, what a Build badge counts: `data` or `words` on entities (the entities with no data behind them, or with fields that have no plain words), `description` on words. Any other is refused (400).
 - **An entity's `has_source`** (in `/api/summary`'s `types` and `/api/list`'s rows) is true for a shape whose kinds have rows, and the counts of entities without data (`unbound`, Sources' `todo`, the readiness meter) leave it out.
 - **A guardrail's `when` and `group`** (`/api/list?kind=guardrail`) name its action in words, as the page does: "when running Refund order" and "When running Start supplier sync", where 0.4.33 said "when running refund order" and "When running startsuppliersync".
+- **`propose_change` and `propose_bundle`** write JSON-shaped content for a `.yaml`/`.yml` file as YAML, and their answers gain `as_yaml` (experimental): a sentence for each such file. YAML content is saved as sent, as before.
+- **The answers of `propose_patch`, `propose_change`, `propose_bundle` and `learn_run`** gain `stops_more` (experimental), only when it isn't empty: at most 12 sentences, then "… and N more.". `stability/mcp.txt` lists both keys as experimental.
+- **`GET /api/draft/saves`** gains `stops_more`, a list of sentences beside `lets_through`, on a reviewer's view (`?draft=`) too. A save with corrections has its `summary` worked out from the whole save, and `first_summary` holds the first try's subject.
+- **A `propose_bundle` save's commit message** (and History's line) says what changed, not "N files: …".
+- **`summary`'s History line** ends with what its reader reads: a person's own AI, and their page's `summary`, are told their branch and how many saves aren't published. Its first sentences are unchanged, and so is the line for every other caller.
+- **`initialize`**'s instructions, to an AI that may suggest, gain three sentences on where a guardrail goes and `stops_more`.
 - **Sources' words with no source yet** are "none yet · 9 entities without data" (`/api/summary`'s `build`, and `summary`'s "At a glance" line); "none yet" when there are no entities without data. The chat card reads a step's count from the first number in its words.
 
 ### Checks whose answer changes
@@ -107,6 +160,8 @@ None. Every pinned verdict holds.
 - There is no command and no library call for them yet: the owner sets them on the page (`lorefile serve`).
 - In a workspace folder inside a git repository that keeps `.lorefile/` itself, the workspace's own files (house rules, the team's log, branch records) are read beside `team.json`, which moves into the git folder when the first person is added: rules set before that are no longer read. Set them again after adding people.
 - Links, Logic and Guardrails say their badge's number in Notes beside the page (Look at, in this step), not at its top. People's badge adds three things (pairs that may be one person, what someone who left still owns, owners written another way), and no line on its page says that number.
+- A single suggestion's review (Agents › Review) says what lets more through, as before, but not yet what now stops: `stops_more` is on the Publish screen and in a save's answer.
+- `stops_more` is read from each action's check as `check_plan` plans it. A stricter rule written in place of a looser one under the same id is not said, as `lets_through` doesn't say a looser one.
 
 ## 0.4.33 (2026-12-22)
 

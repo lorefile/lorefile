@@ -679,18 +679,7 @@ const SAVE_CHANGES: usize = 50;
 /// rest as one line each. Each group is capped at `SAVE_CHANGES`.
 pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str, bases: bool) -> Result<Json, String> {
     let s = all.iter().find(|s| s.id == id).ok_or_else(|| format!("There is no save {} on this branch.", id))?;
-    let last = s.commits.last().cloned().unwrap_or_else(|| d.tip.clone());
-    let at = |rev: &str| -> Result<crate::loader::Overrides, String> {
-        let texts = repo.read(rev, &s.files)?;
-        let mut ov = d.overrides();
-        for f in &s.files {
-            ov.insert(f.clone(), texts.get(f).cloned().flatten());
-        }
-        Ok(ov)
-    };
-    let (before, after) = (at(&s.before)?, at(&last)?);
-    let compile = |ov: &crate::loader::Overrides| if bases { crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, ov)) } else { crate::edit::check_many(&main.dir, ov) }.map_err(|e| format!("{:#}", e));
-    let ((b, _), (a, report)) = (compile(&before)?, compile(&after)?);
+    let ((b, _), (a, report)) = save_pair(main, repo, d, s, bases)?;
     let (shared_a, shared_b) = (a.shared_all(), b.shared_all());
     let w197: HashMap<String, String> = report.diags.iter().filter(|x| x.code == "W197").filter_map(|x| x.subject.as_ref().map(|s| (s.name.clone(), x.message.clone()))).collect();
     let (mut shared, mut rest) = (Vec::new(), Vec::new());
@@ -711,6 +700,58 @@ pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &
     shared.truncate(SAVE_CHANGES);
     rest.truncate(SAVE_CHANGES);
     Ok(json!({ "id": s.id, "n": s.n, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) }))
+}
+
+/// A space compiled, and its check.
+type Compiled = (crate::ontology::Ontology, crate::validate::Report);
+
+/// One save's files as they were just before it and just after its last correction, each laid over the rest of the
+/// branch and compiled: what `save_changes` and `save_headline` compare. `bases`: read the person's branch of each
+/// space this one builds on (their own view), or each as it is live (a reviewer's).
+fn save_pair(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, s: &Save, bases: bool) -> Result<(Compiled, Compiled), String> {
+    let last = s.commits.last().cloned().unwrap_or_else(|| d.tip.clone());
+    let at = |rev: &str| -> Result<crate::loader::Overrides, String> {
+        let texts = repo.read(rev, &s.files)?;
+        let mut ov = d.overrides();
+        for f in &s.files {
+            ov.insert(f.clone(), texts.get(f).cloned().flatten());
+        }
+        Ok(ov)
+    };
+    let (before, after) = (at(&s.before)?, at(&last)?);
+    let compile = |ov: &crate::loader::Overrides| if bases { crate::compose::on_branch(&d.id, || crate::edit::check_many(&main.dir, ov)) } else { crate::edit::check_many(&main.dir, ov) }.map_err(|e| format!("{:#}", e));
+    Ok((compile(&before)?, compile(&after)?))
+}
+
+/// The headlines worked out for corrected saves, by the space's folder, the branch, the save, main's state and the
+/// branch's tips (`save_headline`): another save, or main moving, is another key.
+type HeadlineKey = (std::path::PathBuf, String, String, crate::spaces::Fingerprint);
+
+static HEADLINES: std::sync::LazyLock<std::sync::Mutex<HashMap<HeadlineKey, Option<String>>>> = std::sync::LazyLock::new(Default::default);
+
+/// The most headlines kept, for every space in the process together: past it they are all let go, and worked out again.
+const MOST_HEADLINES: usize = 512;
+
+/// What a corrected save does as a whole, for its card (0.4.34): its files just before it against just after its
+/// last correction (`save_pair`), in `review::save_words`'s words. Its first commit's subject says what the first try
+/// did, and each correction's only what it changed. `None` when it can't be worked out, or says nothing: the card keeps
+/// the subject. Worked out once while the branch's tip stays the same, so the Publish screen stays light.
+pub fn save_headline(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, s: &Save, bases: bool) -> Option<String> {
+    let tips = if bases { format!("{}{}", d.tip, crate::compose::branch_tips(&main.dir, &d.id)) } else { format!("{}:live", d.tip) };
+    let key: HeadlineKey = (main.dir.clone(), format!("{}#{}", d.branch, s.id), tips, main.fp);
+    if let Some(h) = HEADLINES.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return h.clone();
+    }
+    let said = save_pair(main, repo, d, s, bases).ok().and_then(|((b, _), (a, _))| {
+        let w = crate::review::save_words(&b, &a, &crate::review::compare_whole(&b, &a));
+        (!w.is_empty()).then_some(w)
+    });
+    let mut kept = HEADLINES.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() >= MOST_HEADLINES {
+        kept.clear();
+    }
+    kept.insert(key, said.clone());
+    said
 }
 
 /// A person's view the page or their AI kept (`view`, `keep_page_view`), by the space's folder, the branch
