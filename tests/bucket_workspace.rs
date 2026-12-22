@@ -201,3 +201,35 @@ fn a_key_making_key_made_on_one_server_works_on_another_and_its_revoke_holds() {
     let log = String::from_utf8(b.files()[&format!("acme/{}", at)].clone()).unwrap();
     assert!(log.contains("made the key-making key onboarding, for globex") && log.contains("revoked the key-making key onboarding, for globex"), "{}", log);
 }
+
+/// House rules (0.4.34) are a workspace file of their own: set on one server's page, from any space, they are in the
+/// bucket before the answer leaves, under the first space by their plain name, and a server that was running already
+/// gives them to its AIs when they connect. A suggestion an AI makes on one server is decided on the other.
+#[test]
+fn house_rules_set_on_one_server_reach_the_ais_of_another() {
+    let (b, s) = (StandIn::start(), scratch("ws-rules"));
+    let place = place(&b);
+    restaurant(&s.join("a/acme"));
+    let a = Server::start(&s.join("a"), &place);
+    let (st, j) = a.page("/api/spaces", "Dana", json!({ "name": "globex" }));
+    assert_eq!(st, 200, "{}", j);
+    let bb = Server::start(&s.join("b"), &place);
+    let (st, j) = a.page("/s/globex/api/house-rules", "Dana", json!({ "rules": ["One space per customer."] }));
+    assert_eq!(st, 200, "{}", j);
+    let first = current(&b, "acme/current.json");
+    let at = first["files"]["workspace-house-rules.json"].as_str().unwrap_or_else(|| panic!("not in the bucket: {}", first)).to_string();
+    assert!(String::from_utf8(b.files()[&format!("acme/{}", at)].clone()).unwrap().contains("One space per customer."));
+    let told = |srv: &Server| {
+        let (_, r) = srv.http("POST", "/mcp", &[("Authorization", &format!("Bearer {}", AGENT)), ("Accept", "application/json, text/event-stream")], Some(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
+        r["result"]["instructions"].as_str().unwrap_or("").to_string()
+    };
+    wait_for("the other server's AIs to read the house rule", || told(&bb).contains("1. One space per customer."));
+    // an AI's suggestion on the other server waits in the bucket, and the owner adds it on the first
+    let (st, r) = bb.tool(AGENT, "propose_patch", json!({ "op": "suggest_house_rule", "rule": "Keep acme generic.", "reason": "said twice" }));
+    assert_eq!(st, 200, "{}", r);
+    let id = serde_json::from_str::<Json>(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or_else(|_| panic!("{}", r))["suggested"].as_str().unwrap().to_string();
+    wait_for("the first server to list the suggestion", || a.get("/api/house-rules", "Dana")["suggested"].as_array().is_some_and(|s| s.iter().any(|x| x["id"] == id.as_str())));
+    let (st, j) = a.page("/api/house-rules/suggested/add", "Dana", json!({ "id": id }));
+    assert_eq!(st, 200, "{}", j);
+    wait_for("the other server's AIs to read the added rule", || told(&bb).contains("2. Keep acme generic."));
+}

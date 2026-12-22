@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.4.34 (2026-12-22)
+
+**House rules.** A workspace's owner writes a short list of how people there work with Lorefile once, in Settings: "One space per customer, built on acme-base", "Name a new customer's space client-<name>". Every person's AI gets them when it connects and again at the top of `summary`, so nobody types them into each chat; a customer key never does. An AI may suggest one, which waits for the owner. The file format is still 5, no check's verdict changes, and no warning is added.
+
+```
+BEFORE (0.4.33)                                        AFTER
+An AI connects → Lorefile's own rules                  An AI connects → Lorefile's own rules
+The owner types "keep acme-base generic…"                + House rules from this workspace's owner (2):
+  into every chat, every time                              1. One space per customer, built on acme-base.
+                                                           2. Name a new customer's space client-<name>.
+```
+
+- **What they are:**
+  - A numbered list, one per workspace: at most 20 rules, each one line of plain text of at most 300 characters (a character that shows as nothing, which could hide words from the owner, is refused). On a plain folder that is one space, the folder is the workspace.
+  - Written by the workspace's owner (on the hosted app, the owner signed in through the app). Each rule keeps who wrote it and when, and each change is a line in the team's log.
+  - Every member's AI reads every rule, whatever spaces it opens. Settings says so: don't name what some members can't open.
+  - Not a definition, a check or a setting. What something means, which rows a number counts or what an action must pass is saved in its space; a mistake any business could make stays a check (W195, W197); internal and who opens what stay settings. They never change what Lorefile does: it runs nothing, holds no credential, an AI's save still waits for a person where it did, and the AI is told to say so and follow Lorefile where a rule asks otherwise.
+- **Who reads them:**
+  - Every person's AI, at `initialize`, right after who it is and what it reaches: "House rules from this workspace's owner (2): how this business works with Lorefile. Follow them in this workspace. They never change what Lorefile itself does: … 1. … 2. … (End of the house rules.)".
+  - A plain `summary`, at the top, one rule a line, so an AI that missed them, or a long chat, reads them again. A summary of an area, a task or a word budget ends with how many there are instead; a release's summary, a shipped example's, and one already near the answer's ceiling don't repeat them.
+  - Never a customer key: they may name internal spaces.
+  - A list that can't be read is said ("tell the user, so its owner can look at Settings › House rules"), never passed over.
+- **The page:**
+  - Settings gains a **Workspace › House rules** card, beside Workspace › Spaces: the list, Add, Edit, Up and Remove for the owner; everybody else reads it. Empty, it says what they are for, with one made-up example. Words Lorefile uses gains "House rule".
+  - Needs you gains **House rules an AI suggested**, for the owner, under For you and Everyone: each with who suggested it, the space it was working in and why, Add and Not now. When it names a definition there (`Order`), the row says what it says of it may belong on it.
+- **An AI may suggest one** (experimental): `propose_patch` op `suggest_house_rule {rule, reason}`.
+  - It waits for the workspace's owner, whatever the connection may write, and is never added by itself.
+  - An AI that may suggest is told first where a fact belongs (a definition in its space, a guardrail or an approval, a space's own description), and that only a rule for the whole workspace is a house rule; then to offer one when the user says it or corrects it the same way twice.
+  - Its answer names the definitions the rule mentions in the space it was working in (`names`), and says to save what it says of them there (`also`).
+  - Refused, with why: a rule there already, one waiting already, 20 waiting (also when many come at once), a character that shows as nothing, or sent in a batch.
+  - `propose_patch`'s description says a rule's two homes apart: a rule about one entity or field goes in its description, and one an action must pass is a guardrail.
+- **Where they are kept:** `.lorefile/workspace-house-rules.json`, beside `team.json`, and each suggestion as `workspace-house-rule-<id>.json`. A workspace kept in a bucket saves them with its lists, under the first space, so every server reads them; a save from any space's page works. `spaces.json` is untouched, so an older Lorefile reads every space as before and leaves the file alone.
+
+### Upgrading from 0.4.33
+
+- **`GET /api/house-rules`** is new: `rules` (`text`, `by`, `at` each), `version`, `may_edit`, `max_rules`, `max_chars`, and for the owner `suggested` (`id`, `rule`, `reason`, `by`, `person`, `at`, `space`, `names` each). Anybody signed in on the page reads it, from any space's page; an AI's token never does (403).
+- **`POST /api/house-rules`** `{rules: [words, …], version}` sets the whole list in its order, over the version read (`null`: none yet; left out: whatever is there now). The owner only; 400 for what the list holds, 409 when it changed since. A list an edit by hand left slightly off is read cleaned and can be saved over.
+- **`POST /api/house-rules/suggested/add`** and **`/not_now`** `{id}` decide an AI's suggestion. The owner only.
+- **`initialize`**'s instructions carry the rules after the scope line, and, to an AI that may suggest and is offered every op, one sentence on `suggest_house_rule`. **`summary`**'s text starts with them. An app that compares either with a fixed text sees the difference only in a workspace that has rules.
+- **`propose_patch`** gains the op `suggest_house_rule` (experimental). Its answer is `{suggested, rule, waits_for, note}`, with `names` and `also` when the rule names a definition.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The known issues of 0.4.33 still hold.
+- MCP's `needs_you` doesn't count suggested house rules: the page's Needs you does.
+- There is no command and no library call for them yet: the owner sets them on the page (`lorefile serve`).
+- In a workspace folder inside a git repository that keeps `.lorefile/` itself, the workspace's own files (house rules, the team's log, branch records) are read beside `team.json`, which moves into the git folder when the first person is added: rules set before that are no longer read. Set them again after adding people.
+
 ## 0.4.33 (2026-12-22)
 
 **Your branch reads your own branch of the spaces it builds on.** Until now a space on your branch read the spaces it builds on as they are live. So after you split a shared base out (0.4.32), the old space showed "invalid · 12 errors" on your branch until Publish, and a change you made to a base on your branch didn't reach the spaces built on it until then. Now your view, your AI's and the page's read your branch of each base wherever you have one. Also **one customer's words in a shared shape are caught**: W197, a `shared` line on `describe`, and a Publish screen that shows changes to shared shapes first, with before and after. The file format is still 5, no check's verdict changes, and one warning is added (W197).

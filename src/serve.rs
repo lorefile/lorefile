@@ -642,7 +642,8 @@ fn space_write(path: &str) -> bool {
     if path.starts_with("/api/structure") {
         return false;
     }
-    let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers", "/api/workspace"];
+    // the house rules are the workspace's: changed from any space's page, an archived one's too (0.4.34)
+    let own = ["/api/tokens", "/api/team", "/api/oauth/connections", "/api/oauth/callers", "/api/workspace", "/api/house-rules"];
     !(own.iter().any(|p| path == *p || path.starts_with(&format!("{}/", p))) || matches!(path, "/api/login" | "/api/logout" | "/api/auth/reveal" | "/api/spaces" | "/api/examples/add" | "/mcp" | "/api/flags"))
 }
 
@@ -5241,6 +5242,70 @@ fn owner_name(req: &Asked, body: &Json) -> String {
     }
 }
 
+/// Settings › House rules (0.4.34): `GET /api/house-rules` gives the workspace's house rules to anybody signed in here
+/// (every member's AI reads them), and to its owner what AIs suggested; `POST /api/house-rules` `{rules: [words, …],
+/// version}` sets the whole list in its order, over the version read; `POST /api/house-rules/suggested/add` and
+/// `/not_now` `{id}` decide an AI's suggestion. Only the workspace's owner, or whoever owns every space as the owner
+/// does (an app's own sign-in passes its owner so, 0.4.32), changes them. An AI's token never reaches this route.
+fn house_rules_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
+    // an AI's token, where the page lets one through (a server with nobody to sign in): an AI reads the rules when it
+    // connects, never here, and never what other AIs suggested (the 0.4.34 security review, N1)
+    if !matches!(req.me, Me::Host(_)) && bearer(req).is_some_and(|t| !ctx.token.as_deref().is_some_and(|want| same_token(&t, want))) {
+        return json_response_private(403, &json!({ "error": "An AI reads the house rules when it connects, and at the top of summary: this route is the page's." }));
+    }
+    let owner = matches!(req.me, Me::Owner | Me::Nobody) || req.reach(ctx).owns_every_space();
+    let root = &ctx.root;
+    let listing = || {
+        let mut j = match crate::house_rules::read(root) {
+            Ok((r, v)) => json!({ "rules": r.rules, "version": v }),
+            // why, to the owner, who can fix it; never a server's path to anybody else (security review, N4)
+            Err(e) if owner => json!({ "rules": [], "version": null, "error": e }),
+            Err(_) => json!({ "rules": [], "version": null, "error": "The house rules can't be read right now: the workspace's owner sees why here." }),
+        };
+        j["may_edit"] = json!(owner);
+        j["max_rules"] = json!(crate::house_rules::MAX_RULES);
+        j["max_chars"] = json!(crate::house_rules::MAX_CHARS);
+        if owner {
+            j["suggested"] = json!(crate::house_rules::suggested(root).iter().map(|s| s.json()).collect::<Vec<_>>());
+        }
+        j
+    };
+    let done = |r: Result<String, String>| match r {
+        Ok(said) => {
+            ctx.changes.other();
+            let mut j = listing();
+            j["ok"] = json!(true);
+            j["said"] = json!(said);
+            json_response_private(200, &j)
+        }
+        Err(e) => json_response_private(crate::house_rules::status_of(&e), &json!({ "error": e })),
+    };
+    match method {
+        Method::Get if path == "/api/house-rules" => json_response_private(200, &listing()),
+        Method::Get => json_response(404, &json!({ "error": "not found" })),
+        Method::Post if !owner => json_response_private(403, &json!({ "error": "Only the workspace's owner changes the house rules, and adds or sets aside what an AI suggested." })),
+        Method::Post if !write_allowed(req) => json_response_private(403, &json!({ "error": WRITE_REFUSED })),
+        Method::Post if path == "/api/house-rules" => {
+            let Some(list) = body.get("rules").and_then(|r| r.as_array()) else {
+                return json_response_private(400, &json!({ "error": "rules is the whole list, in order: [\"One space per customer.\", …]" }));
+            };
+            let Some(texts) = list.iter().map(|t| t.as_str().map(str::to_string)).collect::<Option<Vec<String>>>() else {
+                return json_response_private(400, &json!({ "error": "each house rule is a line of text" }));
+            };
+            // the version read: absent, the list as it is now; null, there must be none yet
+            let was = match body.get("version") {
+                None => None,
+                Some(Json::Null) => Some(None),
+                Some(Json::String(v)) => Some(Some(v.as_str())),
+                Some(_) => return json_response_private(400, &json!({ "error": "version is the one GET /api/house-rules gave, or null when there are none yet" })),
+            };
+            done(crate::house_rules::set(root, &texts, &owner_name(req, body), was))
+        }
+        Method::Post if path == "/api/house-rules/suggested/add" || path == "/api/house-rules/suggested/not_now" => done(crate::house_rules::decide(root, str_field(body, "id"), path.ends_with("/add"), &owner_name(req, body))),
+        _ => json_response(404, &json!({ "error": "not found" })),
+    }
+}
+
 /// Settings › Team's note when a person is given a space without a base it builds on (customer keys, Part 4.2):
 /// "Priya will also read 36 definitions from customer-base, through customer-globex." None for somebody who opens every
 /// space.
@@ -6622,6 +6687,11 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // Settings › Workspace › Spaces (Part 14): each space, what builds on it, Archive and Restore, for the owner
     if path == "/api/workspace/spaces" || path.starts_with("/api/workspace/spaces/") {
         return workspace_spaces(req, reg, ctx, &method, &path, &body);
+    }
+
+    // Settings › House rules (0.4.34): read by everybody signed in, changed by the workspace's owner
+    if path == "/api/house-rules" || path.starts_with("/api/house-rules/") {
+        return house_rules_api(req, ctx, &method, &path, &body);
     }
 
     // Settings › Team (#108)

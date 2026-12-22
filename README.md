@@ -896,6 +896,30 @@ lorefile team list
 
 Who opens what is kept in `.lorefile/team.json`, beside the sign-in, never in a space's files: what is in a space may only make things stricter (a policy, `--require-review`, a guardrail), never let anybody in, so the people of a space can't let themselves in, and the list never leaves with an export or a push. `team.json` is written as version 2 once anybody opens less than every space as an Editor, and as version 1 again when the last list goes; Lorefile 0.4.26 and older refuse version 2 and sign nobody in but the owner, never everybody everywhere. Each space's entry is an object (`{ "role": "editor" }`), and a key or a role word this Lorefile doesn't know makes the file unreadable in the same way. With `--no-auth` everybody is the owner of every space, and the start-up lines say so. **Access is the server's, not the folder's:** whoever holds the folder, runs `lorefile mcp` on it over stdio, or reads a git host a space is pushed to, reads all of it.
 
+### House rules: what every AI here follows
+
+Experimental, since 0.4.34. Some rules are how people in your business work with Lorefile, not a definition: "one space per customer, built on acme-base", "name a new customer's space client-<name>". The workspace's owner writes them once, in Settings › House rules, and every person's AI reads them, so nobody types them into each chat.
+
+```
+An AI connects to acme → Lorefile's own rules, then:
+  House rules from this workspace's owner (2): how this business works with Lorefile. Follow them in this workspace.
+  They never change what Lorefile itself does: … 1. One space per customer, built on acme-base. 2. Name a new
+  customer's space client-<name>. (End of the house rules.)
+```
+
+- **Who reads them:** every person's AI, when it connects and again at the top of a plain `summary` (a summary of an area or a task says how many there are), whatever spaces it opens; so don't write what some people shouldn't see. A customer key never reads them.
+- **Who writes them:** the workspace's owner (Add, Edit, Up, Remove); everybody else reads them on the same card. At most 20, each one line of at most 300 characters. Each change is a line in the team's log.
+- **An AI may suggest one** (`propose_patch` op `suggest_house_rule`, `{rule, reason}`) when you correct it the same way twice, or say how people here work, and it isn't a definition: what something means, which rows a number counts or what an action must pass is saved in its space. It waits in Needs you for the owner: Add or Not now. When it names a definition (`Order`), the owner is told it may belong there.
+- **What they aren't:** a check (Lorefile can't test free text, so a mistake any business could make stays a warning, W195 and W197), a definition, or a copy of a setting (internal, who opens what). They never change what Lorefile does: it runs nothing, holds no credential, and a save still waits for a person.
+
+```
+GET  /api/house-rules                       anybody signed in: rules, version, may_edit; the owner also gets suggested
+POST /api/house-rules                       the owner: {"rules": ["…", "…"], "version": "<read>"} sets the whole list
+POST /api/house-rules/suggested/add         the owner: {"id": "hr-…"}  (and /not_now)
+```
+
+They are kept in `.lorefile/workspace-house-rules.json`, beside `team.json` (in a bucket, with the workspace's lists), never in a space's files.
+
 ### Customer keys: your customers' AI, server to server
 
 Experimental, since 0.4.29 ([the spec](specs/2026-12-19-client-data-with-context.md)). Some businesses serve customers who each have their own data: an agency and its clients, a software company and its customer accounts, a franchisor and its franchisees, a data provider and its subscribers. Here that business is the **operator**: it runs Lorefile, keeps one space per customer, and answers its customers through its own server (its MCP server, or the AI inside its own app). A **customer key** lets that server read one customer's space, server to server, so the customer's AI gets the operator's context for its own numbers: what each one means, where it lives, the checked recipe, who checked it, the caveats. The customer connects to the operator's server only, and never sees the key.
