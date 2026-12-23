@@ -90,7 +90,7 @@ fn http_as_sent(port: u16, method: &str, path: &str, headers: &[(&str, &str)], b
     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     // a long answer (the tool list, over 32 KB) comes chunked, as HTTP/1.1 allows
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(body) } else { body.to_string() };
+    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(&bytes) } else { body.to_string() };
     (status, head.to_string(), body)
 }
 
@@ -107,17 +107,22 @@ fn page_cookie(port: u16) -> String {
     line.split_once(':').unwrap().1.trim().split(';').next().unwrap().to_string()
 }
 
-fn dechunk(body: &str) -> String {
-    let (mut out, mut rest) = (String::new(), body);
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+/// The body of a chunked reply, put back together from the reply's raw bytes. The chunks are joined as
+/// bytes before they are read as text, so a chunk that ends inside a character (a long answer with "…"
+/// or "·" in it) never breaks the text.
+fn dechunk(reply: &[u8]) -> String {
+    let start = reply.windows(4).position(|w| w == b"\r\n\r\n").map_or(reply.len(), |i| i + 4);
+    let (mut out, mut rest) = (Vec::new(), &reply[start..]);
+    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+        let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+        let after = &rest[i + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// What an MCP client sends with every message.
