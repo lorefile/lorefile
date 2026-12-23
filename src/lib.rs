@@ -155,6 +155,7 @@ mod branch;
 mod bucket;
 mod bundle;
 mod card;
+mod clash;
 mod compose;
 mod data;
 mod decide;

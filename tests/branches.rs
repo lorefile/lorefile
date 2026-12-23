@@ -96,21 +96,26 @@ fn http(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: Opt
     let raw = String::from_utf8_lossy(&bytes).into_owned();
     let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    let rest = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(rest) } else { rest.to_string() };
+    let rest = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(&bytes) } else { rest.to_string() };
     (status, serde_json::from_str(&rest).unwrap_or(Json::String(rest)), head.to_string())
 }
 
-fn dechunk(body: &str) -> String {
-    let (mut out, mut rest) = (String::new(), body);
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+/// The body of a chunked reply, put back together from the reply's raw bytes. The chunks are joined as
+/// bytes before they are read as text, so a chunk that ends inside a character (a long answer with "…"
+/// or "·" in it) never breaks the text.
+fn dechunk(reply: &[u8]) -> String {
+    let start = reply.windows(4).position(|w| w == b"\r\n\r\n").map_or(reply.len(), |i| i + 4);
+    let (mut out, mut rest) = (Vec::new(), &reply[start..]);
+    while let Some(i) = rest.windows(2).position(|w| w == b"\r\n") {
+        let n = usize::from_str_radix(String::from_utf8_lossy(&rest[..i]).trim(), 16).unwrap_or(0);
+        let after = &rest[i + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// A write from the page: `X-Lorefile: page` and the person's name in the header.

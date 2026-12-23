@@ -505,6 +505,127 @@ fn a_saves_stops_more_never_names_what_is_private_to_a_caller_who_does_not_see_i
     }
 }
 
+/// 0.4.35: what a save may contradict never names what is private to a caller who doesn't see it. A kind of the private
+/// Patron (Sponsor) quotes no parent (`parent_says`); a new description of `Engagement.hours` lists the shown guardrail
+/// EN-001, whose words name hours (then an action and a metric that do), but neither Patron's own `hours` field nor the
+/// private guardrail EN-009 (`see_also`).
+/// Asked with include_private by a caller that may (stdio), both are said, rules first, each private one tagged.
+#[test]
+fn what_a_save_may_contradict_never_names_what_is_private_to_a_caller_who_does_not_see_it() {
+    for asked in [false, true] {
+        let (_s, dir) = Scratch::fixture("clash");
+        fs::write(dir.join("types/sponsor.yaml"), "entity: Sponsor\nextends: Patron\ndescription: Someone who pays upfront.\n").unwrap();
+        let patron = fs::read_to_string(dir.join("types/patron.yaml")).unwrap().replace("  vetted:", "  hours: { type: number, description: Hours a patron may book each week. }\n  vetted:");
+        fs::write(dir.join("types/patron.yaml"), patron).unwrap();
+        let rules = fs::read_to_string(dir.join("constraints.yaml")).unwrap().replace("    rule: engagement.hours > 0\n", "    rule: engagement.hours > 0\n    rationale: Logged hours are never below zero.\n").replace("    rule: engagement.hourly_secret < 500\n", "    rule: engagement.hourly_secret < 500\n    rationale: Past the cap the hours need a partner's yes.\n");
+        fs::write(dir.join("constraints.yaml"), rules).unwrap();
+        let mut kind = json!({ "op": "set_type_description", "type": "Sponsor", "text": "Someone who pays before the work starts.", "reason": "r" });
+        let mut field = json!({ "op": "set_property_description", "type": "Engagement", "property": "hours", "text": "Hours worked, as the timesheet says.", "reason": "r" });
+        if asked {
+            kind["include_private"] = json!(true);
+            field["include_private"] = json!(true);
+        }
+        let r = tools(&dir, true, &[("propose_patch", kind), ("propose_patch", field)]);
+        let (a, b): (Json, Json) = (serde_json::from_str(&answer(&r[0])).unwrap_or_else(|_| panic!("{}", r[0])), serde_json::from_str(&answer(&r[1])).unwrap_or_else(|_| panic!("{}", r[1])));
+        let seen: Vec<&str> = b["see_also"].as_array().unwrap_or_else(|| panic!("no see_also: {}", b)).iter().map(|i| i["item"].as_str().unwrap()).collect();
+        if asked {
+            assert_eq!(a["parent_says"][0]["entity"], "Patron", "{}", a);
+            assert!(a["parent_says"][0]["says"].as_str().unwrap().contains("Someone who pays for the work."), "{}", a);
+            // rules first: the two guardrails' words, then the field of the same name; each private one tagged, as `search`
+            // tags them (0.4.35 review)
+            assert_eq!(seen, vec!["guardrail EN-001", "guardrail EN-009", "Patron.hours"], "{}", b);
+            assert!(b["see_also"][0].get("private").is_none() && b["see_also"][1]["private"].is_string() && b["see_also"][2]["private"].is_string(), "{}", b);
+            assert!(a["parent_says"][0]["private"].is_string(), "{}", a);
+            continue;
+        }
+        let all = format!("{}{}", r[0], r[1]);
+        assert!(leaks(&all).is_empty(), "shows {:?}: {}", leaks(&all), all);
+        assert!(a.get("parent_says").is_none() && !a["note"].as_str().unwrap_or("").contains("parent_says"), "{}", a);
+        for hidden in ["Someone who pays for the work", "Hours a patron may book", "EN-009", "partner's yes"] {
+            assert!(!all.contains(hidden), "shows {}: {}", hidden, all);
+        }
+        // what it may read is still said: a shown guardrail's words, then other descriptions
+        assert_eq!(seen, vec!["guardrail EN-001", "action log_hours", "metric hours_logged"], "{}", b);
+        assert_eq!(b["see_also"][0]["says"], "Logged hours are never below zero.", "{}", b);
+    }
+}
+
+/// A space whose private field set `perks` (`gym_pass`) is included by the public entities Perkful and Visitor, with a
+/// public field set `contact` that has one private field (`home_address`), and a public Badge whose words name the gym
+/// pass.
+fn perks_space(tag: &str) -> (Scratch, PathBuf) {
+    let s = Scratch::new(tag);
+    let top = s.write(&[
+        ("acme/ontology.yaml", "name: acme\nversion: 0.1.0\nformat: 5\ndescription: Acme's staff.\n"),
+        (
+            "acme/fields/sets.yaml",
+            "field_sets:\n  - field_set: perks\n    description: What staff get on top of pay.\n    private: true\n    properties:\n      gym_pass: { type: boolean, description: GXPRIVGYM the gym pass a member carries. }\n  - field_set: contact\n    description: How to reach someone.\n    properties:\n      phone: { type: string, description: A phone number. }\n      home_address: { type: string, description: GXPRIVHOME where they live., private: true }\n",
+        ),
+        ("acme/types/perkful.yaml", "entity: Perkful\ndescription: A member of staff.\nproperties:\n  perkful_id: { type: string, key: true, description: The id. }\nincludes: [perks, contact]\n"),
+        ("acme/types/visitor.yaml", "entity: Visitor\ndescription: Someone who visits.\nproperties:\n  visitor_id: { type: string, key: true, description: The id. }\nincludes: [perks]\n"),
+        ("acme/types/badge.yaml", "entity: Badge\ndescription: What a member of staff wears. Every badge prints the gym pass on its back.\nproperties:\n  badge_id: { type: string, key: true, description: The id. }\n"),
+    ]);
+    (s, top.join("acme"))
+}
+
+/// 0.4.35: a private field set's fields are private on every entity that includes it, so they never show through
+/// one. Before, `PrivateSet` marked such a copy private only when the field set's own field said so: a caller who may
+/// not read private items saw `gym_pass` and its words in `describe Perkful`, `search` found Perkful by it, and a
+/// save naming the gym pass in Perkful's words listed Badge as a rule about `gym_pass`. A caller who may read private
+/// items sees all of it, each copy tagged; a public field set with one private field works as before.
+#[test]
+fn a_private_field_sets_fields_never_show_through_the_entities_that_include_it() {
+    let props = |j: &Json| -> Vec<(String, Option<String>)> { j["properties"].as_array().unwrap_or_else(|| panic!("{}", j)).iter().map(|p| (p["name"].as_str().unwrap().to_string(), p["private"].as_str().map(str::to_string))).collect() };
+    let save = |asked: bool| {
+        let mut a = json!({ "op": "set_type_description", "type": "Perkful", "text": "A member of staff; the gym pass comes with the job.", "reason": "r" });
+        if asked {
+            a["include_private"] = json!(true);
+        }
+        a
+    };
+
+    // a caller who may not read private items
+    let (_s, dir) = perks_space("perks-hidden");
+    let r = tools(&dir, true, &[("describe", json!({ "name": "Perkful" })), ("describe", json!({ "name": "Visitor" })), ("search", json!({ "query": "gym_pass" })), ("can_answer", json!({ "question": "who has a gym pass?" })), ("propose_patch", save(false))]);
+    let perkful: Json = serde_json::from_str(&answer(&r[0])).unwrap_or_else(|_| panic!("{}", r[0]));
+    assert_eq!(props(&perkful), vec![("perkful_id".to_string(), None), ("phone".to_string(), None)], "{}", perkful);
+    assert_eq!(perkful["includes"], json!(["contact"]), "{}", perkful);
+    let visitor: Json = serde_json::from_str(&answer(&r[1])).unwrap_or_else(|_| panic!("{}", r[1]));
+    assert_eq!(props(&visitor), vec![("visitor_id".to_string(), None)], "{}", visitor);
+    assert!(answer(&r[2]).starts_with("No matches for 'gym_pass'"), "{}", r[2]);
+    let saved: Json = serde_json::from_str(&answer(&r[4])).unwrap_or_else(|_| panic!("{}", r[4]));
+    assert_eq!(saved["ok"], true, "{}", saved);
+    assert!(saved.get("see_also").is_none() && !saved["note"].as_str().unwrap_or("").contains("see_also"), "{}", saved);
+    // the search's answer says the caller's own word back; nothing else names the field, its set or their words
+    let all = format!("{}{}{}{}", r[0], r[1], r[3], r[4]);
+    for hidden in ["gym_pass", "GXPRIVGYM", "perks", "home_address", "GXPRIVHOME"] {
+        assert!(!all.contains(hidden), "shows {}: {}", hidden, all);
+    }
+
+    // a caller who may read them (stdio, asking with include_private): all of it, each private copy tagged
+    let (_s2, dir) = perks_space("perks-shown");
+    let r = tools(&dir, true, &[("describe", json!({ "name": "Perkful", "include_private": true })), ("search", json!({ "query": "gym_pass", "include_private": true })), ("propose_patch", save(true))]);
+    let perkful: Json = serde_json::from_str(&answer(&r[0])).unwrap_or_else(|_| panic!("{}", r[0]));
+    assert_eq!(
+        props(&perkful),
+        vec![
+            ("perkful_id".to_string(), None),
+            ("gym_pass".to_string(), Some("private, because the field set perks is".to_string())),
+            ("phone".to_string(), None),
+            ("home_address".to_string(), Some("private, because contact.home_address is".to_string())),
+        ],
+        "{}",
+        perkful
+    );
+    assert!(answer(&r[0]).contains("GXPRIVGYM") && answer(&r[0]).contains("GXPRIVHOME"), "{}", r[0]);
+    let found: Json = serde_json::from_str(&answer(&r[1])).unwrap_or_else(|_| panic!("{}", r[1]));
+    let names: Vec<&str> = found.as_array().unwrap_or_else(|| panic!("{}", found)).iter().map(|h| h["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"Perkful") && names.contains(&"perks"), "{}", found);
+    let saved: Json = serde_json::from_str(&answer(&r[2])).unwrap_or_else(|_| panic!("{}", r[2]));
+    let seen: Vec<(&str, Option<&str>)> = saved["see_also"].as_array().unwrap_or_else(|| panic!("no see_also: {}", saved)).iter().map(|i| (i["item"].as_str().unwrap(), i["private"].as_str())).collect();
+    assert_eq!(seen, vec![("perks.gym_pass", Some("private, because the field set perks is")), ("Badge", None)], "{}", saved);
+}
+
 #[test]
 fn propose_patch_and_propose_change_refuse_a_private_definition_and_turning_private_off_waits_for_a_person() {
     let (_s, dir) = Scratch::fixture("held");

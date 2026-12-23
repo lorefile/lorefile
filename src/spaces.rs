@@ -411,6 +411,12 @@ impl Writer<'_> {
     }
 }
 
+/// A space of yours whose folder is gone: deleted while a server holds it. A shipped one, or one kept in a store, has no
+/// folder of its own to look at.
+fn gone(s: &Space) -> bool {
+    !s.builtin && !s.dir.exists() && !crate::store::is_bound(&s.dir)
+}
+
 pub struct Registry {
     pub root: PathBuf,
     /// True when `root` itself is an ontology folder (one space, no creating).
@@ -970,6 +976,9 @@ impl Registry {
     /// A space's slot, made on first use: hold the registry's lock for this only, then read or
     /// write the space through the slot with the lock let go.
     pub fn slot(&mut self, id: &str) -> Result<Arc<Slot>> {
+        // a space whose folder is gone (deleted from the command line or the library) is forgotten, not served from
+        // what was kept (the 0.4.35 security review, S2)
+        self.forget_if_gone(id);
         let space = self.spaces.get(id).ok_or_else(|| anyhow!("no space named '{}'", id))?;
         let with_db = self.with_db;
         let changed = self.on_change.clone().map(|f| {
@@ -977,6 +986,12 @@ impl Registry {
             Arc::new(move || f(&id)) as Arc<dyn Fn() + Send + Sync>
         });
         Ok(self.loaded.entry(id.to_string()).or_insert_with(|| Arc::new(Slot::new(&space.dir, with_db, space.shipped().then(|| space.name.clone()), changed))).clone())
+    }
+
+    /// A space's state as last read or saved, without reading it: `None` for one nobody read yet (0.4.35: what a save's
+    /// answer quotes from the other spaces, `clash::see_also`, never loads a space for it).
+    pub fn kept(&self, id: &str) -> Option<Arc<Loaded>> {
+        self.loaded.get(id).and_then(|s| s.kept())
     }
 
     /// Tell `f` each time a new state of a space replaces the one kept (`OnChange`). Slots made
@@ -993,8 +1008,30 @@ impl Registry {
         }
     }
 
+    /// Forget the space `id` when its folder is gone (deleted from the command line or the library while this server
+    /// runs): it is listed, read and quoted no more. Whether it was.
+    pub fn forget_if_gone(&mut self, id: &str) -> bool {
+        if !self.spaces.get(id).is_some_and(gone) {
+            return false;
+        }
+        self.spaces.shift_remove(id);
+        self.loaded.remove(id);
+        true
+    }
+
+    /// Forget every space whose folder is gone (deleted from the command line or the library while this server runs):
+    /// it is listed, read and quoted no more (the 0.4.35 security review, S2).
+    pub fn forget_gone(&mut self) {
+        let ids: Vec<String> = self.spaces.values().filter(|s| gone(s)).map(|s| s.id.clone()).collect();
+        for id in ids {
+            self.spaces.shift_remove(&id);
+            self.loaded.remove(&id);
+        }
+    }
+
     /// Every space with the slot to read its line from; `None` when the space did not load and that is kept.
     fn picker_todo(&mut self) -> Vec<(Space, Option<Arc<Slot>>)> {
+        self.forget_gone();
         let ids: Vec<String> = self.spaces.keys().cloned().collect();
         ids.into_iter()
             .map(|id| {

@@ -233,6 +233,10 @@ pub struct Outcome {
     /// What this save stops that went through before, against what its caller read (0.4.34, `review::stops_more`):
     /// each action that now stops on more, and the rules that stop it. Said in the answer (`stops_more`), never warned.
     pub stops_more: Vec<String>,
+    /// What this save may contradict, as its caller may read it (0.4.35, `clash::check`): what the parents of the kinds
+    /// it changes say (`parent_says`) and the rules elsewhere about the fields it writes about (`see_also`). Said in the
+    /// answer, never warned.
+    pub clash: crate::clash::Said,
 }
 
 /// How many of a save's `stops_more` its answer lists: the rest are counted on one more line.
@@ -427,6 +431,11 @@ impl Outcome {
         // what it stops that went through before (0.4.34, experimental): only when there is any
         if self.ok && !self.stops_more.is_empty() {
             j["stops_more"] = json!(stops_shown(&self.stops_more));
+        }
+        // what the shapes it builds on say, and the rules elsewhere about the fields it writes about (0.4.35,
+        // experimental): only when there is any
+        if self.ok {
+            self.clash.put(&mut j);
         }
         // what a chat card draws (0.4.20): every value of it is here, in the text
         if let (Some(n), true) = (self.warnings_after, self.ok) {

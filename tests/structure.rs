@@ -1044,7 +1044,9 @@ fn templates_merge_an_archived_space_is_gone_over_stdio_and_the_help_says_it_all
     let init = lines.iter().find(|l| l["id"] == 1).unwrap().to_string();
     let spaces = lines.iter().find(|l| l["id"] == 2).unwrap()["result"]["content"][0]["text"].as_str().unwrap().to_string();
     let summary = lines.iter().find(|l| l["id"] == 3).unwrap().to_string();
-    assert!(!spaces.contains("\"old\"") && !init.contains(" old"), "the archived space isn't listed: {} {}", spaces, init);
+    // "old" as a word of its own: the instructions say "the older rule" (0.4.35)
+    let named_old = init.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).any(|w| w == "old");
+    assert!(!spaces.contains("\"old\"") && !named_old, "the archived space isn't listed: {} {}", spaces, init);
     assert!(summary.contains("no space named 'old'"), "{}", summary);
     // the help
     let (_, help) = lorefile(&["space", "--help"]);

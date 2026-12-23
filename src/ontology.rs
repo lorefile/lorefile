@@ -578,6 +578,19 @@ pub(crate) fn find_ci(hay: &str, needle: &str, from: usize) -> Option<(usize, us
     None
 }
 
+/// A character that shows as nothing, or as a mark nobody reads: every control, every format character (Unicode's Cf,
+/// the interlinear annotation marks U+FFF9 to U+FFFB among them), and the fillers and selectors that show as nothing.
+/// What a house rule may not hold (the 0.4.34 security review, B1), and what a save's answer never quotes from another
+/// definition (0.4.35 review, B1): text pushed to an AI that never asked to read it.
+pub(crate) fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0x00AD | 0x034F | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x0890..=0x0891 | 0x08E2 | 0x115F..=0x1160
+            | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0x3164
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
 pub(crate) fn truncate(s: &str, n: usize) -> String {
     let s = s.trim().replace('\n', " ");
     if s.chars().count() <= n {
