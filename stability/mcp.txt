@@ -60,6 +60,7 @@ learn_file reason                                                text
 learn_file replaces                                              text
 learn_file row_count                                             whole number
 learn_file skip_because                                          text
+learn_file title                                                 [experimental] text
 learn_run                                                        experimental, may change the space (a person accepts)
 learn_run (answer) parent_says                                   [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 learn_run (answer) see_also                                      [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
@@ -135,6 +136,7 @@ learn_schema tables[].description                                text
 learn_schema tables[].name                                       text, required
 learn_schema tables[].rows                                       whole number
 learn_schema tables[].type                                       text
+learn_schema title                                               [experimental] text
 list                                                             stable, reads only
 list about                                                       text
 list approver                                                    text
@@ -192,6 +194,7 @@ propose_bundle files[].content                                   text, required
 propose_bundle files[].path                                      text, required
 propose_bundle reason                                            text
 propose_bundle replaces                                          text
+propose_bundle title                                             [experimental] text
 propose_change                                                   experimental, may change the space (a person accepts)
 propose_change (answer) as_yaml                                  [experimental] list of text: the file, when it came as JSON and was written as YAML
 propose_change (answer) parent_says                              [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
@@ -204,6 +207,7 @@ propose_change include_private                                   true or false
 propose_change reason                                            text
 propose_change replaces                                          text
 propose_change seen                                              [experimental] text
+propose_change title                                             [experimental] text
 propose_patch                                                    stable, may change the space (a person accepts)
 propose_patch (answer) parent_says                               [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 propose_patch (answer) see_also                                  [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
@@ -562,6 +566,7 @@ propose_patch op suggest_house_rule.rule                         [experimental] 
 propose_patch ops                                                list of map of any value
 propose_patch reason                                             text
 propose_patch replaces                                           text
+propose_patch title                                              [experimental] text
 query                                                            experimental, reads only
 query limit                                                      whole number
 query offset                                                     whole number

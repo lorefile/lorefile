@@ -624,7 +624,7 @@ fn host_refusal(req: &Asked, body: &Json) -> Option<Resp> {
         tokens::Level::Read => refuse(HOST_PAGE_READ_ONLY),
         tokens::Level::Propose => {
             // closing a flag is not theirs (0.4.22 review): it takes a flag off the owner's Needs you, as a dismiss would
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/draft/describe" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
                 || (path == "/api/space/rename" && from_page(req));
@@ -664,7 +664,7 @@ fn person_refusal(req: &Asked, space: Option<&str>, body: &Json) -> Option<Resp>
         Role::Reader => refuse(crate::access::reader_refusal(space)),
         Role::Suggester => {
             // a template suggested on an empty space's home waits for an Accept, as their AI's `add_template` does
-            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/releases/go_back" | "/api/space_templates/suggest")
+            let open = matches!(path, "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/draft/describe" | "/api/releases/go_back" | "/api/space_templates/suggest")
                 || (path == "/api/git/sync" && body.get("status").and_then(|v| v.as_bool()).unwrap_or(false))
                 || (is_edit(method, path) && from_page(req) && !moves_to_private(path, body))
                 // a rename is an edit of the manifest (Part 14): on their branch, for an Accept, as their other edits
@@ -1884,7 +1884,7 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         // who opens a space (access per space) changes no definition; a rename is an edit, on the person's branch
         "/api/access" | "/api/space/rename" => true,
         "/api/proposals/accept" | "/api/proposals/accept_group" | "/api/proposals/dismiss" | "/api/proposals/reopen" | "/api/proposals/sign" | "/api/proposals/take_back" => true,
-        "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" => true,
+        "/api/draft/ask" | "/api/draft/update" | "/api/draft/discard" | "/api/draft/take_out" | "/api/draft/bring_back" | "/api/draft/describe" => true,
         // a flag, and closing one, touch only `.lorefile/flags/`; "right as it is" is an edit, on the person's draft
         "/api/flags" | "/api/flags/close" => true,
         // what AIs read (0.4.23): the switch and Keep touch only `.lorefile/usage.json`
@@ -2455,8 +2455,9 @@ fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &c
     if (ctx.require_review || cfg.reviewed) && files.iter().any(|(f, _)| edit::safe_rel_path(f).is_ok_and(|r| crate::private::under_private(&r))) {
         return review_first(if ctx.require_review { REVIEW_PRIVATE } else { HOST_PRIVATE });
     }
-    let reason = str_field(body, "reason");
-    let note = Note { via: by, summary: &summary, reason, loaded: Some(&view.ont), ..Default::default() };
+    // the page's own save has no title; its reason is cleaned as an AI's is, so a typed `Title:` line stays words (0.4.36)
+    let reason = crate::mine::Said::new(None, str_field(body, "reason")).body();
+    let note = Note { via: by, summary: &summary, reason: &reason, loaded: Some(&view.ont), ..Default::default() };
     let label = label.as_ref().map(|(k, n)| (k.as_str(), n.as_str()));
     let mut out = edit::apply_draft(&view.dir, cfg, repo, &id, draft, &view.report, &files, &note, label);
     let mut j = out.to_json();
@@ -2711,8 +2712,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
         };
     }
     // My branch (Part 4): the Publish screen's cards, the caller's own branch or (`draft=<id>`) one asked of them
-    if *method == Method::Get && (path == "/api/draft/saves" || path == "/api/draft/save") {
-        return branch_saves(req, ctx, slot, space, spaces_root, name.as_deref(), on, path == "/api/draft/save");
+    if *method == Method::Get && matches!(path, "/api/draft/saves" | "/api/draft/save" | "/api/draft/save/files") {
+        return branch_saves(req, ctx, slot, space, spaces_root, name.as_deref(), on, path);
     }
     if *method != Method::Post {
         return json_response(405, &json!({ "error": "method not allowed" }));
@@ -2777,6 +2778,22 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
             }
         }
+        // a person's own title and description for a save (0.4.36): a commit that changes no file
+        "/api/draft/describe" => {
+            let save = str_field(body, "save").trim().to_string();
+            let words = crate::mine::Said::new(Some(str_field(body, "title")), str_field(body, "reason"));
+            match crate::mine::describe(&repo, &d, &save, &words, &by) {
+                Ok(_) => {
+                    let n = crate::mine::saves(&repo, &d).ok().and_then(|all| all.iter().find(|x| x.id == save).map(|x| x.n)).unwrap_or(0);
+                    // event: none (a branch is its person's own until it is published)
+                    proposals::log(&w.dir, &by, &format!("{} edited the title and description of save {} of their branch", who, n), "");
+                    let after = crate::branch::draft(&repo, &id).ok().flatten().map(|d| crate::branch::draft_json(&repo, &d)).unwrap_or(Json::Null);
+                    let summary = if words.cut { format!("Saved the title and description of save {} (the description was cut at {} characters, at a sentence end)", n, crate::mine::DESCRIPTION_MAX) } else { format!("Saved the title and description of save {}", n) };
+                    json_response_private(200, &json!({ "ok": true, "written": true, "summary": summary, "draft": after }))
+                }
+                Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
+            }
+        }
         "/api/draft/take_out" | "/api/draft/bring_back" => {
             let save = str_field(body, "save").trim().to_string();
             let done = if path == "/api/draft/take_out" { crate::mine::take_out(&repo, &d, &save, &by) } else { crate::mine::bring_back(&repo, &d, &save, &by) };
@@ -2810,7 +2827,8 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             let keep: Vec<String> = all.iter().filter(|x| x.live() && !held.contains(&x.id)).map(|x| x.id.clone()).collect();
             let n = keep.len();
             let mut out = if held.is_empty() {
-                edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont, n)
+                let chosen: Vec<&crate::mine::Save> = all.iter().filter(|x| keep.contains(&x.id)).collect();
+                edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont, n, &crate::mine::said_of(&chosen, &w.ont))
             } else if keep.is_empty() {
                 edit::Outcome::refuse("", "every save left on your branch is held by the space's policy: an agent may not change what it guards, or a second person must accept it. Make it your own by editing it on the page, Ask for review, or take it out.")
             } else {
@@ -2947,11 +2965,39 @@ fn names_with(ont: &crate::ontology::Ontology, req: &Asked) -> Vec<String> {
     names
 }
 
+/// The most files a save's Files answer holds, and the longest text of one it sends (0.4.36).
+const SAVE_FILES: usize = 50;
+const SAVE_FILE_TEXT: usize = 300_000;
+
+/// A save's Files (0.4.36): each file's text before and after, and whether it was added, deleted or changed. A
+/// text past `SAVE_FILE_TEXT` is left out (`too_big`), and files past `SAVE_FILES` are counted in `more`.
+fn save_files_json(s: &crate::mine::Save, files: &[crate::mine::FileChange], laid: bool) -> Json {
+    let shown: Vec<Json> = files
+        .iter()
+        .take(SAVE_FILES)
+        .map(|f| {
+            let status = match (&f.before, &f.after) {
+                (None, Some(_)) => "added",
+                (Some(_), None) => "deleted",
+                (b, a) if b == a => "same",
+                _ => "changed",
+            };
+            let big = f.before.as_ref().is_some_and(|t| t.len() > SAVE_FILE_TEXT) || f.after.as_ref().is_some_and(|t| t.len() > SAVE_FILE_TEXT);
+            if big {
+                json!({ "file": f.file, "status": status, "too_big": true })
+            } else {
+                json!({ "file": f.file, "status": status, "before": f.before, "after": f.after })
+            }
+        })
+        .collect();
+    json!({ "id": s.id, "n": s.n, "laid": laid, "files": shown, "more": files.len().saturating_sub(SAVE_FILES) })
+}
+
 /// `GET /api/draft/saves`: a branch as the Publish screen shows it (My branch, Part 4): each save as a card,
 /// what the branch lets agents do that main doesn't ("Changes what agents may do"), and the warnings after it.
 /// `draft=<id>`: a branch whose person asked for a review, for the reviewer.
 #[allow(clippy::too_many_arguments)]
-fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, name: Option<&str>, on: bool, one: bool) -> Resp {
+fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &Path, name: Option<&str>, on: bool, part: &str) -> Resp {
     if !on {
         return json_response(200, &json!({ "on": false, "saves": [] }));
     }
@@ -2984,8 +3030,17 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
         Ok((l, _)) => l,
         Err(e) => return json_response(500, &json!({ "error": format!("{:#}", e) })),
     };
+    // one save's files (0.4.36, the card's Files): what this save alone does to each, as Publish would write it
+    if part == "/api/draft/save/files" {
+        let sid = req.params.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
+        let Some(s) = all.iter().find(|s| s.id == sid) else { return json_response_private(404, &json!({ "error": format!("There is no save {} on this branch.", sid) })) };
+        return match crate::mine::save_files(&repo, s) {
+            Ok((files, laid)) => json_response_private(200, &save_files_json(s, &files, laid)),
+            Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
+        };
+    }
     // one save's changes (0.4.33): what changes a shared shape first, with before and after, then the rest
-    if one {
+    if part == "/api/draft/save" {
         let sid = req.params.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
         // a reviewer reads it against each base as it is live; its person, against their branch of each (0.4.33)
         return match crate::mine::save_changes(&main, &repo, &d, &all, &sid, asked.is_none()) {

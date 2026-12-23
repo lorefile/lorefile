@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.4.36 (2026-12-23)
+
+**A save's card reads like a pull request.** On your branch's Publish screen, each save your AI made is now headed by the AI's own title and a plain description of what it changes, with Lorefile's own count beside them, and an opened card has two tabs: Changes, in words as before, and Files, the YAML lines it changes, red and green, GitHub-style. You can edit the title and description before you publish, and main's history names each published save by its title. The file format is still 5, no check's verdict changes, and no warning is added.
+
+```
+BEFORE (0.4.35)                                       AFTER (tests/publish_card.rs)
+☑ 1 Claude for Sam · 17:28 · corrected once           ☑ 1 Claude for Sam · 17:28 · corrected once   Show Edit Take out
+  Changes 3 entities.                                    Region rules: one channel per region tag              ← the AI's title
+  "Record today's settled rules on channels…"              Tables with the same region tag are one channel.    ← its description
+                                                           - check the totals before you publish
+                                                         Lorefile counted: Changes 3 entities.                 ← Lorefile's own
+                                                         [ Changes 3 ]  [ Files 3 ]
+                                                         types/mapping.yaml                      +2 −1
+                                                           @@ −3,4 +3,5 @@
+                                                            3  3    region:
+                                                            4     − description: The table's region tag.
+                                                               4  + description: The table's region tag. Tables
+                                                               5  +   with the same tag are one channel.
+```
+
+- **The AI sends a title** (`title`, experimental) with `propose_patch`, `propose_change`, `propose_bundle`, `learn_file` and `learn_schema`: one line, at most 100 characters. Its `reason` is the description, for the person who publishes it: lines and `- ` bullets kept, at most 1,500 characters, cut at a sentence end past that (the answer says so). A save without a title is saved as before, headed by Lorefile's sentence, and its answer asks for one next time. The server's instructions and the tools' descriptions say the same.
+- **A correction updates them.** A correction (`replaces`) that sends a title or a description takes the place of the older one; one that sends neither keeps them (a `learn_file` or `learn_schema` correction without a `reason` too, never Lorefile's "learned …"). Before, the card kept the first try's reason.
+- **You can edit them.** Edit on a card of your own branch: a title and a description. It is saved as a commit that changes no file (`Describes: s-…`), and the card says who edited it. The newest words win, yours or the AI's.
+- **Files.** What the save alone does to each file, as Publish would write it on main now: another save on the same file is never mixed in. The path, `+added −removed`, both line numbers, three lines around each change, one fold per file. When main changed the same lines since, the Files are the save's own commits, and say so.
+- **A reviewer sees the same card**, without Edit.
+- **Main's history names each save by its title**, Lorefile's sentence beside it, when you publish and when a reviewer accepts.
+- **The page no longer cuts the description at 240 characters**: it shows every line, folded after eight.
+- **A test that failed now and then** (a sign-in test whose port another test could take first) starts its server again on another port, and `cargo clippy --tests` is clean.
+
+### Upgrading from 0.4.35
+
+- A new experimental argument, `title`, on `propose_patch`, `propose_change`, `propose_bundle`, `learn_file` and `learn_schema`. A client that doesn't send it gets a `note` that ends asking for one.
+- A save's commit body starts with `Title: …` alone on its first line when it has a title. A description whose first line starts `Title:` is written `· Title:`.
+- `Describes:` is a new line only Lorefile writes at the end of a commit, as `Corrects:` is; in somebody's words it is written `· Describes:`. A server older than 0.4.36 reading a branch with such a commit shows it as a save of its own that changes nothing, and shows a title as the first line of the description.
+- New page routes: `POST /api/draft/describe {save, title, reason}` (the same people as Take out) and `GET /api/draft/save/files?id=…[&draft=…]` (the same people as `/api/draft/save`).
+- The commit Publish makes on main now has a body: one line per save, its title first when it has one.
+- `initialize`'s instructions, to a person's own AI, gain one sentence on `title` and `reason`.
+- No format change and no new warning code.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- The known issues of 0.4.35 still hold.
+- `learn_run` takes no `title`: it waits as a suggestion, headed by its `run_name`.
+- A save's title is not its commit's subject: History's lanes and `git log --oneline` still show Lorefile's sentence.
+- The Files tab shows at most 50 files of a save, and a file's text past 300 KB is left out ("too big to show here").
+
 ## 0.4.35 (2026-12-23)
 
 **A save shows the rules it might contradict.** When your AI changes a kind of a shared shape, the answer quotes what the shape says (`parent_says`). When it writes about a field, the answer lists up to 3 rules elsewhere in the workspace about a field so called, rules before definitions (`see_also`). The answer then tells the AI not to pick a winner but to tell you both rules and ask, so your AI can ask which is right and fix one, or record the disagreement, before anyone publishes. The file format is still 5, no check's verdict changes, and no warning is added.

@@ -1319,7 +1319,9 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
 /// what it adds is graded accepted by them, as an Accept grades a proposal (the branch's own grades are
 /// not carried: they are given anew). The branch goes after.
 #[allow(clippy::too_many_arguments)] // the space, the branch, who and how many; a struct would only rename them
-pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize) -> Outcome {
+/// `said`: what the commit says of the saves it brings (`mine::said_of`), its body.
+#[allow(clippy::too_many_arguments)] // one call per kind of publish; a struct would only rename them
+pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize, said: &str) -> Outcome {
     if cfg.git_silent {
         return Outcome::refuse("", git_silent_save());
     }
@@ -1340,7 +1342,7 @@ pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, 
     let n = saves.max(1);
     let summary = format!("Publish {} save{}", n, if n == 1 { "" } else { "s" });
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
-    let note = Note { via: by, summary: &summary, accepted_by: Some(by), merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
+    let note = Note { via: by, summary: &summary, reason: said, accepted_by: Some(by), merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
     let mut out = apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
     if out.written {
         let lock = repo_lock(&repo.top);

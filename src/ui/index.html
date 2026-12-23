@@ -30,6 +30,7 @@
   --warn-soft:#F5EBD6;
   --stop:#A3231A;           /* wrong, error, a guardrail that stops: 6.98:1 */
   --stop-soft:#F8E4E0;
+  --ok-soft:#E4F0E2;
   --accepted:#2B4C7E;       /* the "accepted" stamp only: 8.05:1 */
   --agent:#5C544A;          /* the "agent wrote · not reviewed" stamp: pencil grey (= --ink-2) */
 
@@ -349,6 +350,12 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
 .refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
 .pub-sum{margin-top:var(--sp-3)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
+/* the save card as a pull request (0.4.36): the maker's title and description, Lorefile's count, two tabs, its Files */
+.pub-words{padding-left:2.4em;display:flex;flex-direction:column;gap:var(--sp-1)}.pub-title{font-weight:var(--fw-strong);font-size:var(--fs-read)}.pub-desc{display:flex;flex-direction:column}.pub-ul{margin:var(--sp-1) 0;padding-left:var(--sp-5)}.pub-gap{height:var(--sp-2)}.pub-counted{font-size:var(--fs-small)}
+.pub-tabs{margin-top:var(--sp-2)}.pub-count{color:var(--ink-2);font-weight:var(--fw-normal)}.pub-panel{padding-top:var(--sp-2);display:flex;flex-direction:column;gap:var(--sp-2)}
+.pub-edit{display:flex;flex-direction:column;gap:var(--sp-2);max-width:48rem}.pub-field{display:flex;flex-direction:column;gap:var(--sp-1)}.pub-field textarea{width:100%;font:inherit}
+.fd-files{display:flex;flex-direction:column;gap:var(--sp-2)}.fd{border:var(--hair) solid var(--rule);border-radius:var(--r-control);background:var(--card)}.card .fd>summary.fd-head{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:baseline;width:auto;padding:var(--sp-2) var(--sp-3);background:var(--tint);color:var(--ink);font-size:var(--fs-small)}.fd[open]>summary.fd-head{border-bottom:var(--hair) solid var(--rule)}.fd-path{overflow-wrap:anywhere;font-weight:var(--fw-strong)}.fd-plus{color:var(--ok)}.fd-minus{color:var(--stop)}
+.fd-body{font-family:var(--mono);font-size:var(--fs-small);overflow-x:auto}.fd-hunk{padding:var(--sp-1) var(--sp-3);color:var(--ink-2);background:var(--paper)}.fd-l{display:grid;grid-template-columns:3.5em 3.5em minmax(0,1fr)}.fd-l.add{background:var(--ok-soft)}.fd-l.del{background:var(--stop-soft)}.fd-no{color:var(--ink-2);text-align:right;padding-right:var(--sp-2);user-select:none}.fd-t{white-space:pre-wrap;word-break:break-word;padding-right:var(--sp-3)}.fd-big{padding:var(--sp-2) var(--sp-3)}
 /* a field's other names (0.4.21): the line sits in the description's column, under it (grid-column: say follows
    every layout of .lg); a field with none has a quiet "+ Also called" on its name line, shown on hover or focus */
 .fw-line{grid-column:say;display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-2);min-width:0}.fw-line .chip{margin:0}.fw-line > .hint{margin-right:var(--sp-1)}.fw-line button.lnk.quiet{margin-left:0}.fw-form{display:inline-flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
@@ -1175,7 +1182,9 @@ async function renderPublish(v){
   let r = null; try { r = await api(B + '/api/draft/saves' + (of ? '?draft=' + encodeURIComponent(of) : '')); } catch (e) { r = { error: String(e) }; }
   if (route.screen !== 'publish') return;
   if (!r || r.error) { v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: of ? 'A branch to review' : 'Publish your branch' }) + `<div class="failed">${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`, '', 'reading'); return; }
-  PUB = { r, of, focus: of ? '' : arg, left: (PUB && PUB.of === of && PUB.left) || {}, open: (PUB && PUB.of === of && PUB.open) || {}, det: Object.fromEntries(Object.entries((PUB && PUB.of === of && PUB.tip === r.tip && PUB.det) || {}).filter(([, d]) => d)), tip: r.tip, all: (PUB && PUB.of === of && PUB.all) || {} };
+  const same = PUB && PUB.of === of, kept = (k) => (same && PUB[k]) || {}, keptAtTip = (k) => Object.fromEntries(Object.entries((same && PUB.tip === r.tip && PUB[k]) || {}).filter(([, d]) => d));
+  // a card's tab, its Files and the words being edited (0.4.36) are kept as the Changes are: Files while the tip stays
+  PUB = { r, of, focus: of ? '' : arg, left: kept('left'), open: kept('open'), det: keptAtTip('det'), tip: r.tip, all: kept('all'), tab: kept('tab'), files: keptAtTip('files'), edit: kept('edit'), desc: kept('desc'), fd: kept('fd') };
   drawPublish(v);
 }
 const pubWhen = (at) => { const t = Date.parse(at || ''); return isNaN(t) ? '' : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
@@ -1212,10 +1221,11 @@ function drawPublish(v){
     const no = of && P.left[x.id] !== undefined, open = !!P.open[x.id], hold = held(x);
     const mark = hold || no ? '☐' : '☑';
     const acts = [`<button class="small" aria-expanded="${open}" onclick="pubShow(${jq(x.id)})">${open ? 'Hide' : 'Show'}</button>`];
+    // a person edits the title and description of a save on their own branch before publishing (0.4.36)
+    if (!of && !P.edit[x.id]) acts.push(`<button class="small" onclick="pubEdit(${jq(x.id)})">Edit</button>`);
     if (!of) acts.push(`<button class="small" onclick="pubDo('take_out',${jq(x.id)})">Take out</button>`);
     else if (!hold) acts.push(no ? `<button class="small" onclick="pubLeave(${jq(x.id)},false)">Undo</button>` : `<button class="small" onclick="pubLeave(${jq(x.id)},true)">Not now on this</button>`);
     const lines = [];
-    if (x.reason) lines.push(`<span class="hint">“${esc(x.reason.length > 240 ? x.reason.slice(0, 239) + '…' : x.reason)}”</span>`);
     // a corrected save's headline says what it does as a whole (0.4.34); its first try and each correction, folded
     const fixes = x.corrected || [], times = fixes.length === 1 ? 'once' : fixes.length + ' times';
     if (fixes.length && x.first_summary) lines.push(`<details><summary class="lnk">First sent as</summary><span class="hint">${esc(x.first_summary)}</span>${fixes.map(c => `<br><span class="hint">Corrected: ${esc(c)}</span>`).join('')}</details>`);
@@ -1225,11 +1235,19 @@ function drawPublish(v){
     if (x.not_now) lines.push(`<span class="hint">${esc(x.not_now.by)} said not now${x.not_now.why ? ': “' + esc(x.not_now.why) + '”' : ''}</span>`);
     if (no) lines.push(`<label class="row hint">Why not now <input type="text" maxlength="300" value="${esc(P.left[x.id] || '')}" oninput="PUB.left[${jq(x.id)}]=this.value" placeholder="optional"></label>`);
     const det = P.det[x.id];
-    const changes = det && !det.error ? pubChangesHtml(x.id, det) : det && det.error ? `<div class="hint">${esc(det.error)}</div>` : '';
-    const more = open ? `<div class="pub-more">${changes}<div class="hint">Files: ${esc((x.files || []).join(', ') || 'none')}</div><div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div></div>` : '';
+    const changes = det && !det.error ? pubChangesHtml(x.id, det) : det && det.error ? `<div class="hint">${esc(det.error)}</div>` : det === null ? `<div class="hint">Reading the changes…</div>` : '';
+    // two ways to read an opened save (0.4.36): its Changes in words, and its Files as lines, GitHub-style
+    const tab = P.tab[x.id] || 'changes', nFiles = (x.files || []).length;
+    const nChanges = det && !det.error ? (det.shared || []).length + (det.shared_more || 0) + (det.rest || []).length + (det.rest_more || 0) : null;
+    const tabBtn = (k, label, n) => `<button type="button" role="tab" id="pub-tab-${esc(x.id)}-${k}" aria-controls="pub-panel-${esc(x.id)}" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="pubTab(${jq(x.id)},'${k}')">${label}${n === null ? '' : ` <span class="pub-count">${fmtN(n)}</span>`}</button>`;
+    const panel = tab === 'files' ? pubFilesHtml(x) : `${changes}<div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div>`;
+    const more = open ? `<div class="pub-more"><div class="tabs pub-tabs" role="tablist" aria-label="Two ways to read this save">${tabBtn('changes', 'Changes', nChanges)}${tabBtn('files', 'Files', nFiles)}</div><div class="pub-panel" role="tabpanel" id="pub-panel-${esc(x.id)}" aria-labelledby="pub-tab-${esc(x.id)}-${tab}">${panel}</div></div>` : '';
     const sharedOpen = !open && x.shared && det && !det.error ? pubChangesHtml(x.id, det, true) : '';
     const sharedTag = x.shared ? ` <span class="stamp small pc-change" title="${esc('Every space built on this, and its customer keys, read these')}">${esc(plural(x.shared, 'shared shape'))}</span>` : '';
-    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)} · ${esc(pubWhen(x.at))}${fixes.length && x.first_summary ? ` · corrected ${times}` : ''}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span><span class="grow pub-what">${esc(x.summary)}${sharedTag}</span>${acts.join('')}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
+    // its maker's title heads it, its description under it, and Lorefile's own sentence under both (0.4.36); a save
+    // nobody titled is headed by Lorefile's sentence, as before
+    const words = P.edit[x.id] ? pubEditHtml(x) : `<div class="pub-title">${esc(x.title || x.summary)}${sharedTag}</div>${x.reason ? pubDescHtml(x) : ''}${x.words_by ? `<div class="hint">Title and description edited by ${esc(x.words_by)}</div>` : ''}${x.title ? `<div class="hint pub-counted">Lorefile counted: ${esc(x.summary)}</div>` : ''}`;
+    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint grow">${esc(x.who)} · ${esc(pubWhen(x.at))}${fixes.length && x.first_summary ? ` · corrected ${times}` : ''}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span>${acts.join('')}</div><div class="pub-words">${words}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
   };
   h += `<section class="hub-sec">${secHead(of ? 'Saves' : 'Saves to publish', live.length)}${live.map(card).join('')}</section>`;
   if (out.length) h += `<section class="hub-sec">${secHead('Taken out', out.length)}${out.map(x => `<div class="card pub-card left"><div class="row"><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)}</span><span class="grow pub-what">${esc(x.summary)}</span>${of ? '' : `<button class="small" onclick="pubDo('bring_back',${jq(x.id)})">Bring back</button>`}</div></div>`).join('')}</section>`;
@@ -1251,6 +1269,11 @@ function drawPublish(v){
   if (!Object.values(P.det).some(d => d === null)) {
     const next = live.find(x => P.open[x.id] && P.det[x.id] === undefined) || live.find(x => x.shared && P.det[x.id] === undefined);
     if (next) pubLoad(next.id);
+  }
+  // an opened card on its Files tab reads its files (0.4.36), one at a time, kept while the tip stays the same
+  if (!Object.values(P.files).some(d => d === null)) {
+    const nf = live.find(x => P.open[x.id] && P.tab[x.id] === 'files' && P.files[x.id] === undefined);
+    if (nf) pubFilesLoad(nf.id);
   }
 }
 async function pubLoad(id){
@@ -1287,6 +1310,123 @@ function pubChangesHtml(id, det, sharedOnly){
   return h;
 }
 function pubShow(id){ PUB.open[id] = !PUB.open[id]; drawPublish($('view')); }
+function pubTab(id, k){ PUB.tab[id] = k; drawPublish($('view')); const b = $('pub-tab-' + id + '-' + k); if (b) b.focus(); }
+// a save's description (0.4.36): its lines as written, `- ` lines as a list, folded after eight lines
+function pubDescHtml(x){
+  const all = String(x.reason || '').split('\n'), many = all.length > 8, shown = many && !PUB.desc[x.id] ? all.slice(0, 8) : all;
+  let h = '', list = [];
+  const flush = () => { if (list.length) { h += `<ul class="pub-ul">${list.map(l => `<li>${esc(l)}</li>`).join('')}</ul>`; list = []; } };
+  for (const l of shown) {
+    const b = l.match(/^\s*[-*•]\s+(.*)$/);
+    if (b) { list.push(b[1]); continue; }
+    flush();
+    h += l.trim() ? `<div>${esc(l)}</div>` : '<div class="pub-gap"></div>';
+  }
+  flush();
+  if (many) h += `<button type="button" class="lnk" onclick="PUB.desc[${jq(x.id)}]=!PUB.desc[${jq(x.id)}];drawPublish($('view'))">${PUB.desc[x.id] ? 'Show less' : `Show all ${all.length} lines`}</button>`;
+  return `<div class="pub-desc">${h}</div>`;
+}
+function pubEdit(id){
+  const x = ((PUB && PUB.r.saves) || []).find(s => s.id === id); if (!x) return;
+  PUB.edit[id] = { title: x.title || '', reason: x.reason || '' }; drawPublish($('view'));
+  const t = $('pub-title-' + id); if (t) t.focus();
+}
+function pubEditHtml(x){
+  const e = PUB.edit[x.id];
+  return `<div class="pub-edit"><label class="pub-field"><span class="caps">Title</span><input type="text" id="pub-title-${esc(x.id)}" maxlength="100" value="${esc(e.title)}" placeholder="${esc(x.summary)}" oninput="PUB.edit[${jq(x.id)}].title=this.value"></label><label class="pub-field"><span class="caps">Description</span><textarea rows="6" maxlength="1500" oninput="PUB.edit[${jq(x.id)}].reason=this.value" placeholder="What changes for people, and what to check">${esc(e.reason)}</textarea></label><div class="hint">Lorefile counted: ${esc(x.summary)}</div><div class="row"><button class="primary small" onclick="pubEditSave(${jq(x.id)})">Save</button><button class="small" onclick="delete PUB.edit[${jq(x.id)}];drawPublish($('view'))">Cancel</button></div></div>`;
+}
+async function pubEditSave(id){
+  const e = PUB && PUB.edit[id]; if (!e || !decideName()) return;
+  const r = await post(B + '/api/draft/describe', { save: id, title: e.title, reason: e.reason });
+  toast(r.error ? { error: r.error } : { written: true, summary: r.summary });
+  if (!r.error) delete PUB.edit[id];
+  render();
+}
+async function pubFilesLoad(id){
+  const P = PUB; if (!P) return; const files = P.files; files[id] = null;
+  let d = null; try { d = await api(B + '/api/draft/save/files?id=' + encodeURIComponent(id) + (P.of ? '&draft=' + encodeURIComponent(P.of) : '')); } catch (e) { d = { error: String(e) }; }
+  files[id] = d || { error: 'The server did not answer.' };
+  if (PUB && PUB.files === files && route.screen === 'publish') drawPublish($('view'));
+}
+// a save's Files (0.4.36): what it alone does to each file, as Publish would write it, one fold per file; a save of up
+// to three files opens them
+function pubFilesHtml(x){
+  const d = PUB.files[x.id];
+  if (d === undefined || d === null) return '<div class="hint">Reading the files…</div>';
+  if (d.error) return `<div class="hint">${esc(d.error)}</div>`;
+  const fs = d.files || [];
+  if (!fs.length) return '<div class="hint">This save changes no file.</div>';
+  const few = fs.length <= 3;
+  let h = d.laid === false ? `<div class="hint">${esc(PUB.r.main || 'main')} changed the same lines since this save began, so these are the save’s own commits: press Update my branch before you publish.</div>` : '';
+  h += fs.map((f, i) => fileDiffHtml(f, PUB.fd[x.id + ' ' + i] ?? few, x.id + ' ' + i)).join('');
+  if (d.more) h += `<div class="hint">and ${esc(plural(d.more, 'more file'))}</div>`;
+  return `<div class="fd-files">${h}</div>`;
+}
+// the shortest set of line changes from `a` to `b` (Myers): [' '|'-'|'+', line] rows; the lines both start and end with
+// are left out first, and a change too large to work out cheaply is said as every old line out and every new line in
+function lineDiff(a, b){
+  let s = 0; while (s < a.length && s < b.length && a[s] === b[s]) s++;
+  let e = 0; while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
+  const A = a.slice(s, a.length - e), B = b.slice(s, b.length - e), N = A.length, M = B.length, o = N + M + 1;
+  let mid = null;
+  if (N && M) {
+    const V = new Int32Array(2 * (N + M) + 3), trace = [];
+    let done = false;
+    for (let D = 0; D <= N + M && !done; D++) {
+      if ((D + 1) * V.length > 4e6) break;
+      trace.push(V.slice());
+      for (let k = -D; k <= D; k += 2) {
+        let x = (k === -D || (k !== D && V[o + k - 1] < V[o + k + 1])) ? V[o + k + 1] : V[o + k - 1] + 1, y = x - k;
+        while (x < N && y < M && A[x] === B[y]) { x++; y++; }
+        V[o + k] = x;
+        if (x >= N && y >= M) { done = true; break; }
+      }
+    }
+    if (done) {
+      mid = []; let x = N, y = M;
+      for (let d = trace.length - 1; d >= 0; d--) {
+        const v = trace[d], k = x - y;
+        const pk = (k === -d || (k !== d && v[o + k - 1] < v[o + k + 1])) ? k + 1 : k - 1, px = v[o + pk], py = px - pk;
+        while (x > px && y > py) { mid.push([' ', A[x - 1]]); x--; y--; }
+        if (d > 0) { if (x === px) mid.push(['+', B[y - 1]]); else mid.push(['-', A[x - 1]]); }
+        x = px; y = py;
+      }
+      mid.reverse();
+    }
+  }
+  if (!mid) mid = [...A.map(l => ['-', l]), ...B.map(l => ['+', l])];
+  return [...a.slice(0, s).map(l => [' ', l]), ...mid, ...a.slice(a.length - e).map(l => [' ', l])];
+}
+// one file of a save's Files, GitHub-style: its path, +added −removed, then each hunk with three lines around it and
+// both line numbers
+function fileDiffHtml(f, open, key){
+  const tag = { added: 'new file', deleted: 'removed', same: 'no change left' }[f.status] || '';
+  const head = (counts) => `<summary class="fd-head"><span class="mono fd-path">${esc(f.file)}</span>${counts}${tag ? ` <span class="hint">· ${esc(tag)}</span>` : ''}</summary>`;
+  const toggle = `ontoggle="PUB.fd[${jq(key)}]=this.open"`;
+  if (f.too_big) return `<details class="fd" ${toggle}${open ? ' open' : ''}>${head('')}<div class="hint fd-big">Too big to show here: YAML files has it.</div></details>`;
+  const lines = (t) => t == null ? [] : String(t).replace(/\n$/, '').split('\n');
+  const rows = lineDiff(lines(f.before), lines(f.after));
+  let na = 0, nb = 0;
+  const numbered = rows.map(([t, l]) => ({ t, l, a: t === '+' ? '' : ++na, b: t === '-' ? '' : ++nb }));
+  const added = rows.filter(r => r[0] === '+').length, removed = rows.filter(r => r[0] === '-').length;
+  const keep = new Array(numbered.length).fill(false);
+  numbered.forEach((r, i) => { if (r.t !== ' ') for (let j = Math.max(0, i - 3); j <= Math.min(numbered.length - 1, i + 3); j++) keep[j] = true; });
+  let body = '', prev = -2;
+  numbered.forEach((r, i) => {
+    if (!keep[i]) return;
+    if (i !== prev + 1) {
+      // the hunk's start, git's way: where it begins and how long it is, on each side
+      let j = i, ca = 0, cb = 0; while (j < numbered.length && keep[j]) { if (numbered[j].t !== '+') ca++; if (numbered[j].t !== '-') cb++; j++; }
+      const fa = numbered.slice(i).find(x => x.a !== '')?.a || na, fb = numbered.slice(i).find(x => x.b !== '')?.b || nb;
+      body += `<div class="fd-hunk">@@ −${fa},${ca} +${fb},${cb} @@</div>`;
+    }
+    prev = i;
+    const cls = r.t === '+' ? ' add' : r.t === '-' ? ' del' : '';
+    body += `<div class="fd-l${cls}"><span class="fd-no">${r.a}</span><span class="fd-no">${r.b}</span><span class="fd-t">${r.t === ' ' ? ' ' : r.t === '+' ? '+' : '−'} ${esc(r.l)}</span></div>`;
+  });
+  const counts = ` <span class="fd-n"><span class="fd-plus">+${fmtN(added)}</span> <span class="fd-minus">−${fmtN(removed)}</span></span>`;
+  return `<details class="fd" ${toggle}${open ? ' open' : ''}>${head(counts)}<div class="fd-body">${body || '<div class="hint">No line changes.</div>'}</div></details>`;
+}
 // a sign-in People can't tie to a person (0.4.21): People, at that name, with Rename or merge… open, where a person ties the two
 function whichPerson(signin){ ui.pp.renaming = signin; ui.pp.to = ''; ui.pp.plan = null; go('people', signin); }
 function pubLeave(id, on){ if (on) PUB.left[id] = ''; else delete PUB.left[id]; drawPublish($('view')); }

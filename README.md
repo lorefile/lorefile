@@ -2147,6 +2147,30 @@ BEFORE (0.4.34)          AFTER (tests/rule_clash.rs, the_incident_end_to_end)
                                     combine distinct channels merely because they share a region tag." }, …]
 ```
 
+**A save's card reads like a pull request (0.4.36).** On a person's branch, each save's card on the Publish screen (and in a reviewer's view of it) is headed by what its maker says of it, with what Lorefile counted beside it:
+
+- **A title and a description.** `propose_patch`, `propose_change`, `propose_bundle`, `learn_file` and `learn_schema` take a `title` (experimental): one line, at most 100 characters, what the save is about in the user's words. Its `reason` is the description, for the person who publishes it: what changes for people and what to check, line breaks and `- ` bullets kept, at most 1,500 characters (a longer one is cut at a sentence end, and the answer says so). A save sent without a title is saved, headed by Lorefile's own sentence as before, and its answer asks once for a title next time. The server's instructions say the same.
+- **Kept in the save's commit.** The commit's subject stays Lorefile's own sentence ("Changes 3 entities."); its body starts with `Title: …` alone on its first line, then the description. A correction (`replaces`) that sends a title or a description takes the place of the older one; one that sends neither keeps them. Words that read like a title (`Title: …` at the start of a description) are written `· Title: …`, so nobody's text becomes a title by accident.
+- **The person can edit them** before publishing: Edit on the card of one's own branch, a one-line title and a description box. The edit is a commit that changes no file and ends `Describes: s-…` (a line only Lorefile writes, like `Corrects:`); the card then says who edited them. The newest words win, whoever wrote them. `POST /api/draft/describe {save, title, reason}`.
+- **Two tabs.** An opened card has Changes (what it changes, in words, as before) and Files: for each file, what this save alone does to it, as Publish would write it on main now, GitHub-style: the path, `+added −removed`, both line numbers, three lines around each change, one fold per file (a save of up to three files opens them). Another save on the same file is never part of it. When main changed the same lines since, the Files are the save's own commits and say so. `GET /api/draft/save/files?id=s-…` (`&draft=` for a reviewer once asked): each file's `status` (`added`, `deleted`, `changed`), `before` and `after`; 50 files at most (`more` counts the rest), a text past 300 KB left out (`too_big`).
+- **Main's history names them.** The commit Publish (or a reviewer's Accept) makes on main says each save by its title, Lorefile's sentence beside it: "s-3f2a91c0d4 (Claude for Sam Lee): Region rules: one channel per region tag (Changes 3 entities.)".
+
+```
+BEFORE (0.4.35)                                       AFTER (tests/publish_card.rs)
+☑ 1 Claude for Sam · 17:28 · corrected once           ☑ 1 Claude for Sam · 17:28 · corrected once   Show Edit Take out
+  Changes 3 entities.                                    Region rules: one channel per region tag
+  "Record today's settled rules on channels…"              Tables with the same region tag are one channel.
+                                                           - check the totals before you publish
+                                                         Lorefile counted: Changes 3 entities.
+                                                         [ Changes 3 ]  [ Files 3 ]
+                                                         types/mapping.yaml                      +2 −1
+                                                           @@ −3,4 +3,5 @@
+                                                            3  3    region:
+                                                            4     − description: The table's region tag.
+                                                               4  + description: The table's region tag. Tables
+                                                               5  +   with the same tag are one channel.
+```
+
 **One customer's definitions in a space of their own (0.4.29).** A business that serves customers (an agency's clients, a software company's tenants, a franchisor's stores) often starts with one space, and its AI adds each customer's tables to it, so the business's own retainers and invoices end up beside `AcmeOrders`, `AcmeRefunds` and ten more. An AI connected over MCP now suggests a better layout on its own, and never makes it unasked:
 
 ```
