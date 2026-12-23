@@ -70,6 +70,9 @@ pub struct FileInput {
     pub answers: Option<Answers>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// What the save is about, in one line (0.4.36): it heads the save's card on the person's Publish screen.
+    #[serde(default)]
+    pub title: Option<String>,
     /// The user's own words asking to save the file without saying which number counts.
     #[serde(default)]
     pub skip_because: Option<String>,

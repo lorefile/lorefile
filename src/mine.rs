@@ -10,7 +10,11 @@
 //! Takes out: s-c41d0e9b12     Take out: a revert inside the branch
 //! Brings back: s-c41d0e9b12   Bring back: the revert of the revert
 //! Published: s-3f2a91c0d4     on the commit that says which saves joined main (part of the branch was accepted)
+//! Describes: s-c41d0e9b12     a person's new title and description for a save, on a commit that changes no file
 //! ```
+//!
+//! A save's title and description (0.4.36) are its commit's body: `Title: …` alone on the first line, then the
+//! description (`Said`). A correction's, or a `Describes:` commit's, take their place: the newest wins.
 //!
 //! Lorefile reads these only from a commit's last paragraph when every line of it is one of them, and a line
 //! of a reason or a summary that reads like one is written another way (`edit::defang`): nobody makes a
@@ -30,9 +34,125 @@ pub const CORRECTS: &str = "Corrects";
 pub const TAKES_OUT: &str = "Takes out";
 pub const BRINGS_BACK: &str = "Brings back";
 pub const PUBLISHED: &str = "Published";
+/// A person's new title and description for a save (0.4.36): a commit that changes no file.
+pub const DESCRIBES: &str = "Describes";
 
 /// The words Lorefile alone writes at the end of a commit's message.
-pub const MARKERS: [&str; 5] = [CORRECTS, TAKES_OUT, BRINGS_BACK, PUBLISHED, "Lorefile-Save"];
+pub const MARKERS: [&str; 6] = [CORRECTS, TAKES_OUT, BRINGS_BACK, PUBLISHED, DESCRIBES, "Lorefile-Save"];
+
+/// A save's title, at most this many characters, one line (0.4.36).
+pub const TITLE_MAX: usize = 100;
+/// A save's description (an AI's `reason`), at most this many characters, cut at a sentence end (0.4.36).
+pub const DESCRIPTION_MAX: usize = 1500;
+/// The same, as people read it.
+pub const DESCRIPTION_MAX_WORDS: &str = "1,500";
+/// How a save's title starts its commit's body: alone on the first line.
+const TITLE: &str = "Title:";
+
+/// What is said of a save (0.4.36): a title and a description, as the save's commit keeps them. The subject
+/// stays Lorefile's own sentence (`summary`); the body starts with `Title: …` alone on its first line when there
+/// is a title, then the description.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Said {
+    pub title: String,
+    pub description: String,
+    /// The description was longer than `DESCRIPTION_MAX` and was cut.
+    pub cut: bool,
+}
+
+impl Said {
+    /// From what was sent: the title on one line, the description with its lines kept, both without invisible
+    /// characters.
+    pub fn new(title: Option<&str>, description: &str) -> Said {
+        let title = one_line(&visible(title.unwrap_or("")), TITLE_MAX);
+        let kept = visible(&description.replace("\r\n", "\n").replace('\r', "\n"));
+        let lines: Vec<&str> = kept.lines().map(str::trim_end).collect();
+        let (description, cut) = cut_at_sentence(lines.join("\n").trim(), DESCRIPTION_MAX);
+        Said { title, description, cut }
+    }
+
+    /// The commit's body. A description whose first line reads like a title is written another way, so
+    /// nobody's words become a title by accident.
+    pub fn body(&self) -> String {
+        let d = match self.description.strip_prefix(TITLE) {
+            Some(_) => format!("· {}", self.description),
+            None => self.description.clone(),
+        };
+        match (self.title.is_empty(), d.is_empty()) {
+            (true, _) => d,
+            (false, true) => format!("{} {}", TITLE, self.title),
+            (false, false) => format!("{} {}\n\n{}", TITLE, self.title, d),
+        }
+    }
+
+    /// Read back from a commit's body (its markers taken off already).
+    pub fn read(body: &str) -> Said {
+        let b = body.trim();
+        let (first, rest) = b.split_once('\n').unwrap_or((b, ""));
+        match first.strip_prefix(TITLE) {
+            Some(t) if rest.is_empty() || rest.starts_with('\n') => Said { title: t.trim().to_string(), description: rest.trim().to_string(), cut: false },
+            _ => Said { title: String::new(), description: b.to_string(), cut: false },
+        }
+    }
+}
+
+/// Text without its invisible characters: a tab is a space, a line end stays; an emoji's joiner (U+200D) and its
+/// style mark (U+FE0F) are kept, so 👩‍💻 stays one picture.
+fn visible(text: &str) -> String {
+    text.chars().filter_map(|c| match c {
+        '\t' => Some(' '),
+        '\n' | '\u{200D}' | '\u{FE0F}' => Some(c),
+        c if crate::ontology::invisible(c) => None,
+        c => Some(c),
+    }).collect()
+}
+
+/// Text on one line, at most `max` characters, cut at a word with "…".
+fn one_line(text: &str, max: usize) -> String {
+    let words: Vec<&str> = text.split(char::is_whitespace).filter(|w| !w.is_empty()).collect();
+    let line = words.join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let mut out = String::new();
+    for w in words {
+        if out.chars().count() + w.chars().count() + 2 > max {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    if out.is_empty() {
+        out = line.chars().take(max - 1).collect();
+    }
+    out.push('…');
+    out
+}
+
+/// `text` when it is at most `max` characters; else cut at the last sentence end (or line end) before `max`,
+/// or at a word with "…" when there is none in its second half. `true` when it was cut.
+fn cut_at_sentence(text: &str, max: usize) -> (String, bool) {
+    if text.chars().count() <= max {
+        return (text.to_string(), false);
+    }
+    let head: String = text.chars().take(max).collect();
+    // the character after each one in the whole text, so a "3." cut from "3.14" is no sentence end
+    let mut ends = head.char_indices().filter(|(i, c)| {
+        let next = text[i + c.len_utf8()..].chars().next();
+        (matches!(c, '.' | '!' | '?' | '。' | '！' | '？') && next.is_none_or(char::is_whitespace)) || *c == '\n'
+    });
+    match ends.next_back().map(|(i, c)| i + c.len_utf8()).filter(|i| *i >= head.len() / 2) {
+        Some(end) => (head[..end].trim_end().to_string(), true),
+        None => {
+            // room for the "…": at most `max` characters in all
+            let room: String = head.chars().take(max - 1).collect();
+            let cut = room.rfind(char::is_whitespace).filter(|i| *i >= room.len() / 2).unwrap_or(room.len());
+            (format!("{}…", room[..cut].trim_end()), true)
+        }
+    }
+}
 
 /// What the person's page calls it, and what every answer about it says (decision 11).
 pub const WORDS: &str = "in your branch, not yet published";
@@ -58,6 +178,12 @@ fn trailer_block(body: &str) -> &str {
     let last = body.trim_end().rsplit("\n\n").next().unwrap_or("").trim();
     let ok = !last.is_empty() && last.lines().all(|l| is_marker(l) && l.split_once(':').is_some_and(|(_, r)| r.split(',').all(|id| is_id(id.trim()))));
     if ok { last } else { "" }
+}
+
+/// A commit's body without Lorefile's own last lines.
+fn without_trailers(body: &str) -> &str {
+    let block = trailer_block(body);
+    body.trim_end().strip_suffix(block).unwrap_or(body).trim()
 }
 
 /// The ids a commit's message says after `key: ` in its last lines (`Published: s-…, s-…`).
@@ -94,8 +220,15 @@ pub struct Save {
     /// "ChatGPT", "Priya Shah": who made it, in words.
     pub who: String,
     pub at: String,
+    /// Lorefile's own sentence for it: its first commit's subject.
     pub summary: String,
+    /// What its maker titled it (0.4.36), the newest one said: empty when nobody did.
+    pub title: String,
+    /// Its description: the maker's `reason`, or the newest a correction or a person's edit said.
     pub reason: String,
+    /// Who wrote the title and description when a person edited them (0.4.36); `None`: its maker did. A person's
+    /// words stay until a person edits them again: an AI's correction never takes their place.
+    pub words_by: Option<String>,
     /// The files it changed, relative to the space (the grades file left out).
     pub files: Vec<String>,
     /// What each correction said, oldest first.
@@ -187,12 +320,35 @@ pub fn saves(repo: &Repo, d: &Draft) -> Result<Vec<Save>, String> {
             }
             continue;
         }
+        // a person's new title and description (0.4.36): both take the place of what was said, on a commit that
+        // changes no file (a commit that changes files is never one, whatever its last lines say)
+        if let Some(id) = said(body, DESCRIBES).into_iter().next().filter(|_| files.is_empty()) {
+            if let Some(i) = find(&mut out, &id) {
+                let words = Said::read(without_trailers(body));
+                let s = &mut out[i];
+                s.title = words.title;
+                s.reason = words.description;
+                s.words_by = Some(who(&e.author));
+            }
+            continue;
+        }
         if let Some(id) = said(body, CORRECTS).into_iter().next() {
             if let Some(i) = find(&mut out, &id) {
                 let s = &mut out[i];
                 s.commits.push(e.id.clone());
                 s.steps.push(Step { parent: e.parents.first().cloned().unwrap_or_default(), commit: e.id.clone(), files: files.clone() });
                 s.corrected.push(e.subject.clone());
+                // what the correction says of itself takes the place of what its AI said before (0.4.36); words the
+                // person wrote on the page stay until the person edits them again
+                let words = Said::read(without_trailers(body));
+                if s.words_by.is_none() {
+                    if !words.title.is_empty() {
+                        s.title = words.title;
+                    }
+                    if !words.description.is_empty() && words.description != e.subject.trim() {
+                        s.reason = words.description;
+                    }
+                }
                 for f in files {
                     if !s.files.contains(&f) {
                         s.files.push(f);
@@ -202,11 +358,10 @@ pub fn saves(repo: &Repo, d: &Draft) -> Result<Vec<Save>, String> {
             }
         }
         let id = id_of(&e.id);
-        let block = trailer_block(body);
-        let reason = body.trim_end().strip_suffix(block).unwrap_or(body).trim().to_string();
+        let words = Said::read(without_trailers(body));
         let before = e.parents.first().cloned().unwrap_or_default();
         let steps = vec![Step { parent: before.clone(), commit: e.id.clone(), files: files.clone() }];
-        out.push(Save { id, n: 0, commits: vec![e.id.clone()], steps, before, who: who(&e.author), via: e.author.clone(), at: e.at.clone(), summary: e.subject.clone(), reason, files, corrected: vec![], out: false, published: false });
+        out.push(Save { id, n: 0, commits: vec![e.id.clone()], steps, before, who: who(&e.author), via: e.author.clone(), at: e.at.clone(), summary: e.subject.clone(), title: words.title, reason: words.description, words_by: None, files, corrected: vec![], out: false, published: false });
     }
     for (i, s) in out.iter_mut().enumerate() {
         s.n = i + 1;
@@ -322,6 +477,124 @@ pub fn bring_back(repo: &Repo, d: &Draft, id: &str, by: &str) -> Result<String, 
     commit_on(repo, d, &files, by, &message)
 }
 
+/// A person's new title and description for a save (0.4.36): a commit that changes no file, its body the new
+/// words and its last line `Describes: s-…`. The newest words win, whoever wrote them.
+pub fn describe(repo: &Repo, d: &Draft, id: &str, words: &Said, by: &str) -> Result<String, String> {
+    let all = saves(repo, d)?;
+    let Some(s) = all.iter().find(|s| s.id == id) else { return Err(format!("There is no save {} on this branch.", id)) };
+    if s.published {
+        return Err(format!("Save {} joined main already: its words are in main's history now.", s.n));
+    }
+    if s.title == words.title && s.reason == words.description {
+        return Err(format!("Save {}'s title and description are as they were: nothing to save.", s.n));
+    }
+    let body = crate::edit::defang(&words.body());
+    let mut message = format!("Edited the title and description of \"{}\"", crate::edit::defang(&s.summary).trim_end_matches('.'));
+    if !body.trim().is_empty() {
+        message.push_str("\n\n");
+        message.push_str(body.trim());
+    }
+    message.push_str("\n\n");
+    message.push_str(&trailer(DESCRIBES, std::slice::from_ref(&s.id)));
+    commit_on(repo, d, &[], by, &message)
+}
+
+/// One file a save changed, as its card's Files show it (0.4.36): its text before and after (`None`: no file).
+#[derive(Debug, Clone, Serialize)]
+pub struct FileChange {
+    pub file: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+/// Where a save's Files were laid (0.4.36): on main as it is now, as Publish would write it; on the branch just before
+/// the save, which it builds on (an earlier save of the branch changed the same lines); on the branch just before it
+/// while main changed the same lines since; or, when even that clashes, the file before the save and after its last
+/// correction, which may hold another save's change to the same file.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FilesOn {
+    Main,
+    Branch,
+    MainMoved,
+    Mixed,
+}
+
+impl FilesOn {
+    pub fn word(self) -> &'static str {
+        match self {
+            FilesOn::Main => "main",
+            FilesOn::Branch => "branch",
+            FilesOn::MainMoved => "main_moved",
+            FilesOn::Mixed => "mixed",
+        }
+    }
+}
+
+/// These files' texts at `rev`, with the save's own changes to them laid on, one commit at a time.
+fn laid_own(repo: &Repo, rev: &str, s: &Save, files: &[String]) -> Result<HashMap<String, Option<String>>, String> {
+    let mut texts = repo.read(rev, files)?;
+    for st in &s.steps {
+        let mine: Vec<String> = st.files.iter().filter(|f| files.contains(f)).cloned().collect();
+        if !mine.is_empty() {
+            lay_step(repo, &Step { parent: st.parent.clone(), commit: st.commit.clone(), files: mine }, true, &mut texts)?;
+        }
+    }
+    Ok(texts)
+}
+
+/// What a save alone does to each file it changed (0.4.36), its first `max` files by path and how many more: the
+/// text before and after, laid where `FilesOn` says, so another save on the same file is never part of it but in
+/// the last, said case.
+pub fn save_files(repo: &Repo, d: &Draft, s: &Save, max: usize) -> Result<(Vec<FileChange>, FilesOn, usize), String> {
+    let mut files = s.files.clone();
+    files.sort();
+    let more = files.len().saturating_sub(max);
+    files.truncate(max);
+    let head = repo.head()?;
+    let (mut before, mut after, on) = match laid_own(repo, &head, s, &files) {
+        Ok(after) => (repo.read(&head, &files)?, after, FilesOn::Main),
+        Err(_) => match laid_own(repo, &s.before, s, &files) {
+            Ok(after) => {
+                // main's texts of these files as the branch began: the same means an earlier save of the branch
+                let moved = repo.read(&head, &files)? != repo.read(&d.base, &files)?;
+                (repo.read(&s.before, &files)?, after, if moved { FilesOn::MainMoved } else { FilesOn::Branch })
+            }
+            Err(_) => {
+                let last = s.commits.last().cloned().unwrap_or_default();
+                (repo.read(&s.before, &files)?, repo.read(&last, &files)?, FilesOn::Mixed)
+            }
+        },
+    };
+    let out = files.into_iter().map(|file| FileChange { before: before.remove(&file).flatten(), after: after.remove(&file).flatten(), file }).collect();
+    Ok((out, on, more))
+}
+
+/// The lines a commit that brings saves to main says of them (0.4.36): each save's id, who made it and, by its title
+/// when it has one, what it does, so main's history reads like merged pull requests. Who made each is said in the
+/// page's words, its sign-in kept beside a person People ties it to.
+pub fn said_of(chosen: &[&Save], loaded: &crate::ontology::Ontology) -> String {
+    // who made each save, in the words the page shows: a person People names, never an app's sign-in label (0.4.21)
+    let mut names = crate::people::named(loaded);
+    // two sign-ins among these saves that spell one person are tied to neither (0.4.21 review)
+    for s in chosen {
+        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
+    }
+    // the lasting record keeps the sign-in beside the person it was tied to: "ChatGPT for Priya Shah, as priyashah at
+    // harborpine.example" (0.4.21 review); screens tie it, the commit never loses who signed in
+    let maker = |via: &str| {
+        let (tied, raw) = (crate::review::who_for(via, &names), crate::review::who_for(via, &[]));
+        match raw.rsplit_once(" for ").map(|(_, s)| s.trim()).filter(|s| tied != raw && crate::people::signin_local(s).is_some()) {
+            Some(signin) => format!("{}, as {}", tied, signin),
+            None => tied,
+        }
+    };
+    // each save by its title when it has one (0.4.36), so main's history reads like merged pull requests
+    let said = |s: &Save| if s.title.is_empty() { crate::edit::defang(&s.summary) } else { format!("{} ({})", crate::edit::defang(&s.title), crate::edit::defang(&s.summary)) };
+    // the words' writer too, when a person rewrote them: the record never passes them off as the AI's
+    let words_by = |s: &Save| s.words_by.as_ref().map(|w| format!(", words by {}", crate::edit::defang(w))).unwrap_or_default();
+    chosen.iter().map(|s| format!("{} ({}{}): {}", s.id, maker(&s.via), words_by(s), said(s))).collect::<Vec<_>>().join("\n")
+}
+
 /// A commit on the branch's tip with these files, the ref moved only if nobody saved meanwhile.
 fn commit_on(repo: &Repo, d: &Draft, files: &[(String, Option<String>)], by: &str, message: &str) -> Result<String, String> {
     let lock = crate::edit::repo_lock(&repo.top);
@@ -339,8 +612,10 @@ pub fn laid_on_main(repo: &Repo, saves: &[&Save]) -> Result<Vec<(String, Option<
     let mut order: Vec<String> = Vec::new();
     for s in saves {
         let missing: Vec<String> = s.files.iter().filter(|f| !texts.contains_key(*f)).cloned().collect();
-        for (f, t) in repo.read(&head, &missing)? {
-            texts.insert(f.clone(), t);
+        // in the save's own order, never a map's: the same answer every time (0.4.36 review)
+        let mut read = repo.read(&head, &missing)?;
+        for f in missing {
+            texts.insert(f.clone(), read.remove(&f).flatten());
             order.push(f);
         }
         for st in &s.steps {
@@ -371,22 +646,7 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
     };
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
     let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
-    // who made each save, in the words the page shows: a person People names, never an app's sign-in label (0.4.21)
-    let mut names = crate::people::named(loaded);
-    // two sign-ins among these saves that spell one person are tied to neither (0.4.21 review)
-    for s in &chosen {
-        crate::review::add_signin(&crate::review::who_for(&s.via, &[]), &mut names);
-    }
-    // the lasting record keeps the sign-in beside the person it was tied to: "ChatGPT for Priya Shah, as priyashah at
-    // harborpine.example" (0.4.21 review); screens tie it, the commit never loses who signed in
-    let maker = |via: &str| {
-        let (tied, raw) = (crate::review::who_for(via, &names), crate::review::who_for(via, &[]));
-        match raw.rsplit_once(" for ").map(|(_, s)| s.trim()).filter(|s| tied != raw && crate::people::signin_local(s).is_some()) {
-            Some(signin) => format!("{}, as {}", tied, signin),
-            None => tied,
-        }
-    };
-    let body = chosen.iter().map(|s| format!("{} ({}): {}", s.id, maker(&s.via), crate::edit::defang(&s.summary))).collect::<Vec<_>>().join("\n");
+    let body = said_of(&chosen, loaded);
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
@@ -861,6 +1121,44 @@ pub fn line_up_first(repo: &Repo, d: &Draft, by: &str) -> Result<Option<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 0.4.36: a save's title and description as its commit keeps them, read back the same; a description that reads
+    /// like a title stays words; invisible characters go; a long title is one line cut at a word, a long description
+    /// is cut at a sentence end.
+    #[test]
+    fn a_saves_words_go_into_its_commit_and_come_back_the_same() {
+        let s = Said::new(Some("Region rules:\n one channel\u{200B} per tag"), "Tables with one tag are one channel.\n\n- check the totals\n");
+        assert_eq!((s.title.as_str(), s.description.as_str(), s.cut), ("Region rules: one channel per tag", "Tables with one tag are one channel.\n\n- check the totals", false));
+        assert_eq!(s.body(), "Title: Region rules: one channel per tag\n\nTables with one tag are one channel.\n\n- check the totals");
+        assert_eq!(Said::read(&s.body()), Said { cut: false, ..s.clone() });
+        // a title alone, a description alone, and nothing
+        assert_eq!(Said::read(&Said::new(Some("Only a title"), "").body()), Said { title: "Only a title".into(), ..Default::default() });
+        assert_eq!(Said::read("Just words."), Said { description: "Just words.".into(), ..Default::default() });
+        assert_eq!(Said::new(None, "").body(), "");
+        // somebody's words that read like a title stay words, and a `Title:` line that isn't alone on its line is words
+        let fake = Said::new(None, "Title: not mine\nsaid by Dana");
+        assert_eq!(fake.body(), "· Title: not mine\nsaid by Dana");
+        assert_eq!(Said::read(&fake.body()).title, "");
+        assert_eq!(Said::read("Title: x\nmore on the next line").title, "");
+        // long words
+        let t = Said::new(Some(&"word ".repeat(40)), "").title;
+        assert!(t.chars().count() <= TITLE_MAX && t.ends_with("word…"), "{}", t);
+        let long = "One sentence that says a little. ".repeat(60);
+        let d = Said::new(None, &long);
+        assert!(d.cut && d.description.chars().count() <= DESCRIPTION_MAX && d.description.ends_with("a little.") && long.starts_with(&d.description));
+        let unbroken = "x".repeat(DESCRIPTION_MAX + 10);
+        let u = Said::new(None, &unbroken);
+        assert!(u.cut && u.description.ends_with('…') && u.description.chars().count() <= DESCRIPTION_MAX);
+        // a "." with more text right after it in the whole text is no sentence end: "3.14" is never cut to "3."
+        let pi = format!("{} 3.14159 and more", "word ".repeat((DESCRIPTION_MAX - 2) / 5));
+        let p = Said::new(None, &pi);
+        assert!(p.cut && !p.description.ends_with("3.") && p.description.chars().count() <= DESCRIPTION_MAX, "{}", &p.description[p.description.len() - 20..]);
+        // a tab is a space, a lone CR ends a line, and an emoji keeps its joiner
+        assert_eq!(Said::new(Some("a\tb"), "one\rtwo 👩\u{200D}💻").description, "one\ntwo 👩\u{200D}💻");
+        assert_eq!(Said::new(Some("a\tb"), "").title, "a b");
+        // a marker line inside a description is no marker: `edit::defang` writes it another way
+        assert!(!is_marker(&crate::edit::defang("Describes: s-0123456789")));
+    }
 
     /// 0.4.24: people's views are kept by their size, not only by a count of 64.
     #[test]

@@ -51,22 +51,33 @@ impl Run {
     fn new(dir: &Path, env: &[(&str, &str)]) -> Run {
         Run::with(dir, &[], env)
     }
+    /// The free port is let go before the server binds it, so another test can take it in
+    /// between: a server that says it cannot bind is started again on another port.
     fn with(dir: &Path, flags: &[&str], env: &[(&str, &str)]) -> Run {
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-        let mut c = lorefile(&["serve", "--port", &port.to_string(), "--no-examples", "--dir", dir.to_str().unwrap()]);
-        let mut child = c.args(flags).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-        let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
-        let mut said = Vec::new();
-        for l in lines.by_ref() {
-            let last = l.starts_with("Edit  ");
-            said.push(l);
-            if last {
-                break;
+        for tries in 1.. {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+            let mut c = lorefile(&["serve", "--port", &port.to_string(), "--no-examples", "--dir", dir.to_str().unwrap()]);
+            let mut child = c.args(flags).envs(env.iter().copied()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+            let mut lines = std::io::BufReader::new(child.stderr.take().unwrap()).lines().map_while(Result::ok);
+            let mut said = Vec::new();
+            let mut started = false;
+            for l in lines.by_ref() {
+                started = l.starts_with("Edit  ");
+                said.push(l);
+                if started {
+                    break;
+                }
             }
+            if !started && said.iter().any(|l| l.contains("cannot bind")) {
+                let _ = child.wait();
+                assert!(tries < 20, "no free port in 20 tries: {:#?}", said);
+                continue;
+            }
+            // what it says later is read too, so it never writes to a closed pipe
+            std::thread::spawn(move || lines.for_each(drop));
+            return Run { child, said };
         }
-        // what it says later is read too, so it never writes to a closed pipe
-        std::thread::spawn(move || lines.for_each(drop));
-        Run { child, said }
+        unreachable!()
     }
     /// The one line that starts so.
     fn line(&self, start: &str) -> &str {

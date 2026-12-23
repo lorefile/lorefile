@@ -362,7 +362,7 @@ fn two_people_each_see_their_own_draft_and_agents_see_neither_until_publish() {
     // Vinay publishes: one merge commit on main, by him; agents read it now; his draft is gone
     let (status, r) = page(port, "POST", "/api/draft/publish", "Vinay", json!({}));
     assert_eq!(status, 200, "{}", r);
-    assert_eq!(git(&dir, &["log", "-1", "--format=%an|%s"]), "Vinay via page|Publish 1 change");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%an|%s"]), "Vinay via page|Publish 1 save");
     assert_eq!(git(&dir, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
     assert!(!git(&dir, &["branch", "--list"]).contains("drafts/vinay"));
     assert!(mcp_tool(port, "describe", json!({ "name": "Customer" })).contains("said Vinay"), "agents read the published change");

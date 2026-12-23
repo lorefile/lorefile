@@ -135,6 +135,8 @@ pub struct SchemaInput {
     pub checked: Vec<Checked>,
     pub answers: Option<Answers>,
     pub reason: Option<String>,
+    /// What the save is about, in one line (0.4.36): it heads the save's card on the person's Publish screen.
+    pub title: Option<String>,
     /// What parsing cut (a comment past `MAX_TEXT`), said in `notes`.
     pub cut: Vec<String>,
 }
@@ -243,7 +245,7 @@ fn names(v: Option<&Json>, at: &str) -> Result<Vec<String>, String> {
 /// Over a limit, or with a key it doesn't take, it is refused in words before anything is planned.
 pub fn parse(args: &Json) -> Result<SchemaInput, String> {
     let top = obj(args, "the arguments")?;
-    keys_ok(top, &["source", "tables", "foreign_keys", "joins_seen", "checked", "answers", "reason"], "the arguments")?;
+    keys_ok(top, &["source", "tables", "foreign_keys", "joins_seen", "checked", "answers", "reason", "title"], "the arguments")?;
     let mut input = SchemaInput { cut: Vec::new(), ..Default::default() };
     // the source
     let s = obj(top.get("source").ok_or("send `source`: {kind (bigquery, snowflake, postgres …), project, dataset} — where the tables live, never a login")?, "`source`")?;
@@ -419,6 +421,7 @@ pub fn parse(args: &Json) -> Result<SchemaInput, String> {
         input.answers = Some(ans);
     }
     input.reason = text(top.get("reason"), "`reason`")?;
+    input.title = text(top.get("title"), "`title`")?;
     Ok(input)
 }
 
@@ -1480,7 +1483,8 @@ pub fn input_schema() -> Json {
             "by": { "type": "string", "description": "The user's name: who is asked about the joins nobody counted" },
             "tables": { "type": "object", "description": "Per table: {skip: true (leave it out) or false (bring in one left out), entity (the entity it is, already here or a new name), key: [columns]}", "additionalProperties": { "type": "object", "additionalProperties": false, "properties": { "skip": { "type": "boolean" }, "entity": { "type": "string" }, "key": { "type": "array", "items": { "type": "string" } } } } }
         } },
-        "reason": { "type": "string", "description": "One sentence for the person who reviews it" },
+        "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use. On a person's branch it heads the save's card on their Publish screen, like a pull request's title" },
+        "reason": { "type": "string", "description": "Why, for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
         "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place" }
     } })
 }

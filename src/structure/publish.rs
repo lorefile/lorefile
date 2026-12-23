@@ -544,7 +544,8 @@ fn publish_space(ws: &Ws, p: &Publishing, id: &str, by: &str, cfg_for: &dyn Fn(&
         let line = format!("Publish {}", count(n, "save"));
         crate::mine::publish_some(&w.dir, cfg, &repo, &d, &all, &keep, &w.report, by, by, &w.ont, &line)
     } else {
-        crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, n)
+        let chosen: Vec<&crate::mine::Save> = all.iter().filter(|s| keep.contains(&s.id)).collect();
+        crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, n, &crate::mine::said_of(&chosen, &w.ont))
     };
     if !out.written {
         let why = out.refused.clone().or_else(|| out.diagnostics.iter().find(|x| x.level == crate::validate::Level::Error).map(|x| format!("{} {}", x.code, x.message))).unwrap_or_else(|| "it was not saved".into());

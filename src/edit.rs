@@ -1270,10 +1270,13 @@ fn apply_draft_in(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: 
 }
 
 /// Publish: the person's draft into `main` through the same gate as any save, as one merge
-/// commit ("Publish 3 changes", by them); then the draft branch goes. Refused, with the files
+/// commit ("Publish 3 saves", by them); then the draft branch goes. Refused, with the files
 /// named, when someone else changed one of them on `main` since the draft began: Update my draft
 /// lines them up first. `before` is main's report, `loaded` main's space.
-pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology) -> Outcome {
+/// `saves`: how many saves it brings (0 when they can't be read: its changes are counted then); `said`: what the
+/// commit says of them (`mine::said_of`), its body.
+#[allow(clippy::too_many_arguments)] // one call per kind of publish; a struct would only rename them
+pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize, said: &str) -> Outcome {
     if cfg.git_silent {
         return Outcome::refuse("", git_silent_save());
     }
@@ -1299,10 +1302,10 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
         let _ = crate::branch::discard(repo, d);
         return Outcome::refuse("", "nothing to publish: main already has everything in your branch, so the draft was closed");
     }
-    let n = d.changes.max(1);
-    let summary = format!("Publish {} change{}", n, if n == 1 { "" } else { "s" });
-    let words = format!("{} change{}", n, if n == 1 { "" } else { "s" });
-    let note = Note { via: by, summary: &summary, accepted_by: Some(by), keep_grades: true, merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
+    let (n, what) = if saves > 0 { (saves, "save") } else { (d.changes.max(1), "change") };
+    let summary = format!("Publish {} {}{}", n, what, if n == 1 { "" } else { "s" });
+    let words = format!("{} {}{}", n, what, if n == 1 { "" } else { "s" });
+    let note = Note { via: by, summary: &summary, reason: said, accepted_by: Some(by), keep_grades: true, merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
     let mut out = apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
     if out.written {
         let lock = repo_lock(&repo.top);
@@ -1318,8 +1321,9 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
 /// saves", by the person, with the branch's tip as its second parent so each save's commit stays in History;
 /// what it adds is graded accepted by them, as an Accept grades a proposal (the branch's own grades are
 /// not carried: they are given anew). The branch goes after.
-#[allow(clippy::too_many_arguments)] // the space, the branch, who and how many; a struct would only rename them
-pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize) -> Outcome {
+/// `said`: what the commit says of the saves it brings (`mine::said_of`), its body.
+#[allow(clippy::too_many_arguments)] // the space, the branch, who, how many and what is said of them; a struct would only rename them
+pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize, said: &str) -> Outcome {
     if cfg.git_silent {
         return Outcome::refuse("", git_silent_save());
     }
@@ -1340,7 +1344,7 @@ pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, 
     let n = saves.max(1);
     let summary = format!("Publish {} save{}", n, if n == 1 { "" } else { "s" });
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
-    let note = Note { via: by, summary: &summary, accepted_by: Some(by), merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
+    let note = Note { via: by, summary: &summary, reason: said, accepted_by: Some(by), merge: Some((&d.branch, &d.tip)), loaded: Some(loaded), ..Default::default() };
     let mut out = apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
     if out.written {
         let lock = repo_lock(&repo.top);
@@ -1355,7 +1359,7 @@ pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, 
 /// The commit message: the summary (or what changed, said plainly) and the reason as its body.
 /// A save's commit subject: what it changed in one sentence (an event's summary, #74).
 fn subject(note: &Note, fallback: &str) -> String {
-    if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) }
+    one_line(&if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) })
 }
 
 /// A line of somebody's words that reads like one of the lines Lorefile alone writes at the end of a commit
@@ -1365,8 +1369,14 @@ pub fn defang(text: &str) -> String {
     text.lines().map(|l| if crate::mine::is_marker(l) { format!("· {}", l.trim_start()) } else { l.to_string() }).collect::<Vec<_>>().join("\n")
 }
 
+/// A commit's first line on one line (0.4.36 review): a definition's name with line breaks in it never spills into
+/// the body, where a save's `Title:` is read.
+pub(crate) fn one_line(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || crate::ontology::invisible(c)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 fn message(note: &Note, fallback: &str) -> String {
-    let mut m = defang(&if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) });
+    let mut m = defang(&one_line(&if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) }));
     let reason = note.reason.trim();
     if !reason.is_empty() && reason != note.summary.trim() {
         m.push_str("\n\n");
@@ -9031,7 +9041,7 @@ mod tests {
             std::fs::write(dir.join(".gitattributes"), attributes).unwrap();
             let was = space_and_history(&dir);
             let ont = load(&dir);
-            let out = publish_draft(&dir, cfg, &repo, &draft, &validate::validate(&ont), "Sam via page", &ont);
+            let out = publish_draft(&dir, cfg, &repo, &draft, &validate::validate(&ont), "Sam via page", &ont, 0, "");
             assert_eq!(out.refused.as_deref(), Some(sealed_words("doesn't run on a draft, an Accept or a Publish").as_str()), "{:?}", out);
             assert!(!out.written && out.commit.is_none());
             assert_eq!(space_and_history(&dir), was, "with {:?} in the folder's .gitattributes", attributes);

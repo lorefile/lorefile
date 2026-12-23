@@ -803,7 +803,7 @@ fn waits(dir: &Path, who: &str) -> bool {
 fn publish(dir: &Path, who: &str) -> edit::Outcome {
     let repo = crate::branch::Repo::of(dir, dir).unwrap().unwrap();
     let (ont, before) = edit::check_many(dir, &Overrides::new()).unwrap();
-    edit::publish_draft(dir, gate(), &repo, &draft_of(dir, dir, who), &before, &format!("{} via page", who), &ont)
+    edit::publish_draft(dir, gate(), &repo, &draft_of(dir, dir, who), &before, &format!("{} via page", who), &ont, 0, "")
 }
 
 /// Everything a sync could move in a copy: `HEAD`, where each branch is, and every file's bytes.
