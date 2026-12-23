@@ -393,7 +393,7 @@ fn a_shared_base_never_asks_for_a_customers_table() {
         ("client-globex/sources/globex_db.yaml", "connection: globex_db\nkind: postgres\ndescription: Globex's shop.\n"),
         ("client-globex/types/globex_order.yaml", "entity: GlobexOrder\nextends: Order\ndescription: An order in globex's shop.\nsource: { connection: globex_db, table: orders, key: order_id }\n"),
     ]);
-    let server = Server::start(&s.0.join("acme-base"), &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let server = Server::start(s.0.join("acme-base"), &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
     let sum = get(&server, "/api/summary");
     assert_eq!(sum["built_on"], true, "{}", sum["built_on"]);
     assert_eq!(sum["build"][0]["words"], "no sources yet · 1 entity without data here: spaces built on this one bind their own kinds", "{}", sum["build"][0]);

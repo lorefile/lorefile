@@ -14,6 +14,9 @@ use std::time::Duration;
 
 fn nothing(_: Moved) {}
 
+/// What the servers did at once: the space (or `team`), what was published or who was added, and how it went.
+type Told = Mutex<Vec<(String, String, Result<(), String>)>>;
+
 fn scratch(tag: &str) -> PathBuf {
     let at = std::env::temp_dir().join(format!("lorefile-ws-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&at);
@@ -112,7 +115,7 @@ fn a_workspace_in_a_bucket_saves_each_space_by_itself() {
     let bb = workspace(&b, &at.join("b"));
     assert!(at.join("b/globex/ontology.yaml").exists() && entities(&at.join("b/acme")).contains("tstart"));
     // 5. all at once
-    let told: Mutex<Vec<(String, String, Result<(), String>)>> = Mutex::default();
+    let told: Told = Mutex::default();
     std::thread::scope(|s| {
         let told = &told;
         for (server, home, root) in [("old", &old, &old_dir), ("a", &a, &at.join("a")), ("b", &bb, &at.join("b"))] {
@@ -178,7 +181,10 @@ fn two_servers_make_one_space_at_once_and_one_wins() {
     let made = |home: &Home, root: &Path| {
         home.write(&nothing, |_| match root.join("northwind").exists() {
             true => Err("there is a space named northwind already".to_string()),
-            false => Ok(space(&root.join("northwind"), "northwind")),
+            false => {
+                space(&root.join("northwind"), "northwind");
+                Ok(())
+            }
         })
     };
     let (one, two) = std::thread::scope(|s| {

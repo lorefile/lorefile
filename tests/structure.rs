@@ -887,8 +887,8 @@ fn an_entity_takes_what_belongs_to_it_and_its_stub_asks_nothing() {
     a.priya.ok("/s/a/api/structure/move", json!({ "to": "b", "names": names(&[("entity", "X")]) }));
     let rules_b = git(&sb, &["grep", "-l", "X-001", "drafts/priya"]);
     assert!(!rules_b.is_empty(), "X-001 is in b on the branch");
-    assert!(git(&sb, &["grep", "-l", "takings", "drafts/priya"]).len() > 0, "takings is in b");
-    assert!(git(&sb, &["grep", "-l", "shop_db", "drafts/priya", "--", "sources"]).len() > 0, "shop_db is copied into b");
+    assert!(!git(&sb, &["grep", "-l", "takings", "drafts/priya"]).is_empty(), "takings is in b");
+    assert!(!git(&sb, &["grep", "-l", "shop_db", "drafts/priya", "--", "sources"]).is_empty(), "shop_db is copied into b");
     assert!(show(&sb, "drafts/priya:ontology.yaml").contains("Sales") && show(&sb, "drafts/priya:ontology.yaml").contains("X"), "X is in b's area Sales: {}", show(&sb, "drafts/priya:ontology.yaml"));
     let stub = show(&sa, "drafts/priya:types/x.yaml");
     assert!(stub.contains("use: b:entity:X") && !stub.contains("status: open"), "the stub keeps no open question: {}", stub);
@@ -900,7 +900,7 @@ fn an_entity_takes_what_belongs_to_it_and_its_stub_asks_nothing() {
     a.priya.ok("/s/a/api/structure/move", json!({ "to": "b", "names": names(&[("entity", "P"), ("entity", "Q")]) }));
     assert!(show(&sb, "drafts/priya:relationships/p_of_q.yaml").contains("from: P"), "the link moved");
     assert!(show(&sa, "drafts/priya:relationships/p_of_q.yaml").is_empty(), "and left a");
-    assert!(git(&sb, &["grep", "-l", "PQ-001", "drafts/priya"]).len() > 0, "its guardrail too");
+    assert!(!git(&sb, &["grep", "-l", "PQ-001", "drafts/priya"]).is_empty(), "its guardrail too");
     // the card says what came along and what was copied
     let card = a.priya.get("/api/structure")["mine"].clone();
     let words = card.to_string();
