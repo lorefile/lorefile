@@ -1270,7 +1270,7 @@ fn apply_draft_in(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: 
 }
 
 /// Publish: the person's draft into `main` through the same gate as any save, as one merge
-/// commit ("Publish 3 changes", by them); then the draft branch goes. Refused, with the files
+/// commit ("Publish 3 saves", by them); then the draft branch goes. Refused, with the files
 /// named, when someone else changed one of them on `main` since the draft began: Update my draft
 /// lines them up first. `before` is main's report, `loaded` main's space.
 /// `saves`: how many saves it brings (0 when they can't be read: its changes are counted then); `said`: what the
@@ -1360,7 +1360,7 @@ pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, 
 /// The commit message: the summary (or what changed, said plainly) and the reason as its body.
 /// A save's commit subject: what it changed in one sentence (an event's summary, #74).
 fn subject(note: &Note, fallback: &str) -> String {
-    if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) }
+    one_line(&if note.summary.trim().is_empty() { fallback.to_string() } else { sentence(note.summary) })
 }
 
 /// A line of somebody's words that reads like one of the lines Lorefile alone writes at the end of a commit
@@ -1372,7 +1372,7 @@ pub fn defang(text: &str) -> String {
 
 /// A commit's first line on one line (0.4.36 review): a definition's name with line breaks in it never spills into
 /// the body, where a save's `Title:` is read.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || crate::ontology::invisible(c)).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 

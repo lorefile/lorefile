@@ -531,7 +531,7 @@ fn a_page_edit_under_private_never_enters_a_draft_or_main() {
     // Publish: main gets the shared edit, never the private file
     let (status, r) = page("/s/eve/api/draft/publish", serde_json::json!({ "by": "Sam Lee" }));
     assert_eq!(status, 200, "{}", r);
-    assert_eq!(r["summary"], "Published 1 change: agents read them now", "{}", r);
+    assert_eq!(r["summary"], "Published 1 save: agents read them now", "{}", r);
     assert!(!git(&space, &["ls-tree", "-r", "--name-only", "main"]).contains("private/"), "main holds no file under private/");
     assert!(!git(&space, &["log", "--all", "--name-only", "--format="]).contains("private/"), "no commit anywhere holds one");
     assert!(fs::read_to_string(space.join("types/customer.yaml")).unwrap().contains("Someone who buys from us."), "the shared edit is published");

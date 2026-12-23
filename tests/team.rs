@@ -807,7 +807,7 @@ fn alone_nothing_changes() {
     assert_eq!((auth["owner"].as_bool(), auth["team"].as_bool(), auth["review_required"].as_bool()), (Some(true), Some(false), Some(false)));
     dana.word("rota");
     dana.ok("/api/draft/publish", json!({}));
-    assert_eq!(git(&dir, &["log", "-1", "--format=%an|%cn|%s"]), "Dana via page|Dana via page|Publish 1 change");
+    assert_eq!(git(&dir, &["log", "-1", "--format=%an|%cn|%s"]), "Dana via page|Dana via page|Publish 1 save");
     assert!(dana.get("/api/git/log")["commits"][0].get("accepted_by").is_none());
     let (s, _) = mcp(srv.port, AGENT, "propose_patch", json!({ "op": "add_term", "term": "double", "means": "Shift", "reason": "x" }));
     assert_eq!(s, 200);

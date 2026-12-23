@@ -570,7 +570,13 @@ pub fn commit_in(repo: &Repo, draft: &str, files: &[(String, Option<String>)], b
         Some(t) => t.clone(),
         None => repo.head()?,
     };
-    let c = repo.commit(&parent, &[&parent], files, by, None, message)?;
+    // a commit's first line is one line (0.4.36 security re-check): these messages are a subject and, last, one
+    // line of Lorefile's own (`Lorefile-Move: …`), so a definition's name with line breaks never reaches the body
+    let message = match message.trim_end().rsplit_once("\n\n") {
+        Some((subject, last)) if !last.contains('\n') && last.contains(": ") => format!("{}\n\n{}", crate::edit::one_line(subject), last),
+        _ => crate::edit::one_line(message),
+    };
+    let c = repo.commit(&parent, &[&parent], files, by, None, &message)?;
     repo.set(&refname, &c, was.as_deref())?;
     Ok((was, c))
 }
@@ -583,7 +589,9 @@ pub fn committed(repo: &Repo, draft: &str, id: &str, subject: &str) -> Result<Op
     let range = format!("{}..{}", d.base, d.tip);
     let rows = crate::history::current().log(&repo.top, &crate::history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, crate::history::How::Plumb)?;
     let mark = format!("{}: {}", TRAILER, id);
-    Ok(rows.into_iter().find(|e| e.subject.starts_with(subject) && e.body.lines().any(|l| l.trim() == mark)).map(|e| e.id))
+    // the subject as `commit_in` wrote it: on one line
+    let subject = crate::edit::one_line(subject);
+    Ok(rows.into_iter().find(|e| e.subject.starts_with(&subject) && e.body.lines().any(|l| l.trim() == mark)).map(|e| e.id))
 }
 
 /// A short random id: `m-` and 8 hex digits.

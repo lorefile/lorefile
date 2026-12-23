@@ -270,7 +270,7 @@ fn file_schema(learn: bool) -> Json {
         props["description"] = json!({ "type": "string", "description": "What one row is, e.g. \"One order line sold with a promo code, from the monthly promo-sales export.\"" });
         props["key"] = json!({ "type": "string", "description": "The column that identifies one row, when you know it" });
         props["title"] = json!({ "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Promo sales: one row per order line\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title" });
-        props["reason"] = json!({ "type": "string", "description": "One sentence for the person who reviews it, e.g. what the user said. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" });
+        props["reason"] = json!({ "type": "string", "description": "Why, for the person who reviews it (what the user said, say). On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" });
         props["replaces"] = json!({ "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place. A newer learn of the same file replaces the waiting one by itself" });
         props["skip_because"] = json!({ "type": "string", "maxLength": 300, "description": "Only with answers that say no number: the user's own words asking to save the file without one, e.g. \"just save it, I'll say later\"" });
         props["answers"] = json!({
@@ -771,7 +771,7 @@ fn tool_list_before_templates() -> Json {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
                 "content": { "type": "string", "description": "The full new text of the file, as YAML" },
                 "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Suppliers: every one signs a yearly contract\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
-                "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
+                "reason": { "type": "string", "description": "Why, for the person who reviews it; it becomes the commit message body when edits are committed. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" },
                 "seen": { "type": "string", "description": "[experimental] The `seen` describe {yaml: true} gave with the file's text: refused when the file changed since, so a change is never made on text that is out of date" }
@@ -786,7 +786,7 @@ fn tool_list_before_templates() -> Json {
                     "content": { "type": "string", "description": "The file's full new text, as YAML" }
                 } } },
                 "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Suppliers: every one signs a yearly contract\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
-                "reason": { "type": "string", "description": "One or two sentences for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
+                "reason": { "type": "string", "description": "Why, for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
             }, "required": ["files"] }
         }
@@ -2041,7 +2041,7 @@ impl<'a> Server<'a> {
         let earlier = corrects.and_then(|c| m.saves.iter().find(|x| x.id == c));
         // a person's own words for the save stay (0.4.36 review): the AI is told, and told how they change
         if let Some(by) = earlier.and_then(|x| x.words_by.as_deref()) {
-            asks.push(format!("kept the title and description {} wrote for this save on the page; {} can edit them again before publishing", by, by));
+            asks.push(format!("kept the title and description {} wrote for this save on the page; {} can edit them again before publishing; if what the save does changed, tell {} so they can edit them", by, by, by));
         } else if said.title.is_empty() && earlier.is_none_or(|x| x.title.is_empty()) {
             asks.push(format!("send a `title` (one line: what this save is about, in words the user would use) and a plain `reason` with your next save or correction (`replaces`): they head the save's card on {}'s Publish screen", m.person));
         }
@@ -4593,7 +4593,7 @@ impl<'a> Server<'a> {
             if let (Some(words), false) = (&skip, saves_number) {
                 reason = format!("{} (saved without a number; the user said: \"{}\")", reason, words);
             }
-            let line = edit::sentence(&planned.line);
+            let line = edit::one_line(&edit::sentence(&planned.line));
             let earlier = m.saves.iter().rev().find(|x| x.live() && x.via == self.via && (x.summary == line || x.corrected.last() == Some(&line))).map(|x| x.id.clone());
             let corrects = replaces.clone().or(earlier);
             let before = validate::validate(self.ont);
@@ -4807,7 +4807,7 @@ impl<'a> Server<'a> {
             Err(e) => return Self::text(format!("{} (nothing was saved)", e), true),
         };
         let reason = input.reason.clone().unwrap_or_else(|| format!("{} read the table list of {} {} with its own login", ctx.agent.clone().unwrap_or_else(|| "An agent".into()), crate::warehouse::kind_words(&input.source.kind), crate::warehouse::where_words(&input.source)));
-        let line = edit::sentence(&d.line);
+        let line = edit::one_line(&edit::sentence(&d.line));
         let before = validate::validate(self.ont);
         // My branch: one save, one commit, on the person's branch
         if let Some(m) = &self.mine {

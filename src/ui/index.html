@@ -1367,9 +1367,9 @@ function pubFilesHtml(x){
   const why = {
     branch: 'This save builds on an earlier save of this branch, so its lines are shown against the branch just before it.',
     main_moved: PUB.of
-      ? `${main} changed the same lines since this save was made, so it can’t be published yet. These are the lines as the save changed them; ${esc(PUB.r.person || 'its person')} lines their branch up with ${main} first.`
-      : `${main} changed the same lines since this save was made, so Publish can’t write it yet. These are the lines as the save changed them: your branch needs lining up with ${main} first, and Update my branch says how.`,
-    mixed: 'These lines may hold another save’s change to the same file: they are the file before this save and after its last correction.',
+      ? `${main} changed this file since this save was made, so it can’t be published yet. These are the lines as the save changed them; ${esc(PUB.r.person || 'its person')} lines their branch up with ${main} first.`
+      : `${main} changed this file since this save was made, so Publish can’t write it yet. These are the lines as the save changed them: your branch needs lining up with ${main} first, and Update my branch says how.`,
+    mixed: 'These lines may hold other changes to the same file (another save’s, or main’s that Update my branch brought in): they are the file before this save and after its last correction.',
   }[d.shown];
   let h = why ? `<div class="hint">${why}</div>` : '';
   h += fs.map(f => { const key = x.id + ' ' + f.file; return fileDiffHtml(f, PUB.fd[key] ?? few, key); }).join('');
@@ -1420,7 +1420,7 @@ function fileRows(f, key){
   return memo[k] = rows && rows.map(([t, l]) => ({ t, l, a: t === '+' ? '' : ++na, b: t === '-' ? '' : ++nb }));
 }
 // a fold opened draws its lines; one closed draws none (0.4.36 review: only what is read is built)
-function fdToggle(el, key){ const was = !!PUB.fd[key]; PUB.fd[key] = el.open; if (el.open && !was && !el.querySelector('.fd-body')) drawPublish($('view')); }
+function fdToggle(el, key){ const was = !!PUB.fd[key]; PUB.fd[key] = el.open; if (el.open && !was && !el.querySelector('.fd-body, .fd-big')) drawPublish($('view')); }
 // one file of a save's Files, GitHub-style: its path, +added −removed, then each hunk with three lines around it and
 // both line numbers; its lines only once it is open
 function fileDiffHtml(f, open, key){

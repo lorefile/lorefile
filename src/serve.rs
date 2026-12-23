@@ -2861,13 +2861,14 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             let mut out = edit::publish_draft(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont, live.len(), &crate::mine::said_of(&live, &w.ont));
             let mut j = out.to_json();
             if out.written {
-                let n = d.changes.max(1);
-                let what = format!("published {} change{} from their draft", n, if n == 1 { "" } else { "s" });
+                // saves, as the commit counts them (0.4.36 re-check); changes when they can't be read
+                let (n, unit) = if live.is_empty() { (d.changes.max(1), "change") } else { (live.len(), "save") };
+                let what = format!("published {} {}{} from their draft", n, unit, if n == 1 { "" } else { "s" });
                 // event: space_changed, from the save (edit::apply_files)
                 proposals::log(&w.dir, &by, &format!("{} {}", who, what), &out.file);
                 let _ = crate::asks::set(&w.dir, &id, None);
                 w.take_saved(out.state.take());
-                j["summary"] = json!(format!("Published {} change{}: agents read them now", n, if n == 1 { "" } else { "s" }));
+                j["summary"] = json!(format!("Published {} {}{}: agents read them now", n, unit, if n == 1 { "" } else { "s" }));
                 j["git"] = edit::git_status(&w.dir).unwrap_or(Json::Null);
                 j["stats"] = json!(w.ont.stats());
                 j["trust"] = trust_json(&w.ont);
