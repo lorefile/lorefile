@@ -4006,7 +4006,8 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let obj = body.as_object().cloned().unwrap_or_default();
             for k in obj.keys() {
                 match k.as_str() {
-                    "op" | "metric" | "reason" | "by" | "owner" | "description" | "caveats" | "grain" | "basis" => {}
+                    // a save's `title` (0.4.36) is the save's, read beside the op
+                    "op" | "metric" | "reason" | "title" | "by" | "owner" | "description" | "caveats" | "grain" | "basis" => {}
                     "source" | "filter" | "measure" | "variants" | "sql" | "connection" | "table" | "tool" | "params" => {
                         return Err(format!("set_metric changes words only (owner, description, caveats, grain, basis); `{}` changes what the number is, so propose the metric again with propose_change", k))
                     }
@@ -5301,6 +5302,8 @@ mod tests {
         assert!(e.contains("changes what the number is"), "{}", e);
         assert!(plan(&ont, &json!({ "op": "set_metric", "metric": name })).is_err(), "needs one field");
         assert!(plan(&ont, &json!({ "op": "set_metric", "metric": "nope", "owner": "x" })).is_err());
+        // a save's `title` (0.4.36) beside the op is the save's: never refused
+        assert!(plan(&ont, &json!({ "op": "set_metric", "metric": name, "owner": "Buying team", "title": "Spend is owned by buying" })).is_ok());
         assert!(plan(&ont, &json!({ "op": "set_metric", "metric": name, "basis": "vibes" })).is_err());
     }
 

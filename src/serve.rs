@@ -2788,7 +2788,7 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
                     // event: none (a branch is its person's own until it is published)
                     proposals::log(&w.dir, &by, &format!("{} edited the title and description of save {} of their branch", who, n), "");
                     let after = crate::branch::draft(&repo, &id).ok().flatten().map(|d| crate::branch::draft_json(&repo, &d)).unwrap_or(Json::Null);
-                    let summary = if words.cut { format!("Saved the title and description of save {} (the description was cut at {} characters, at a sentence end)", n, crate::mine::DESCRIPTION_MAX) } else { format!("Saved the title and description of save {}", n) };
+                    let summary = if words.cut { format!("Saved the title and description of save {} (the description was cut at {} characters, at a sentence end)", n, crate::mine::DESCRIPTION_MAX_WORDS) } else { format!("Saved the title and description of save {}", n) };
                     json_response_private(200, &json!({ "ok": true, "written": true, "summary": summary, "draft": after }))
                 }
                 Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e }, "draft": crate::branch::draft_json(&repo, &d) })),
@@ -2855,7 +2855,10 @@ fn draft_api(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root: &P
             json_response_private(out.status(), &j)
         }
         "/api/draft/publish" => {
-            let mut out = edit::publish_draft(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont);
+            // its saves, named on main as an AI's are (0.4.36 review): by title, a person's title edit no change
+            let all = crate::mine::saves(&repo, &d).unwrap_or_default();
+            let live: Vec<&crate::mine::Save> = all.iter().filter(|x| x.live()).collect();
+            let mut out = edit::publish_draft(&w.dir, cfg, &repo, &d, &w.report, &by, &w.ont, live.len(), &crate::mine::said_of(&live, &w.ont));
             let mut j = out.to_json();
             if out.written {
                 let n = d.changes.max(1);
@@ -2969,12 +2972,12 @@ fn names_with(ont: &crate::ontology::Ontology, req: &Asked) -> Vec<String> {
 const SAVE_FILES: usize = 50;
 const SAVE_FILE_TEXT: usize = 300_000;
 
-/// A save's Files (0.4.36): each file's text before and after, and whether it was added, deleted or changed. A
-/// text past `SAVE_FILE_TEXT` is left out (`too_big`), and files past `SAVE_FILES` are counted in `more`.
-fn save_files_json(s: &crate::mine::Save, files: &[crate::mine::FileChange], laid: bool) -> Json {
+/// A save's Files (0.4.36): each file's text before and after, and whether it was added, deleted or changed; `shown`
+/// says where they were laid (`mine::FilesOn`). A text past `SAVE_FILE_TEXT` is left out (`too_big`), and the files
+/// past the first `SAVE_FILES` by path are counted in `more`.
+fn save_files_json(s: &crate::mine::Save, files: &[crate::mine::FileChange], on: crate::mine::FilesOn, more: usize) -> Json {
     let shown: Vec<Json> = files
         .iter()
-        .take(SAVE_FILES)
         .map(|f| {
             let status = match (&f.before, &f.after) {
                 (None, Some(_)) => "added",
@@ -2990,7 +2993,7 @@ fn save_files_json(s: &crate::mine::Save, files: &[crate::mine::FileChange], lai
             }
         })
         .collect();
-    json!({ "id": s.id, "n": s.n, "laid": laid, "files": shown, "more": files.len().saturating_sub(SAVE_FILES) })
+    json!({ "id": s.id, "n": s.n, "shown": on.word(), "files": shown, "more": more })
 }
 
 /// `GET /api/draft/saves`: a branch as the Publish screen shows it (My branch, Part 4): each save as a card,
@@ -3034,8 +3037,8 @@ fn branch_saves(req: &Asked, ctx: &Ctx, slot: &Slot, space: &Space, spaces_root:
     if part == "/api/draft/save/files" {
         let sid = req.params.get("id").map(|s| s.trim().to_string()).unwrap_or_default();
         let Some(s) = all.iter().find(|s| s.id == sid) else { return json_response_private(404, &json!({ "error": format!("There is no save {} on this branch.", sid) })) };
-        return match crate::mine::save_files(&repo, s) {
-            Ok((files, laid)) => json_response_private(200, &save_files_json(s, &files, laid)),
+        return match crate::mine::save_files(&repo, &d, s, SAVE_FILES) {
+            Ok((files, on, more)) => json_response_private(200, &save_files_json(s, &files, on, more)),
             Err(e) => json_response_private(409, &json!({ "error": if edit::is_silent(&e) { edit::git_silent_save() } else { e } })),
         };
     }

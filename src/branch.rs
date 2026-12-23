@@ -640,7 +640,8 @@ pub fn draft_json(repo: &Repo, d: &Draft) -> Json {
     let live: Vec<&crate::mine::Save> = saves.iter().filter(|s| s.live()).collect();
     json!({
         "saves": live.len(),
-        "saves_said": live.iter().map(|s| format!("{} ({})", s.summary, s.who)).collect::<Vec<_>>(),
+        // each by its title when it has one (0.4.36), as its card is headed
+        "saves_said": live.iter().map(|s| format!("{} ({})", if s.title.is_empty() { &s.summary } else { &s.title }, s.who)).collect::<Vec<_>>(),
         "by_ai": live.iter().any(|s| s.by_agent()),
         "review": review,
         "branch": d.branch,
@@ -1091,7 +1092,7 @@ mod tests {
         edits("Sam", "patron", "sam_rule");
         let publish = |who: &str| {
             let (ont, report) = crate::load_ontology(&dir).unwrap();
-            edit::publish_draft(&dir, cfg, &repo, &draft(&repo, &draft_id(who)).unwrap().unwrap(), &report, &format!("{} via page", who), &ont)
+            edit::publish_draft(&dir, cfg, &repo, &draft(&repo, &draft_id(who)).unwrap().unwrap(), &report, &format!("{} via page", who), &ont, 0, "")
         };
         assert!(publish("Dana").written);
         assert!(!publish("Sam").written, "main moved in the same files");

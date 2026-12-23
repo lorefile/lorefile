@@ -1483,8 +1483,8 @@ pub fn input_schema() -> Json {
             "by": { "type": "string", "description": "The user's name: who is asked about the joins nobody counted" },
             "tables": { "type": "object", "description": "Per table: {skip: true (leave it out) or false (bring in one left out), entity (the entity it is, already here or a new name), key: [columns]}", "additionalProperties": { "type": "object", "additionalProperties": false, "properties": { "skip": { "type": "boolean" }, "entity": { "type": "string" }, "key": { "type": "array", "items": { "type": "string" } } } } }
         } },
-        "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in the user's words. On a person's branch it heads the save's card on their Publish screen, like a pull request's title" },
-        "reason": { "type": "string", "description": "One sentence for the person who reviews it. On a person's branch it is the save's description under its `title`: what changes for people and what to check, in plain words (not YAML or op names); several lines and `- ` bullets are fine, at most 1,500 characters" },
+        "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use. On a person's branch it heads the save's card on their Publish screen, like a pull request's title" },
+        "reason": { "type": "string", "description": "One sentence for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
         "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place" }
     } })
 }

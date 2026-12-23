@@ -43,7 +43,7 @@ const LARGE_SPACE: &str = "In a large space `summary` is a map: follow its point
 const READS_MAIN: &str = "You always read `main`, the state people have reviewed: a person's unpublished draft and proposals still waiting (yours too) are not in it until a person publishes or accepts them. When it helps the user, say how what you read relates to the latest named release (`summary` says it); say \"the December release\" only of what you read with `release`.";
 
 /// What a person's own AI is told instead of `READS_MAIN` (My branch, Part 6).
-const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file, learn_schema) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Give each save a `title` (one line: what it is about, in the user's words) and write its `reason` for the person who publishes it (what changes for people, what to check, in plain words): they head the save's card on the page's Publish screen, like a pull request's title and description. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change. When it helps the user, say how what you read relates to the latest named release (`summary` says it); say \"the December release\" only of what you read with `release`, which reads the release alone, never your branch.";
+const READS_BRANCH: &str = "You are this person's own AI: you read `main` with their branch laid over it. What you save (propose_patch, propose_change, propose_bundle, learn_file, learn_schema) is saved to their branch at once, and you can build on it in your next call; describe, search, list and summary mark what comes from it \"in your branch, not yet published\" (other answers include it unmarked), so say so to the user and never pass it off as agreed. Give each save a `title` (one line: what it is about, in words the user would use) and write its `reason` for the person who publishes it (what changes for people, what to check, in plain words, never YAML, file names or op names): they head the save's card on the page's Publish screen, like a pull request's title and description. A correction (`replaces`) may send new ones; its `reason` then says what the whole save does, not only what you fixed. Everyone else's agents read `main`, which changes only when the person publishes their branch on the page (or another person accepts it). Checks (`validate`, `check`, `constraints_for`) answer from main's guardrails and say beside it what the branch would change. When it helps the user, say how what you read relates to the latest named release (`summary` says it); say \"the December release\" only of what you read with `release`, which reads the release alone, never your branch.";
 /// What agents are told at connect time about format 5's two arguments (format 5 spec, step 14).
 const CALLER_AND_PRIVATE: &str = "Pass `caller` with your own name to `validate`, unless this connection was given one: an action may limit who may ask for it (`may_be_called_by`), and the answer says who approves (`requires_approval_from`, with the entry that applied in `approval`). Some definitions are private to a space: every answer leaves them out unless you pass `include_private: true`, which stdio, the agent token and a named token made with --private may, and an OAuth connection only once a person allows it; a check's verdict is the same either way.";
 /// 0.4.14: a template whose tables are its kinds, each with its own source (one client's, one brand's,
@@ -269,8 +269,8 @@ fn file_schema(learn: bool) -> Json {
         props["entity"] = json!({ "type": "string", "description": "The entity's name, e.g. PromoSale. Left out, it comes from the file name" });
         props["description"] = json!({ "type": "string", "description": "What one row is, e.g. \"One order line sold with a promo code, from the monthly promo-sales export.\"" });
         props["key"] = json!({ "type": "string", "description": "The column that identifies one row, when you know it" });
-        props["title"] = json!({ "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in the user's words (\"Promo sales: one row per order line\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title" });
-        props["reason"] = json!({ "type": "string", "description": "One sentence for the person who reviews it, e.g. what the user said. On a person's branch it is the save's description under its `title`: what changes for people and what to check, in plain words (not YAML or op names); several lines and `- ` bullets are fine, at most 1,500 characters" });
+        props["title"] = json!({ "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Promo sales: one row per order line\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title" });
+        props["reason"] = json!({ "type": "string", "description": "One sentence for the person who reviews it, e.g. what the user said. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" });
         props["replaces"] = json!({ "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place. A newer learn of the same file replaces the waiting one by itself" });
         props["skip_because"] = json!({ "type": "string", "maxLength": 300, "description": "Only with answers that say no number: the user's own words asking to save the file without one, e.g. \"just save it, I'll say later\"" });
         props["answers"] = json!({
@@ -488,7 +488,6 @@ pub fn core_tool_definitions() -> Json {
             "description": "Save one thing you learned, for a person to review. Ops: add_term {term, means (an entity), description}: a word people use. set_type_description {type, text}: what an entity is. set_property_description {type, property, text}: what a field is. add_site_note {connection, note}: one quirk of a website source. Descriptions: 2,000 characters at most. Always add reason.",
             "inputSchema": { "type": "object", "properties": {
                 "op": { "type": "string", "enum": CORE_OPS },
-                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line naming the save, in the user's words: it heads the save's card on the person's Publish screen" },
                 "reason": { "type": "string", "description": "One sentence on why" }
             }, "additionalProperties": true }
         }),
@@ -759,8 +758,8 @@ fn tool_list_before_templates() -> Json {
                 "op": { "type": "string", "enum": crate::patch::OPS.as_slice() },
                 "decided": { "description": "Who decided this, when and where: {by (the person or team, never a document, an archive, a form, a system or a company: those go in source), at, source: {kind, ref, link}, statement, status} or a list; goes on what the op makes or changes", "oneOf": [{ "type": "object" }, { "type": "array", "items": { "type": "object" } }] },
                 "ops": { "type": "array", "description": "Several ops as one change, in the order they depend on each other; each item has the same fields as a single call", "items": { "type": "object", "additionalProperties": true } },
-                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in the user's words (\"Region rules: one channel per region tag\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
-                "reason": { "type": "string", "description": "One sentence on why, for the person who reviews it. On a person's branch it is the save's description under its `title`: what changes for people and what to check, in plain words (not YAML or op names); several lines and `- ` bullets are fine, at most 1,500 characters" },
+                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Suppliers: every one signs a yearly contract\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
+                "reason": { "type": "string", "description": "Why, for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" }
             }, "additionalProperties": true }
@@ -771,8 +770,8 @@ fn tool_list_before_templates() -> Json {
             "inputSchema": { "type": "object", "properties": {
                 "file": { "type": "string", "description": "Path relative to the ontology folder, ending in .yaml, e.g. types/supplier.yaml" },
                 "content": { "type": "string", "description": "The full new text of the file, as YAML" },
-                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in the user's words (\"Region rules: one channel per region tag\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
-                "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed. On a person's branch it is the save's description under its `title`: what changes for people and what to check, in plain words (not YAML or op names); several lines and `- ` bullets are fine, at most 1,500 characters" },
+                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Suppliers: every one signs a yearly contract\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
+                "reason": { "type": "string", "description": "One or two sentences on why; becomes the commit message body when edits are committed. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" },
                 "answers_flag": { "type": "string", "description": "[experimental] The id of a flag (`f-20261216-1`, from `needs_you`) this save fixes, when the user asked you to fix what was flagged: the flag's sheet says your save answers it. A person closes it" },
                 "seen": { "type": "string", "description": "[experimental] The `seen` describe {yaml: true} gave with the file's text: refused when the file changed since, so a change is never made on text that is out of date" }
@@ -786,8 +785,8 @@ fn tool_list_before_templates() -> Json {
                     "path": { "type": "string", "description": "Relative to the ontology folder, ending in .yaml, e.g. types/baggage/bags/bag.yaml" },
                     "content": { "type": "string", "description": "The file's full new text, as YAML" }
                 } } },
-                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in the user's words (\"Region rules: one channel per region tag\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
-                "reason": { "type": "string", "description": "One or two sentences for the person who reviews it. On a person's branch it is the save's description under its `title`: what changes for people and what to check, in plain words (not YAML or op names); several lines and `- ` bullets are fine, at most 1,500 characters" },
+                "title": { "type": "string", "maxLength": 100, "description": "[experimental] One line, at most 100 characters: what this save is about, in words the user would use (\"Suppliers: every one signs a yearly contract\"). On a person's branch it heads the save's card on their Publish screen, like a pull request's title; a correction (`replaces`) may send a new one" },
+                "reason": { "type": "string", "description": "One or two sentences for the person who reviews it. On a person's branch it is the save's description under its `title`, for the person who publishes it, in plain words (not YAML, file names or op names): what changes for people, and what to check; lines and `- ` bullets are kept, 1,500 characters at most. With `replaces` it takes the place of the save's description: say again what the whole save does, not only what you fixed, or leave `reason` out to keep the earlier one" },
                 "replaces": { "type": "string", "description": "The id of your own earlier suggestion still waiting for review (its `queued`): this corrected one takes its place, so a person reviews only this one" }
             }, "required": ["files"] }
         }
@@ -897,6 +896,17 @@ struct ReleaseAsk {
     list_name: Option<String>,
     /// The call asked for private definitions.
     private: bool,
+}
+
+/// Whether a description reads like it was written for a machine (0.4.36 review): it names a `propose_patch` op, or
+/// a `.yaml` file. A field's name (`buyer_id`) is fine.
+fn reads_like_ops(text: &str) -> bool {
+    let words = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '/' || c == '-'));
+    words.into_iter().any(|w| {
+        let w = w.trim_matches(|c: char| c == '.' || c == '-');
+        // only ops whose name has an underscore: "move" and "promote" are words too
+        (w.contains('_') && crate::patch::OPS.contains(&w)) || (w.ends_with(".yaml") && w.len() > 5)
+    })
 }
 
 /// Who a caller is the AI of, and their branch (My branch): set by the server that knows the caller.
@@ -1990,6 +2000,11 @@ impl<'a> Server<'a> {
         }
     }
 
+    /// A save's title (0.4.36): beside the op, or on the first of `ops` when an AI put it there.
+    fn save_title(args: &Json) -> Option<String> {
+        Self::arg_str(args, &["title"]).or_else(|| args["ops"].get(0).and_then(|o| o["title"].as_str()).map(str::to_string))
+    }
+
     /// A save routed to the person's branch: the save, then its answer, with an earlier suggestion `replaces`
     /// named set aside. `None` when this caller has no branch.
     #[allow(clippy::too_many_arguments)] // one call per kind of save; a struct would only rename them
@@ -2023,11 +2038,19 @@ impl<'a> Server<'a> {
         let mut answer = self.branch_result(m, &out, save.as_deref(), summary, corrects.is_some());
         // what the card's heading needs (0.4.36): said once in the answer, never a refusal
         let mut asks: Vec<String> = Vec::new();
-        if said.title.is_empty() && !corrects.is_some_and(|c| m.saves.iter().any(|x| x.id == c && !x.title.is_empty())) {
-            asks.push(format!("send a `title` (one line: what this save is about, in the user's words) and a plain `reason` with your next save or correction (`replaces`): they head the save's card on {}'s Publish screen", m.person));
+        let earlier = corrects.and_then(|c| m.saves.iter().find(|x| x.id == c));
+        // a person's own words for the save stay (0.4.36 review): the AI is told, and told how they change
+        if let Some(by) = earlier.and_then(|x| x.words_by.as_deref()) {
+            asks.push(format!("kept the title and description {} wrote for this save on the page; {} can edit them again before publishing", by, by));
+        } else if said.title.is_empty() && earlier.is_none_or(|x| x.title.is_empty()) {
+            asks.push(format!("send a `title` (one line: what this save is about, in words the user would use) and a plain `reason` with your next save or correction (`replaces`): they head the save's card on {}'s Publish screen", m.person));
         }
         if said.cut {
-            asks.push(format!("your `reason` was cut at {} characters, at a sentence end", crate::mine::DESCRIPTION_MAX));
+            asks.push(format!("your `reason` was cut at {} characters, at a sentence end", crate::mine::DESCRIPTION_MAX_WORDS));
+        }
+        // a description written for a machine (0.4.36 review): op names or file names, said once
+        if earlier.is_none_or(|x| x.words_by.is_none()) && reads_like_ops(&said.description) {
+            asks.push(format!("your `reason` names ops or files: write it for {} in plain words (what changes for people, what to check), and send it with `replaces`", m.person));
         }
         if save.is_some() && !asks.is_empty() {
             if let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
@@ -2325,7 +2348,7 @@ impl<'a> Server<'a> {
                 n => format!("{} files: {}", n, files.iter().map(|(f, _)| f.as_str()).collect::<Vec<_>>().join(", ")),
             });
             let touched = edit::Touched::Files(files.iter().filter_map(|(f, _)| edit::safe_rel_path(f).ok()).collect());
-            if let Some(a) = self.save_mine(&files, &summary, &crate::mine::Said::new(Self::arg_str(args, &["title"]).as_deref(), &reason), None, replaces.as_deref(), &before, Some(touched)) {
+            if let Some(a) = self.save_mine(&files, &summary, &crate::mine::Said::new(Self::save_title(args).as_deref(), &reason), None, replaces.as_deref(), &before, Some(touched)) {
                 return Self::with_as_yaml(a, &as_yaml);
             }
         }
@@ -4284,7 +4307,10 @@ impl<'a> Server<'a> {
                     let rel = edit::safe_rel_path(&file).unwrap_or_else(|_| file.clone());
                     let (kind, name) = edit::describe_content(&rel, &content);
                     let summary = if kind.is_empty() || kind == "file" { String::new() } else { format!("changed the {} {}", kind, name) };
-                    if let Some(a) = self.save_mine(&[(file.clone(), content.clone())], &summary, &crate::mine::Said::new(Self::arg_str(args, &["title"]).as_deref(), &reason), None, replaces.as_deref(), &before, Some(edit::Touched::Files(vec![rel]))) {
+                    // a correction that brings no words of its own keeps the earlier description, never Lorefile's note
+                    // alone ("Lorefile kept 1 decision list…", 0.4.36 review)
+                    let words = if replaces.as_deref().is_some_and(crate::mine::is_id) && Self::arg_str(args, &["reason"]).is_none_or(|r| r.trim().is_empty()) { "" } else { reason.as_str() };
+                    if let Some(a) = self.save_mine(&[(file.clone(), content.clone())], &summary, &crate::mine::Said::new(Self::save_title(args).as_deref(), words), None, replaces.as_deref(), &before, Some(edit::Touched::Files(vec![rel]))) {
                         return Self::with_as_yaml(a, &as_yaml);
                     }
                 }
@@ -4364,7 +4390,7 @@ impl<'a> Server<'a> {
                                 let summary = if plan.sentences().len() == 1 { plan.sentences()[0].clone() } else { format!("{} changes: {}", plan.sentences().len(), plan.sentences().join("; ")) };
                                 let label = if plan.kinds.len() == 1 { Some((plan.kinds[0].0.as_str(), plan.kinds[0].1.as_str())) } else { None };
                                 let defs = plan.kinds.iter().zip(plan.op_files.iter()).map(|((k, n), f)| (k.clone(), n.clone(), f.clone())).collect();
-                                if let Some(a) = self.save_mine(&plan.files, &summary, &crate::mine::Said::new(Self::arg_str(args, &["title"]).as_deref(), &reason), label, replaces.as_deref(), &before, Some(edit::Touched::Defs(defs))) {
+                                if let Some(a) = self.save_mine(&plan.files, &summary, &crate::mine::Said::new(Self::save_title(args).as_deref(), &reason), label, replaces.as_deref(), &before, Some(edit::Touched::Defs(defs))) {
                                     return a;
                                 }
                             }
@@ -4397,7 +4423,7 @@ impl<'a> Server<'a> {
                         let before = validate::validate(ont);
                         if self.mine.is_some() {
                             let touched = edit::Touched::Defs(vec![(p.kind.clone(), p.name.clone(), p.file.clone())]);
-                            if let Some(a) = self.save_mine(&[(p.file.clone(), p.text.clone())], &p.summary, &crate::mine::Said::new(Self::arg_str(args, &["title"]).as_deref(), &reason), Some((&p.kind, &p.name)), replaces.as_deref(), &before, Some(touched)) {
+                            if let Some(a) = self.save_mine(&[(p.file.clone(), p.text.clone())], &p.summary, &crate::mine::Said::new(Self::save_title(args).as_deref(), &reason), Some((&p.kind, &p.name)), replaces.as_deref(), &before, Some(touched)) {
                                 return a;
                             }
                         }
