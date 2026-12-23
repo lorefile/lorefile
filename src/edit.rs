@@ -1321,9 +1321,8 @@ pub fn publish_draft(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d
 /// saves", by the person, with the branch's tip as its second parent so each save's commit stays in History;
 /// what it adds is graded accepted by them, as an Accept grades a proposal (the branch's own grades are
 /// not carried: they are given anew). The branch goes after.
-#[allow(clippy::too_many_arguments)] // the space, the branch, who and how many; a struct would only rename them
 /// `said`: what the commit says of the saves it brings (`mine::said_of`), its body.
-#[allow(clippy::too_many_arguments)] // one call per kind of publish; a struct would only rename them
+#[allow(clippy::too_many_arguments)] // the space, the branch, who, how many and what is said of them; a struct would only rename them
 pub fn publish_branch(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, d: &crate::branch::Draft, before: &Report, by: &str, loaded: &Ontology, saves: usize, said: &str) -> Outcome {
     if cfg.git_silent {
         return Outcome::refuse("", git_silent_save());
