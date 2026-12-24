@@ -41,6 +41,11 @@ const FLAG: &str = "flag-";
 /// (`Mine::clashes`): the one that comes second lines the two up and saves again, so no count is lost.
 pub(super) const USAGE: &str = "usage.json";
 
+/// Another MCP's tool lists, as AIs saw them (0.4.37, `mcp_tools`), `.lorefile/tools.json`: kept by a plain name too, so
+/// a Lorefile from before it leaves it alone. A save of it stands in another one's way, as any file of the space's own
+/// does: the request that comes second is answered again on the other's lists, so none is lost.
+pub(super) const TOOLS: &str = "tools.json";
+
 /// The settled suggestions (0.4.24, `proposals::settled`): the index and each piece, kept by a plain name as a flag
 /// is, so a Lorefile from before them keeps them in the bucket and leaves them alone. A piece never changes once it
 /// is written, and a new server fetches one only when something asks for a card of it (`Home::bring_settled`): until
@@ -383,7 +388,7 @@ pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option
         return found.map(Some).map_err(|e| e.to_string());
     }
     let found = match at {
-        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE => crate::spaces::own_path(dir, at),
+        _ if at.split_once('/').is_some_and(|(folder, _)| CARDS.contains(&folder)) || at == EARLIER || at == USAGE || at == TOOLS => crate::spaces::own_path(dir, at),
         _ if flag_id(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.json", crate::flags::FOLDER, flag_id(at).unwrap_or_default())),
         SETTLED => crate::spaces::own_path(dir, &format!("{}/{}", crate::proposals::settled::DIR, crate::proposals::settled::INDEX)),
         _ if piece(at).is_some() => crate::spaces::own_path(dir, &format!("{}/{}.jsonl", crate::proposals::settled::DIR, piece(at).unwrap_or_default())),
@@ -425,6 +430,7 @@ pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
     }
     out.insert(EARLIER.into(), own.join(EARLIER));
     out.insert(USAGE.into(), own.join(USAGE));
+    out.insert(TOOLS.into(), own.join(TOOLS));
     for folder in CARDS {
         crate::spaces::no_link(&own.join(folder)).map_err(|e| e.to_string())?;
         let entries = match std::fs::read_dir(own.join(folder)) {
@@ -658,6 +664,22 @@ mod tests {
         assert!(mine.clashes(&was, &now));
     }
 
+    /// Another MCP's tool lists (0.4.37) are kept by a plain name, which an older Lorefile keeps in the bucket and leaves
+    /// alone; a save of them waits for another server's, so two AIs' lists are both kept.
+    #[test]
+    fn tool_lists_are_kept_by_a_plain_name_and_a_save_of_them_waits() {
+        let tip = "a".repeat(40);
+        let good = json!({ "layout": 1, "main": "main", "branches": { "main": { "tip": tip, "packs": [] } }, "files": { "tools.json": format!("state/{}", "c".repeat(32)) }, "log": [], "saved": { "at": "", "by": "" }, "saves": [] });
+        Current::read(good.to_string().as_bytes()).unwrap();
+        assert!(!TOOLS.contains('/') && place_ok(TOOLS) && !of_workspace(TOOLS));
+        assert!(place(Path::new("/nowhere"), Some(Path::new("/nowhere")), TOOLS).unwrap().unwrap().ends_with(".lorefile/tools.json"));
+        let mine = Mine { files: BTreeMap::from([(TOOLS.to_string(), Some(format!("state/{}", "d".repeat(32))))]), ..Default::default() };
+        let was = Current::read(good.to_string().as_bytes()).unwrap();
+        let mut now = was.clone();
+        now.files.insert(TOOLS.into(), format!("state/{}", "e".repeat(32)));
+        assert!(mine.clashes(&was, &now));
+    }
+
     /// The settled suggestions (0.4.24) are kept by plain names, as a flag is: the index, and each piece, which an older
     /// Lorefile keeps in the bucket and leaves alone. Nothing else is read as a piece.
     #[test]
@@ -693,7 +715,7 @@ mod tests {
     fn what_is_kept_beside_the_history() {
         let d = std::env::temp_dir().join(format!("lorefile-kept-beside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/usage.json", ".lorefile/proposals/p-1.json", ".lorefile/flags/f-20261216-1.json", "private/pay.yaml", "private/types/a b.yaml"];
+        let kept = [".lorefile/team.json", ".lorefile/tokens.json", ".lorefile/oauth.json", ".lorefile/oauth.key", ".lorefile/sign-out", ".lorefile/earlier.jsonl", ".lorefile/draft-reviews/sam.json", ".lorefile/team-seen.json", ".lorefile/tokens-used.json", ".lorefile/usage.json", ".lorefile/tools.json", ".lorefile/proposals/p-1.json", ".lorefile/flags/f-20261216-1.json", "private/pay.yaml", "private/types/a b.yaml"];
         let not = [".lorefile/flags/notes.txt", ".lorefile/flags/x.json", ".lorefile/auth.toml", ".lorefile/events.jsonl", ".lorefile/bucket/known.json", ".lorefile/examples/x/ontology.yaml", "data/rows.csv", "private/data/rows.csv", "private/.DS_Store", "types/shift.yaml", "key.json"];
         for f in kept.iter().chain(&not) {
             std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();

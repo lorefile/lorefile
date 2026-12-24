@@ -697,7 +697,15 @@ pub fn mcp_lines() -> Vec<String> {
         let name = t["name"].as_str().unwrap_or("?").to_string();
         let read = t["annotations"]["readOnlyHint"].as_bool() == Some(true);
         let lvl = t["_meta"]["lorefile/level"].as_str().unwrap_or("experimental");
-        kv.push((name.clone(), format!("{}, {}", lvl, if read { "reads only" } else { "may change the space (a person accepts)" })));
+        // a tool that records what an AI saw (0.4.37, `learn_tools`) changes no definition, and nobody accepts it
+        let does = if read {
+            "reads only"
+        } else if crate::mcp::RECORD_TOOLS.contains(&name.as_str()) {
+            "records what an AI saw, beside the space; changes no definition"
+        } else {
+            "may change the space (a person accepts)"
+        };
+        kv.push((name.clone(), format!("{}, {}", lvl, does)));
         let required: Vec<&str> = t["inputSchema"]["required"].as_array().map(|r| r.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
         for (arg, s) in t["inputSchema"]["properties"].as_object().cloned().unwrap_or_default() {
             // an argument whose description starts "[experimental]" may change within 0.4.x

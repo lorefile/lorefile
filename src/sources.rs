@@ -102,7 +102,9 @@ pub const HIDDEN: &str = "(not shown: it could be a secret; name an environment 
 pub fn safe_config(s: &SourceDef) -> Map<String, Json> {
     // a website source's settings named like a session, at any depth, and a note, an account or a page
     // that holds a secret, are hidden too (0.3.6 review, M1 and S7): `site::secret_problems` says so (W130)
-    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() || crate::site::hidden_setting(s, k) { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
+    // an MCP source's address with a login or a key in it, a connect line or any setting that looks like one (0.4.37):
+    // `mcp_source::secret_problems` says so (W130)
+    s.config.iter().map(|(k, v)| (k.clone(), if could_be_secret(k, v).is_some() || crate::site::hidden_setting(s, k) || crate::mcp_source::hidden_setting(s, k) { json!(HIDDEN) } else { serde_json::to_value(v).unwrap_or(Json::Null) })).collect()
 }
 
 /// A `server` or `path` as Lorefile shows it: a password in it (`postgres://app:s3cret@db/prod`,
@@ -661,6 +663,10 @@ pub fn describe(ont: &Ontology, s: &SourceDef) -> Json {
     if let Some(site) = crate::site::read(s) {
         j["site"] = crate::site::describe_block(ont, &site);
     }
+    // an MCP server (0.4.37): where a person connects it and how they sign in
+    if let Some(c) = crate::mcp_source::read(s) {
+        j["connect"] = crate::mcp_source::block(&c);
+    }
     j
 }
 
@@ -821,6 +827,10 @@ pub fn warnings(ont: &Ontology) -> Vec<(&'static str, String, String, String)> {
         for (k, v) in &s.config {
             // a website source's session-named settings and notes are said once, by `site::secret_problems`
             if crate::site::is_website(s) && (k == "notes" || crate::site::is_session_setting(k)) {
+                continue;
+            }
+            // an MCP source's settings are said once, by `mcp_source::secret_problems` (0.4.37): nobody needs a secret there
+            if crate::mcp_source::is_mcp(s) {
                 continue;
             }
             if let Some(why) = could_be_secret(k, v) {

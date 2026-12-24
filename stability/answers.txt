@@ -230,6 +230,10 @@ where_is         copies[].key
 where_is         copies[].kind
 where_is         copies[].lag
 where_is         copies[].recipe
+where_is         copies[].recipe.connect
+where_is         copies[].recipe.connect.server
+where_is         copies[].recipe.connect.sign_in
+where_is         copies[].recipe.connect.words
 where_is         copies[].recipe.connection
 where_is         copies[].recipe.convert
 where_is         copies[].recipe.convert.budget

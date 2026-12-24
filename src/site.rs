@@ -51,7 +51,7 @@ pub fn is_website(s: &SourceDef) -> bool {
 }
 
 /// A setting's value as text, when it is a plain one (a string, a number or a yes/no).
-fn text(v: &Yaml) -> Option<String> {
+pub(crate) fn text(v: &Yaml) -> Option<String> {
     match v {
         Yaml::String(s) => Some(s.trim().to_string()),
         Yaml::Number(n) => Some(n.to_string()),
@@ -224,7 +224,7 @@ pub fn clean_address(url: &str) -> String {
 
 /// `https://` or `http://`, in any case: a full address rather than a path. Both are one rule,
 /// in W158 and in the matcher alike: the scheme is never compared.
-fn is_full(p: &str) -> bool {
+pub(crate) fn is_full(p: &str) -> bool {
     let low = p.trim_start().to_ascii_lowercase();
     low.starts_with("https://") || low.starts_with("http://")
 }
@@ -236,7 +236,7 @@ struct Parts {
 }
 
 /// The scheme and host of an address, and the path after them (starting with `/`).
-fn split_head(clean: &str) -> (&str, &str) {
+pub(crate) fn split_head(clean: &str) -> (&str, &str) {
     let start = clean.find("://").map_or(0, |i| i + 3);
     match clean[start..].find('/') {
         Some(i) => clean.split_at(start + i),
@@ -379,7 +379,7 @@ pub fn lookup<'a>(sites: &'a [Site], address: &str) -> Vec<(&'a Site, &'a Page)>
 /// A part of an address that could be a token, a session or a code: a run of 20 or more letters
 /// and digits with a digit in it (a reset link's code, hex included), what the setting check
 /// flags, or a `name=value` (plainly or as `%3D`).
-fn token_like(seg: &str) -> bool {
+pub(crate) fn token_like(seg: &str) -> bool {
     let low = seg.to_ascii_lowercase();
     seg.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| run.len() >= 20 && run.chars().any(|c| c.is_ascii_digit()))
         || crate::sheets::secret_value(seg).is_some()
@@ -388,7 +388,7 @@ fn token_like(seg: &str) -> bool {
 }
 
 /// An address as an answer shows it: each part of the path that could be a token is `***`.
-fn shown(addr: &str) -> String {
+pub(crate) fn shown(addr: &str) -> String {
     let (head, path) = split_head(addr);
     let segs: Vec<&str> = path.split('/').map(|s| if token_like(s) { "***" } else { s }).collect();
     format!("{}{}", head, segs.join("/"))
@@ -416,7 +416,7 @@ const SESSION_PARTS: [&str; 15] = ["cookie", "session", "sessid", "passcode", "c
 const SESSION_WORDS: [&str; 7] = ["sid", "otp", "mfa", "2fa", "pin", "auth", "refresh"];
 
 /// What W130 says of a setting named like a session.
-const SESSION_WHY: &str = "is named like a session (a cookie, a session, a sign-in header or a one-time code)";
+pub(crate) const SESSION_WHY: &str = "is named like a session (a cookie, a session, a sign-in header or a one-time code)";
 
 /// A name's words: split at anything but a letter or a digit, and where a capital follows a small
 /// letter (`sessionId` is `session`, `id`), all lower case.
@@ -514,7 +514,7 @@ pub fn note_secret(note: &str) -> Option<&'static str> {
 
 /// Why something inside a setting looks like a session or a secret, at any depth: a key named
 /// like one (a session's name, or `password`, `token`, `key` …), or a text that says one.
-fn inner_secret(v: &Yaml) -> Option<String> {
+pub(crate) fn inner_secret(v: &Yaml) -> Option<String> {
     match v {
         Yaml::Mapping(m) => m.iter().find_map(|(k, v)| {
             let name = text(k).unwrap_or_default();
@@ -995,7 +995,7 @@ fn account_problem(account: &str) -> Option<&'static str> {
 
 /// Whether a name (a page's, or what a binding's `table:` says) may be said back in a sentence:
 /// never one that looks like an address or a login, since it could carry a query or a session.
-fn sayable(name: &str) -> bool {
+pub(crate) fn sayable(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 64 && !name.contains("://") && !name.chars().any(|c| c.is_control() || matches!(c, '?' | '#' | '@' | '=' | '&'))
 }
 

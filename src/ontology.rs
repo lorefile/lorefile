@@ -2909,6 +2909,14 @@ impl Ontology {
                     j["source"]["readable_here"] = json!(false);
                     j["source"]["hint"] = json!(crate::learn::hint(&t.name, &s.table));
                 }
+                // on an MCP server (0.4.37): where a person connects it and how they sign in
+                if let Some(c) = crate::mcp_source::connect_block(self, &s.connection) {
+                    j["source"]["connect"] = c;
+                }
+                // the server didn't list its tool, or an argument it passes, when an AI last looked (0.4.37)
+                if let Some(n) = crate::mcp_tools::note(self, &s.connection, &s.tool, s.params.keys()) {
+                    j["source"]["tools_note"] = json!(n);
+                }
                 if self.graded.has_file {
                     j["source"]["trust"] = self.grade_of(TKind::Binding, &t.name).to_json(TKind::Binding);
                 }

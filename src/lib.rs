@@ -193,6 +193,8 @@ mod preview;
 mod private;
 mod retired;
 mod mcp;
+mod mcp_source;
+mod mcp_tools;
 #[cfg(feature = "serve")]
 mod oauth;
 mod ontology;

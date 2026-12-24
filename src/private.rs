@@ -574,7 +574,8 @@ impl PrivateSet {
                 };
                 s.is_private(i.kind, &i.name).then_some(i)
             });
-            let by = by.or_else(|| q.run.as_ref().map(|r| Item::new(Kind::Source, r.connection.trim())).filter(|i| s.is_private(i.kind, &i.name)));
+            // the run's source, or (0.4.37) any source one of its steps calls
+            let by = by.or_else(|| q.run.as_ref().and_then(|r| r.connections().into_iter().map(|c| Item::new(Kind::Source, c)).find(|i| s.is_private(i.kind, &i.name))));
             if let Some(i) = by {
                 s.add(item.clone(), Why::With(i), &q.file, None);
                 // its decisions are private with it, as step 8 makes a private definition's (0.4.22 review)

@@ -1802,6 +1802,56 @@ fn flags_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &st
     }
 }
 
+/// What the page's `/api/tool` says to a tool list (0.4.37): an AI sends it.
+const TOOLS_FROM_AI: &str = "An AI sends another MCP's tool list over MCP (learn_tools), with its own key; the page doesn't.";
+
+/// Another MCP's tools, as AIs saw them (0.4.37, specs/2026-12-24-mcp-sources.md, Parts 4 and 5): `GET /api/mcp-tools`
+/// (Needs you's two groups, Another MCP changed and the changing tools no action names, and whose list each MCP
+/// source's newest is) and `POST /api/mcp-tools/no-rule` (`{connection, tool, on}`: a person says a changing tool needs
+/// no rule, or takes that back). Marking is a person's, on the page, as closing a flag is: whoever may edit, never a
+/// bearer token, so no AI marks it. It touches `.lorefile/tools.json` alone.
+#[allow(clippy::too_many_arguments)] // one call per kind of request, as `flags_api`
+fn mcp_tools_api(req: &Asked, st: &crate::spaces::Loaded, method: &Method, path: &str, body: &Json, json_body: bool, editable: bool, builtin: bool) -> Resp {
+    let ont = &st.ont;
+    let may = editable && req.accepts_here() && !builtin;
+    if *method == Method::Get && path == "/api/mcp-tools" {
+        let mut j = crate::mcp_tools::page(ont);
+        j["may_mark"] = json!(may);
+        return json_response_private(200, &j);
+    }
+    if *method != Method::Post || path != "/api/mcp-tools/no-rule" {
+        return json_response(405, &json!({ "error": "method not allowed" }));
+    }
+    if !write_allowed(req) {
+        return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+    }
+    if !json_body {
+        return json_response_private(415, &json!({ "error": "send the body as application/json" }));
+    }
+    if builtin {
+        return json_response_private(403, &json!({ "error": SHIPPED_READ_ONLY }));
+    }
+    if !may {
+        return json_response_private(403, &json!({ "error": "only somebody who may edit this space marks a tool; with edit mode off, start the server with --allow-edit", "editable": false }));
+    }
+    // who: the person the page signed in, else the name typed in this browser
+    let me = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
+    let by = crate::trust::by_words(me.as_deref(), "page");
+    if crate::trust::who_said(&by) == "a person" {
+        return json_response_private(400, &json!({ "error": "Type your name first: a mark says who decided it.", "name_needed": true }));
+    }
+    let on = body.get("on").and_then(Json::as_bool).unwrap_or(true);
+    let (connection, tool) = (str_field(body, "connection"), str_field(body, "tool"));
+    match crate::mcp_tools::mark(&st.dir, ont, connection, tool, &crate::trust::who_said(&by), on) {
+        Ok(j) => {
+            // event: no event (a tool list is Lorefile's own note beside the history, nothing a host acts on)
+            proposals::log(&st.dir, &by, &format!("{} `{}` on {}", if on { "marked no rule needed for" } else { "asked for a rule again for" }, tool.trim(), connection.trim()), "");
+            json_response_private(200, &j)
+        }
+        Err(e) => json_response_private(409, &json!({ "error": cap_first(&e) })),
+    }
+}
+
 /// What AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1): `GET /api/usage` (each definition's line,
 /// Needs you's question, the switch), `POST /api/usage` (Settings' switch: `{counting: false}` deletes the counts) and
 /// `POST /api/usage/keep` (`{kind, name}`: Needs you doesn't ask about it for 90 days). Both writes touch
@@ -1889,6 +1939,8 @@ fn writes_past_review(req: &Asked, body: &Json) -> bool {
         "/api/flags" | "/api/flags/close" => true,
         // what AIs read (0.4.23): the switch and Keep touch only `.lorefile/usage.json`
         "/api/usage" | "/api/usage/keep" => true,
+        // another MCP's tools (0.4.37): "no rule needed" touches only `.lorefile/tools.json`
+        "/api/mcp-tools/no-rule" => true,
         "/api/git/undo" | "/api/git/init" | "/api/git/commit" | "/api/git/remote" | "/api/git/push" => true,
         "/api/git/sync" => body.get("status").and_then(|v| v.as_bool()).unwrap_or(false),
         // named releases: a name changes no definition; going back is a save on the person's branch
@@ -7331,6 +7383,17 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         return resp;
     }
 
+    // another MCP's tools, as AIs saw them (0.4.37, specs/2026-12-24-mcp-sources.md, Parts 4 and 5)
+    if path == "/api/mcp-tools" || path == "/api/mcp-tools/no-rule" {
+        let editable = base_edit.allow && !space.builtin;
+        let resp = match read(&slot) {
+            Ok(st) => mcp_tools_api(req, &st, &method, &path, &body, json_body, editable, space.builtin),
+            Err(e) => json_response(500, &json!({ "error": format!("{} could not be loaded: {:#}", space_id, e), "space": space_id })),
+        };
+        touched();
+        return resp;
+    }
+
     // what AIs read (0.4.23, specs/2026-12-16-usage-and-flags.md, Part 1)
     if path == "/api/usage" || path == "/api/usage/keep" {
         let editable = base_edit.allow && !space.builtin;
@@ -8202,6 +8265,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
         (Method::Post, "/api/check") => json_response(200, &McpServer::with_data(ont, st.data()).with_private(&st).with_via(edit::PAGE).call_tool("validate", &body)),
         (Method::Post, "/api/tool") => {
             let name = body.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            // another MCP's tool list (0.4.37) is an AI's, sent over /mcp with its own key: never the page's
+            if crate::mcp::RECORD_TOOLS.contains(&name) {
+                return packed(req, json_response_private(403, &json!({ "error": TOOLS_FROM_AI })));
+            }
             let args = body.get("arguments").cloned().unwrap_or(json!({}));
             json_response(200, &mcp.call_tool(name, &args))
         }

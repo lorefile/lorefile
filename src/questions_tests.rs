@@ -695,3 +695,72 @@ fn words_on_a_short_field_keep_the_check_and_a_hand_written_name_clash_is_e002()
     sp.write("logic/questions.yaml", &format!("{QUESTIONS}  - question: Acme_Warehouse\n    asks: What is in the warehouse?\n    answer: List every table the warehouse holds, with what each is for.\n    uses: [Agreement]\n"));
     assert!(errors(&sp.load()).iter().any(|e| e.starts_with("E002") && e.contains("Acme_Warehouse")), "{:?}", errors(&sp.load()));
 }
+
+// ---------------------------------------------------------------------------
+// Steps (0.4.37): the fingerprint covers every step
+// ---------------------------------------------------------------------------
+
+const PLATFORM: &str = "sources:\n  - connection: acme-platform\n    kind: mcp\n    server: acme-platform\n    description: Acme's partner platform.\n  - connection: acme-reports\n    kind: mcp\n    server: acme-reports\n    description: Acme's reports on each partner.\n";
+const STEPS_Q: &str = r#"  - question: latest_partner_report
+    asks: Did a partner's latest report arrive, and is it complete?
+    answer: Say when the newest report arrived and whether every section is in it.
+    uses: [Partner]
+    params:
+      partner: "One partner's key, like globex."
+    run:
+      connection: acme-platform
+      steps:
+        - tool: list_reports
+          params: { partner: "{{partner}}" }
+          keep: the newest report's report_id
+        - tool: get_report
+          params: { report_id: from step 1 }
+"#;
+
+#[test]
+fn editing_a_step_makes_a_checked_question_need_checking_again() {
+    let sp = acme("steps-lapse");
+    sp.write("sources/platform.yaml", PLATFORM);
+    let text = format!("{QUESTIONS}{STEPS_Q}");
+    sp.write("logic/questions.yaml", &text);
+    let ont = sp.load();
+    assert!(errors(&ont).is_empty(), "{:?}", errors(&ont));
+    let mut book = TrustBook::default();
+    book.questions.insert("latest_partner_report".into(), record(&ont, TKind::Question, "latest_partner_report", Grade::Checked, "Priya Shah via page", "2026-12-01"));
+    sp.write("trust.yaml", &trust::render(&book));
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["latest_partner_report"]), State::Checked);
+    // a step's tool, params, keep or connection changed by hand: the check no longer stands
+    for (was, now) in [
+        ("tool: get_report", "tool: get_report_v2"),
+        ("report_id: from step 1", "report_id: the first report"),
+        ("keep: the newest report's report_id", "keep: the oldest report's report_id"),
+        ("        - tool: get_report\n", "        - tool: get_report\n          connection: acme-reports\n"),
+    ] {
+        sp.write("logic/questions.yaml", &text.replace(was, now));
+        let ont = sp.load();
+        assert_eq!(state(&ont, &ont.questions["latest_partner_report"]), State::Lapsed, "{now}");
+        assert_eq!(say(&ont, &ont.questions["latest_partner_report"]), "Was checked by Priya Shah on 1 Dec 2026. Its recipe or something it uses changed since, so the check no longer stands.");
+    }
+    // as it was checked, it stands again
+    sp.write("logic/questions.yaml", &text);
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["latest_partner_report"]), State::Checked);
+    // a person's save of a new step ends the check, as any change to the recipe does
+    save(&sp, "logic/questions.yaml", &text.replace("tool: get_report", "tool: get_report_v2"), Who::Person, "Sam Lee via page");
+    let ont = sp.load();
+    assert_eq!(state(&ont, &ont.questions["latest_partner_report"]), State::Accepted);
+}
+
+#[test]
+fn a_question_whose_step_calls_a_private_source_is_private() {
+    let sp = acme("steps-private");
+    sp.write("sources/platform.yaml", &PLATFORM.replace("    description: Acme's reports on each partner.\n", "    description: Acme's reports on each partner.\n    private: true\n"));
+    sp.write("logic/questions.yaml", &format!("{QUESTIONS}{}", STEPS_Q.replace("        - tool: get_report\n", "        - tool: get_report\n          connection: acme-reports\n")));
+    assert!(errors(&sp.load()).is_empty(), "{:?}", errors(&sp.load()));
+    let l = crate::spaces::Loaded::open(&sp.0, false).unwrap();
+    let public = l.public().expect("a space that keeps something private has a public view");
+    assert!(public.ont.questions.contains_key("open_issues_by_agreement") && !public.ont.questions.contains_key("latest_partner_report"));
+    let text = hidden(&sp, "can_answer", json!({ "question": "Did a partner's latest report arrive, and is it complete?" }));
+    assert!(!text.contains("latest_partner_report") && !text.contains("acme-reports"), "{text}");
+}
