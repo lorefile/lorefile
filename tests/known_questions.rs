@@ -43,7 +43,12 @@ fn diags(dir: &Path) -> Vec<Json> {
 
 /// JSON-RPC lines to `lorefile mcp`, one reply per request.
 fn talk(dir: &Path, requests: &[Json]) -> Vec<Json> {
-    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    talk_with(dir, &[], requests)
+}
+
+/// The same, with more of `mcp`'s flags (`--tools core`).
+fn talk_with(dir: &Path, flags: &[&str], requests: &[Json]) -> Vec<Json> {
+    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(dir).args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     {
         let mut stdin = child.stdin.take().unwrap();
         for r in requests {
@@ -100,6 +105,23 @@ fn any_ai_is_told_to_ask_first_and_can_answer_answers_over_stdio() {
     assert_eq!(missing["missing"][0]["words"], json!(["churn"]));
 }
 
+/// `--tools core` and `--tools stable` don't offer `can_answer` (0.4.37 review, ontology S4): `summary` then names a
+/// tool they have, `where_is`, and says the answer is not a checked one. Every tool: as before.
+#[test]
+fn summary_names_a_tool_the_caller_has() {
+    let sp = acme("core", true);
+    let summary = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "summary", "arguments": {} } });
+    for set in ["core", "stable"] {
+        let replies = talk_with(&sp.0, &["--tools", set], std::slice::from_ref(&summary));
+        let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Known questions: 1 (0 checked). `can_answer`, which reads them, is not offered here: before you answer a question about numbers or rows, call `where_is` for where the rows live, and say your answer is not a checked one."), "{}: {}", set, text);
+        assert!(!text.contains("call can_answer"), "{}: {}", set, text);
+    }
+    let replies = talk(&sp.0, &[summary]);
+    let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Known questions: 1 (0 checked). Before you answer a question about numbers or rows, call can_answer."), "{}", text);
+}
+
 /// The example space of known questions (Acme, three questions, the preview on): it loads with no error, and
 /// can_answer finds its questions by the words people use.
 #[test]
@@ -148,6 +170,9 @@ fn a_question_with_steps_is_given_numbered_each_with_how_to_connect() {
     let sp = platform("steps", STEPS);
     let space = lorefile::Space::load(&sp.0).unwrap();
     assert!(errors_of(&space).is_empty(), "{:?}", errors_of(&space));
+    // copies before 0.4.37 refuse a questions file with steps, and W153 says so (0.4.37 review, engineer S3)
+    let w153: Vec<String> = space.validate().warnings().filter(|d| d.code == "W153").map(|d| d.message.clone()).collect();
+    assert!(w153.len() == 1 && w153[0].starts_with("preview `known-questions@1` is on") && w153[0].ends_with("copies older than 0.4.37 will not read this space"), "{:?}", w153);
     let a = space.tool("can_answer", json!({ "question": "Did a customer's latest study finish, and can we trust it?" })).unwrap();
     assert_eq!(a["known"][0]["name"], "latest_study_and_trust", "{}", a);
     let run = &a["known"][0]["run"];
@@ -163,6 +188,8 @@ fn a_question_with_steps_is_given_numbered_each_with_how_to_connect() {
     assert!(steps[2]["connect"]["words"].as_str().unwrap().starts_with("If you don't have `acme-reports`, ask the person to connect the `acme-reports` MCP and sign in as themselves."), "{}", steps[2]);
     assert!(run.get("connect").is_none(), "{}", run);
     assert!(a["how"].as_str().unwrap().starts_with("Follow `run.steps` in order, calling each step's tool on its MCP server with your own login."), "{}", a);
+    // "from step 1" is where a value comes from, never a value to send (0.4.37 review, ontology note 7)
+    assert!(a["how"].as_str().unwrap().contains("a param that says `from step N` is a value you take from that step's answer, never the words themselves"), "{}", a);
     // describe (and the page, which draws it) gives the same steps
     let d = space.tool("describe", json!({ "name": "latest_study_and_trust" })).unwrap();
     assert_eq!(d["run"], *run, "{}", d);
@@ -229,6 +256,7 @@ fn a_question_without_steps_answers_as_before() {
     let sp = acme("no-steps", true);
     let space = lorefile::Space::load(&sp.0).unwrap();
     assert!(errors_of(&space).is_empty(), "{:?}", errors_of(&space));
+    assert!(space.validate().warnings().any(|d| d.code == "W153" && d.message.ends_with("copies older than 0.4.22 will not read this space")), "{:?}", space.validate().diagnostics());
     let a = space.tool("can_answer", json!({ "question": "How many agreements did each partner sign this quarter?" })).unwrap();
     assert_eq!(a["known"][0]["run"], json!({ "connection": "acme_warehouse", "sql": "select partner_id, count(*) from agreements group by partner_id" }), "{}", a);
     assert_eq!(a["how"], "Run `run` with your own login for acme_warehouse. Change nothing in it. Start with the `say` sentence: this recipe is not a checked answer.");

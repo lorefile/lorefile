@@ -887,6 +887,11 @@ pub const OPS: [&str; 58] = [
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
 pub const EXPERIMENTAL_OPS: [&str; 13] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule"];
 
+/// The fields of a stable op that are experimental (0.4.37, `specs/2026-12-24-mcp-sources.md`): an MCP source's
+/// settings, which `stability/mcp.txt` marks so they may change within 0.4.x.
+#[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
+pub const EXPERIMENTAL_FIELDS: [(&str, &str); 5] = [("add_source", "sign_in"), ("add_source", "connect"), ("set_source_info", "url"), ("set_source_info", "sign_in"), ("set_source_info", "connect")];
+
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)

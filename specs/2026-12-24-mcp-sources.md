@@ -2,6 +2,12 @@
 
 Written 2026-12-24 for Vinay to decide on. **Status: Decided 2026-12-24 by Vinay: every recommended answer accepted ("Yes, as recommended"). Not built; ships in 0.4.37.**
 
+**As built (0.4.37, after the release reviews):**
+- `learn_tools` keeps names, argument names and the read-only hint only. Descriptions are taken and never kept (not cut at 200), so what one AI read from another server never reaches another AI (Part 4, Tests).
+- A changing tool is ruled by an **action** that `does` a function whose `runs` (or a step) names it: actions have no `runs` of their own, and a function alone is not the rule (Part 5, decision 13).
+- A list is kept only for an MCP source on main, and a list sent in a shared base reaches every space built on it.
+- `add_source` / `set_source_info`'s new fields are marked experimental in `stability/mcp.txt` (Tests, "Unchanged").
+
 **Base:** `main` at `2cc96cf` (0.4.36).
 
 **Builds on:** [ARCHITECTURE.md §17, "any MCP is a source"](../ARCHITECTURE.md), [known questions](2026-12-16-known-questions.md), [what AIs read, and "This answer is wrong"](2026-12-16-usage-and-flags.md), [a customer queries their own data](2026-12-19-client-data-with-context.md) (customer keys, internal spaces), [websites as a source](2026-12-02-format-4-agent-features.md) (Step B).
@@ -139,9 +145,9 @@ A known question's `run` may hold `steps`: up to 6 calls, in order, each on an M
 ```yaml
 # logic/questions.yaml
 questions:
-  - name: latest_study_and_trust
+  - question: latest_study_and_trust
     asks: Did a customer's latest study finish, and can we trust it?
-    params: { customer: the customer's id on the platform, e.g. globex }
+    params: { customer: "the customer's id on the platform, e.g. globex" }
     run:
       connection: acme-platform
       steps:

@@ -729,6 +729,8 @@ pub fn mcp_lines() -> Vec<String> {
             kv.push((format!("propose_patch op {}.{}", op, f.trim_start_matches('?')), tag(exp, "a value, required".into())));
         }
         for f in takes {
+            // a field of a stable op may be experimental on its own (an MCP source's settings, 0.4.37)
+            let exp = exp || crate::patch::EXPERIMENTAL_FIELDS.contains(&(op, *f));
             kv.push((format!("propose_patch op {}.{}", op, f), tag(exp, "a value".into())));
         }
     }
@@ -1111,6 +1113,19 @@ mod tests {
     fn every_key_has_a_reader() {
         let left: Vec<&&str> = NOT_READ_YET.iter().collect();
         assert!(left.is_empty(), "keys nothing reads yet: {:?}", left);
+    }
+
+    /// The 0.4.37 review (engineer note): an MCP source's settings on `add_source` and `set_source_info` are
+    /// experimental, as the spec says, though their ops are stable; each is a field its op takes.
+    #[test]
+    fn an_experimental_field_of_a_stable_op_is_marked() {
+        let table = crate::patch::op_table();
+        let lines = mcp_lines();
+        for (op, f) in crate::patch::EXPERIMENTAL_FIELDS {
+            assert!(table.iter().any(|(o, _, takes, lvl)| *o == op && *lvl == "stable" && takes.contains(&f)), "{}.{}", op, f);
+            assert!(lines.iter().any(|l| l.starts_with(&format!("propose_patch op {}.{} ", op, f)) && l.ends_with("[experimental] a value")), "{}.{}", op, f);
+        }
+        assert!(lines.iter().any(|l| l.starts_with("propose_patch op add_source.url ") && l.ends_with(" a value") && !l.contains("[experimental]")), "a website's `url` stays stable");
     }
 
     #[test]

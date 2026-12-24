@@ -238,7 +238,8 @@ fn words(s: &str) -> Vec<String> {
     out
 }
 
-const MONTHS: [&str; 24] = [
+/// Month names and their usual short forms (also how `mcp` tells a date from a word, 0.4.37).
+pub(crate) const MONTHS: [&str; 24] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
 ];
 static PERIOD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(q[1-4]|h[12]|fy\d+|w\d+|wk\d+|\d+(st|nd|rd|th)|(19|20)\d\d(q[1-4]|h[12]|m\d+)?|q[1-4](19|20)?\d\d)$").unwrap());

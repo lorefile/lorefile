@@ -372,7 +372,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
     // E036 and E037 (a preview this copy lacks; a preview key while the preview is off), then W153
     // and W154 (a preview is on; on and unused)
     r.diags.extend(ont.preview_diags.iter().cloned());
-    r.diags.extend(crate::preview::w153(&ont.previews_on));
+    // a known question's `run.steps` came to `known-questions@1` in 0.4.37: older copies can't read a file that has them
+    let steps = ont.questions.values().any(|q| q.run.as_ref().is_some_and(|r| !r.steps.is_empty()));
+    let later: &[(&str, &str)] = if steps { &[(crate::preview::KNOWN_QUESTIONS.name, crate::questions::STEPS_SINCE)] } else { &[] };
+    r.diags.extend(crate::preview::w153(&ont.previews_on, later));
     r.diags.extend(crate::preview::w154(&ont.previews_on, &ont.preview_uses));
     // W166: a review date that is past, or is no date (preview `review-by@1`, #77; a known question's
     // re-check date is part of `known-questions@1`)

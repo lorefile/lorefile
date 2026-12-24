@@ -667,10 +667,8 @@ pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let mut more: Vec<String> = Vec::new();
     if !b.filter.is_empty() {
         j["filter"] = json!(b.filter);
-        // a document database's recipe says its filter as the match already (0.4.37)
-        if j["how"] != "documents" {
-            more.push(format!("Keep only the rows where {}.", filter_words(&b.filter)));
-        }
+        // in plain words too beside a document database's match (0.4.37 review): a small model reads this one first
+        more.push(format!("Keep only the rows where {}.", filter_words(&b.filter)));
     }
     if !b.convert.is_empty() {
         j["convert"] = json!(b.convert.iter().map(|(f, c)| (f.clone(), json!(c.words()))).collect::<serde_json::Map<String, Json>>());
@@ -780,12 +778,19 @@ fn documents_recipe(src: Option<&SourceDef>, kind: &str, b: &TypeSource, key: &s
         .filter(|v| crate::sources::could_be_secret("database", v).is_none() && crate::sources::env_name("database", v).is_none())
         .and_then(crate::site::text)
         .filter(|d| crate::site::sayable(d));
+    // "any of" in the database's own terms (0.4.37 review): MongoDB's `$in`; Firestore and DynamoDB take the list and
+    // are told their own word for it
+    let mongo = matches!(kind, "mongodb" | "mongo");
     let matching: serde_json::Map<String, Json> = b
         .filter
         .iter()
         .map(|(f, vs)| {
             let vals: Vec<Json> = vs.all().iter().map(|v| serde_json::to_value(v).unwrap_or(Json::Null)).collect();
-            (f.clone(), if vals.len() == 1 { vals[0].clone() } else { json!(vals) })
+            (f.clone(), match vals.len() {
+                1 => vals[0].clone(),
+                _ if mongo => json!({ "$in": vals }),
+                _ => json!(vals),
+            })
         })
         .collect();
     let table = b.table.trim();
@@ -798,7 +803,7 @@ fn documents_recipe(src: Option<&SourceDef>, kind: &str, b: &TypeSource, key: &s
     }
     words.push_str(", with your document-database MCP (read-only). This ontology says what the fields mean.");
     if matching.values().any(Json::is_array) {
-        words.push_str(" A list in the match means any of its values.");
+        words.push_str(if kind == "dynamodb" { " A list in the match means any of its values: `IN` in DynamoDB's filter expression." } else { " A list in the match means any of its values: Firestore's `in` operator." });
     }
     let mut j = json!({ "how": "documents", "connection": b.connection, "kind": kind, "table": table });
     j[what] = json!(table);

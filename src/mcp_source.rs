@@ -84,16 +84,152 @@ pub fn word(w: &str) -> Option<&'static str> {
     SIGN_IN.into_iter().find(|s| *s == w)
 }
 
-/// Why an address is never shown, if it isn't: a login before the host, or what is left once it is cleaned and masked
-/// still looks like a secret. Anything else is shown cleaned (no query, no fragment) and masked (`***`).
+/// The part of an address before its path, however its scheme and its slashes are written (`https://`, `//`,
+/// `https:/\`, `https:///`, or none): where a login would sit.
+fn authority(u: &str) -> String {
+    let u = u.trim().replace('\\', "/");
+    // a scheme is letters (and `+`, `-`, `.`) before the first `:`, with no `/` before it
+    let scheme = u.find(':').filter(|&i| u[..i].starts_with(|c: char| c.is_ascii_alphabetic()) && u[..i].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')));
+    let rest = scheme.map_or(u.as_str(), |i| &u[i + 1..]);
+    rest.trim_start_matches('/').split(['/', '?', '#']).next().unwrap_or("").to_string()
+}
+
+/// Why an address is never shown, if it isn't: a login before the host (`sam:pw@`, also percent-encoded, and however
+/// the slashes before it are written), or what is left once it is cleaned and masked still looks like a secret.
+/// Anything else is shown cleaned (no query, no fragment) and masked (`***`).
 fn url_hidden_why(u: &str) -> Option<&'static str> {
     let u = u.trim();
-    let rest = u.find("://").map_or(u, |i| &u[i + 3..]);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    let at = authority(u);
+    if at.contains('@') || at.to_ascii_lowercase().contains("%40") {
         return Some("has a login before the host");
     }
     site::note_secret(&site::shown(&site::clean_address(u))).map(|_| "looks like it holds a secret")
+}
+
+// --- a `connect` line --------------------------------------------------------------------------------------------
+
+/// What W130 says of a `connect` line, and why it is never shown.
+const HOLDS_HEADER: &str = "holds a sign-in header, a key or a token with its value";
+const HOLDS_ADDRESS: &str = "holds an address with a login, or with a part that looks like a token or a key";
+const HOLDS_TOKEN: &str = "holds a word that looks like a token or a key";
+const HOLDS_ENCODED: &str = "holds a percent-encoded word, as a key or a token often is";
+
+/// The punctuation a word of a sentence is wrapped in.
+const WRAP: &[char] = &['"', '\'', '`', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '.', '!', '?'];
+
+/// The words that say how a sign-in header's value is read: the credential follows them (`Bearer abc…`).
+const SCHEMES: [&str; 3] = ["bearer", "basic", "digest"];
+
+/// The small words between a name and its value (`token is …`, `key: …`, `set it to …`).
+const LINKS: [&str; 10] = ["is", "was", "to", "as", "of", "=", ":", "-", "–", "token"];
+
+/// A word that stands for a value without being one: `<token>`, `{{key}}`, `[key]`, `$ACME_TOKEN`, `${ACME_TOKEN}`,
+/// `YOUR_KEY`, `API_KEY`, `***`.
+fn placeholder(raw: &str) -> bool {
+    let r = raw.trim_matches([',', ';', '.', '!', '?', '"', '\'', '`', ')']);
+    let t = r.trim_matches(WRAP);
+    r.starts_with(['<', '{', '[', '$'])
+        || t.is_empty()
+        || !t.chars().any(|c| c.is_ascii_alphanumeric())
+        || t.to_ascii_lowercase().contains("your")
+        || (t.chars().all(|c| c.is_ascii_uppercase() || c == '_' || c == '-') && t.chars().any(|c| c.is_ascii_uppercase()))
+}
+
+/// A word that reads as a value rather than a word of the sentence: not a placeholder, 6 characters or more, and with a
+/// digit, a capital after its first letter, one of `+ / = _`, or 20 characters or more.
+fn value_like(raw: &str) -> bool {
+    let t = raw.trim_matches(WRAP);
+    let n = t.chars().count();
+    !placeholder(raw) && n >= 6 && (t.chars().any(|c| c.is_ascii_digit()) || t.chars().skip(1).any(|c| c.is_ascii_uppercase()) || t.contains(['+', '/', '=', '_']) || n >= 20)
+}
+
+/// A word that is an address: one with `://`, one starting `//`, a login (`sam:pw@host`), or a host and a path
+/// (`mcp.acme.example/k/…`).
+fn is_address(t: &str) -> bool {
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    t.contains("://") || t.starts_with("//") || t.starts_with("\\\\") || (t.contains('@') && t[..t.find('@').unwrap_or(0)].contains(':')) || (host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')) && t.len() > host.len())
+}
+
+/// A name of a sign-in header, a key, a token or a secret: `Authorization`, `X-API-Key`, `client_secret`, `api_key`,
+/// `key`, `token`, `Cookie`, `Bearer`.
+fn credential_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    !low.is_empty() && (crate::sheets::secret_column(&low).is_some() || SCHEMES.contains(&low.as_str()) || ((low.contains('-') || matches!(low.as_str(), "authorization" | "cookie")) && site::is_session_setting(&low)))
+}
+
+/// How many `%XX` escapes a word holds.
+fn escapes(t: &str) -> usize {
+    t.as_bytes().windows(3).filter(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit()).count()
+}
+
+/// A text with each `%XX` read as the character it stands for.
+fn percent_decoded(t: &str) -> String {
+    let b = t.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            out.push(u8::from_str_radix(&t[i + 1..i + 3], 16).unwrap_or(b'%'));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Why the words of a line look like they hold a secret, if they do: an address in it with a login or a token-like
+/// part (as `url` is judged), a long run of letters and digits (as a part of an address's path is), a `name=value` whose
+/// name says a key, and a header, a scheme or a key's name followed by its value (`Authorization: Basic …`,
+/// `X-API-Key: …`, `Bearer …`, `client_secret …`, `token tok_…`).
+fn words_secret(text: &str) -> Option<&'static str> {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    for (i, w) in raw.iter().enumerate() {
+        let t = w.trim_matches(WRAP);
+        if t.is_empty() {
+            continue;
+        }
+        if is_address(t) {
+            if url_hidden_why(t).is_some() || url_part_why(t).is_some() || site::note_secret(t).is_some() {
+                return Some(HOLDS_ADDRESS);
+            }
+            continue;
+        }
+        if escapes(t) >= 3 {
+            return Some(HOLDS_ENCODED);
+        }
+        if t.split(|c: char| !c.is_ascii_alphanumeric()).any(|run| run.len() >= 20 && run.chars().any(|c| c.is_ascii_digit())) {
+            return Some(HOLDS_TOKEN);
+        }
+        if let Some((name, value)) = t.split_once(['=', ':']).filter(|(_, v)| !v.is_empty()) {
+            if credential_name(name) && value_like(value) {
+                return Some(HOLDS_HEADER);
+            }
+        }
+        let name = t.trim_end_matches([':', '=']);
+        if credential_name(name) {
+            // the value comes after the small words and the scheme: `Authorization: Bearer abc…`
+            let next = raw[i + 1..].iter().find(|n| {
+                let n = n.trim_matches(WRAP).to_ascii_lowercase();
+                !(n.is_empty() || LINKS.contains(&n.as_str()) || SCHEMES.contains(&n.as_str()))
+            });
+            if next.is_some_and(|n| value_like(n)) {
+                return Some(HOLDS_HEADER);
+            }
+        }
+    }
+    None
+}
+
+/// Why a `connect` line looks like it holds a login, a key or a token, if it does: what a note is judged by
+/// (`site::note_secret`), then each word as `words_secret` reads it; and the same again once percent-decoded.
+pub(crate) fn line_secret(line: &str) -> Option<&'static str> {
+    let decoded = percent_decoded(line);
+    let mut texts = vec![line];
+    if decoded != line {
+        texts.push(decoded.as_str());
+    }
+    texts.into_iter().find_map(|t| site::note_secret(t).or_else(|| words_secret(t)))
 }
 
 /// Why a part of an address looks like a token or a key, if one does: a part of its path (shown as `***`), or a part of
@@ -136,9 +272,44 @@ fn plain_word(t: &str) -> bool {
     !t.is_empty() && t.chars().count() <= 24 && t.chars().all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
 }
 
+/// A setting's value that is plainly a setting: a number with a unit or none (`30m`, `1800`, `15 min`, `PT30M`).
+fn setting_value(t: &str) -> bool {
+    let t = t.trim();
+    let digits = t.trim_start_matches(|c: char| c.is_ascii_alphabetic()).trim_start();
+    let unit = digits.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.').trim();
+    !digits.is_empty() && digits.starts_with(|c: char| c.is_ascii_digit()) && unit.chars().count() <= 8 && unit.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// A session-named setting whose name says a code itself (`pin`, `otp`, `passcode`, `cookie`, `csrf`, `sid`): its
+/// value is that code, even when it is only digits.
+fn names_a_code(key: &str) -> bool {
+    let compact: String = key.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    ["pin", "otp", "passcode", "code", "cookie", "csrf", "xsrf", "jwt", "sid", "sessid", "bearer", "magiclink"].iter().any(|w| compact.contains(w))
+}
+
+/// Whether a value under a session-named setting looks like the session itself (0.4.37 review: `session_timeout: 30m`
+/// is a setting, not a session): a line that holds a secret, a word of letters and digits of 8 characters or more, or,
+/// under a name that says a code (`pin`, `otp`), any value with a digit. Never for the name alone.
+fn session_value(key: &str, v: &Yaml) -> bool {
+    match v {
+        Yaml::String(t) => {
+            let t = t.trim();
+            let code = names_a_code(key) && t.chars().any(|c| c.is_ascii_digit());
+            let word = !t.contains(' ') && t.chars().count() >= 8 && t.chars().any(|c| c.is_ascii_digit()) && t.chars().any(|c| c.is_ascii_alphabetic());
+            !t.is_empty() && !plain_word(t) && (code || (!setting_value(t) && (word || line_secret(t).is_some())))
+        }
+        Yaml::Number(_) => names_a_code(key),
+        Yaml::Mapping(m) => m.iter().any(|(k, v)| session_value(&format!("{} {}", key, site::text(k).unwrap_or_default()), v)) || site::inner_secret(v).is_some(),
+        Yaml::Sequence(items) => items.iter().any(|v| session_value(key, v)),
+        Yaml::Tagged(t) => session_value(key, &t.value),
+        _ => false,
+    }
+}
+
 /// Why one of an MCP source's other settings looks like a key, a token or a session, if it does: its name or its value
-/// (`sources::could_be_secret`), a name that says a session with a value that is not a plain word, or anything inside it
-/// at any depth (`headers: { Authorization: … }`). A value that names an environment variable is fine, as everywhere.
+/// (`sources::could_be_secret`), a session-named setting whose value looks like the session (`session_value`; a name
+/// alone hides nothing here, unlike a website's), or anything inside it at any depth (`headers: { Authorization: … }`).
+/// A value that names an environment variable is fine, as everywhere.
 fn other_secret(key: &str, v: &Yaml) -> Option<String> {
     if crate::sources::env_name(key, v).is_some() {
         return None;
@@ -146,12 +317,11 @@ fn other_secret(key: &str, v: &Yaml) -> Option<String> {
     if let Some(why) = crate::sources::could_be_secret(key, v) {
         return Some(why.to_string());
     }
-    let session = site::is_session_setting(key);
+    if site::is_session_setting(key) && session_value(key, v) {
+        return Some(site::SESSION_WHY.to_string());
+    }
     match v {
-        Yaml::String(t) if session && !plain_word(t) => Some(site::SESSION_WHY.to_string()),
-        Yaml::String(t) => site::note_secret(t).map(String::from),
-        Yaml::Number(_) if session => Some(site::SESSION_WHY.to_string()),
-        Yaml::Mapping(_) | Yaml::Sequence(_) if session => Some(site::SESSION_WHY.to_string()),
+        Yaml::String(t) => line_secret(t).map(String::from),
         Yaml::Mapping(_) | Yaml::Sequence(_) | Yaml::Tagged(_) => site::inner_secret(v),
         _ => None,
     }
@@ -166,7 +336,8 @@ fn why_hidden(key: &str, v: &Yaml) -> Option<String> {
     };
     match (key, site::text(v)) {
         ("url", Some(u)) => url_hidden_why(&u).or_else(|| url_part_why(&u)).or_else(|| site::note_secret(&u).map(|_| "looks like it holds a secret")).map(String::from),
-        ("connect" | "sign_in", Some(t)) => site::note_secret(&t).map(String::from),
+        ("connect", Some(t)) => line_secret(&t).map(String::from),
+        ("sign_in", Some(t)) => site::note_secret(&t).map(String::from),
         ("url" | "connect" | "sign_in", None) => site::inner_secret(v).or_else(|| crate::sources::could_be_secret(key, v).map(String::from)),
         (k, _) => other_secret(k, v),
     }
@@ -200,7 +371,7 @@ pub fn read(s: &SourceDef) -> Option<Connect> {
     let (mut line, mut line_hidden) = (None, false);
     if let Some((_, v)) = setting(s, "connect") {
         match site::text(v) {
-            Some(t) if site::note_secret(&t).is_some() => line_hidden = true,
+            Some(t) if line_secret(&t).is_some() => line_hidden = true,
             Some(t) => line = Some(t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty()),
             None => line_hidden = site::inner_secret(v).is_some(),
         }
@@ -359,7 +530,7 @@ pub fn connect_refusal(line: &str) -> Option<String> {
     if n > 300 {
         return Some(format!("`connect` is at most 300 characters; this one has {}: say it shorter", n));
     }
-    site::note_secret(l).map(|_| format!("`connect` looks like it holds a password, a key or a token. {}", NEVER_KEPT))
+    line_secret(l).map(|_| format!("`connect` looks like it holds a password, a key or a token. {}", NEVER_KEPT))
 }
 
 #[cfg(test)]
@@ -401,6 +572,62 @@ mod tests {
         assert!(other_secret("auth", &Yaml::String("oauth".into())).is_none());
         assert!(other_secret("headers", &serde_yaml::from_str("{ Authorization: Bearer abc123 }").unwrap()).is_some());
         assert!(other_secret("transport", &Yaml::String("http".into())).is_none());
+    }
+
+    /// 0.4.37 review (S1, E1, and a note): every shape a credential is pasted in, and a login however the address
+    /// before it starts.
+    #[test]
+    fn a_connect_line_is_read_word_by_word_and_a_login_wherever_the_host_starts() {
+        for line in [
+            "Send header Authorization: Basic c2FtOmh1bnRlcjJCQVNFNjQ=",
+            "Authorization: Bearer abc123def456ghi",
+            "Use Bearer Tk9x2LmQ7vR4",
+            "X-API-Key: 9f8e7d6c5b4a",
+            "Use the header X-Acme-Key:9f8e7d6c5b4a",
+            "Set your token to tok_live_83hd8shd",
+            "Use key=ab12cd34ef56gh78 in the URL",
+            "client_secret 8d9f7a6b5c4d3e2f1a0b",
+            "Add https://mcp.acme.example/k/AbCdEf0123456789GhIjKl as a connector",
+            "Add mcp.acme.example/k/AbCdEf0123456789GhIjKl as a connector",
+            "Use AbCdEf0123456789GhIjKl as the key",
+            "Go to //sam:Hunter2Pass@mcp.acme.example",
+            "Use %73%6B%5F%6C%69%76%65%5F%61%62%63 as the key",
+            "Use%20key%3Dab12cd34ef56gh78",
+        ] {
+            assert!(line_secret(line).is_some(), "{}", line);
+            assert!(connect_refusal(line).is_some_and(|e| e.contains("never keeps")), "{}", line);
+        }
+        for line in [
+            "In your AI app add a connector with this address, then sign in with your own Acme account.",
+            "Use your own API key from Settings › API keys.",
+            "Set your token to expire in 30 days.",
+            "Authorization is handled by Acme: sign in with Google (SSO, 2FA).",
+            "Add Bearer Token auth with your own token, or ${ACME_TOKEN} in your app.",
+            "Send key:value pairs only in your own app; email support@acme.example for access.",
+        ] {
+            assert!(line_secret(line).is_none(), "{}: {:?}", line, line_secret(line));
+        }
+        for u in ["//sam:pw1@mcp.acme.example/sse", "https:/\\sam:pw1@mcp.acme.example", "https:///sam:pw1@mcp.acme.example", "https://sam%3Apw1%40mcp.acme.example", "sam:pw1@mcp.acme.example"] {
+            assert_eq!(url_hidden_why(u), Some("has a login before the host"), "{}", u);
+        }
+        for u in ["https://mcp.acme.example/@acme/sse", "https://mcp.acme.example:8443/sse", "mcp.acme.example:8443"] {
+            assert_eq!(url_hidden_why(u), None, "{}", u);
+        }
+    }
+
+    /// 0.4.37 review: a setting named like a session is judged by its value on an MCP source.
+    #[test]
+    fn a_session_setting_is_hidden_for_its_value_never_its_name_alone() {
+        for (k, v) in [("session_timeout", "30m"), ("refresh", "15 min"), ("session_ttl", "PT30M"), ("auth", "oauth"), ("session_mode", "per-user")] {
+            assert!(other_secret(k, &Yaml::String(v.into())).is_none(), "{}: {}", k, v);
+        }
+        assert!(other_secret("session_length", &serde_yaml::from_str("1800").unwrap()).is_none());
+        for (k, v) in [("session_id", "8f7d6c5b4a39e2d1"), ("cookie", "sid=abc123"), ("authorization", "Bearer Zx81Qw72Er63"), ("otp_code", "4471")] {
+            assert!(other_secret(k, &Yaml::String(v.into())).is_some(), "{}: {}", k, v);
+        }
+        assert!(other_secret("pin", &serde_yaml::from_str("4471").unwrap()).is_some());
+        assert!(other_secret("session", &serde_yaml::from_str("{ timeout: 30m }").unwrap()).is_none());
+        assert!(other_secret("auth", &serde_yaml::from_str("{ type: bearer, token: abc }").unwrap()).is_some());
     }
 
     #[test]

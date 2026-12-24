@@ -123,6 +123,8 @@ pub struct Step {
 
 /// The most steps a known question's `run` holds (0.4.37): a recipe a small model can follow.
 pub const MAX_STEPS: usize = 6;
+/// The Lorefile `run.steps` came in: an older copy refuses a questions file that has them (W153 says so).
+pub const STEPS_SINCE: &str = "0.4.37";
 
 impl Run {
     /// The source a step calls: its own `connection`, else the run's.
@@ -461,7 +463,7 @@ pub fn how(ont: &Ontology, q: &QuestionDef) -> String {
     let change = if q.params.is_empty() { "Change nothing in it." } else { "Change only the params." };
     let run = match &q.run {
         // several calls (0.4.37): in order, each on its own MCP server, what one keeps carried to the next
-        Some(r) if !r.steps.is_empty() => format!("Follow `run.steps` in order, calling each step's tool on its MCP server with your own login. Pass on what a step says to keep where a later step says `from step N`. If you don't have a step's server, tell the person what its `connect` says. {}", change),
+        Some(r) if !r.steps.is_empty() => format!("Follow `run.steps` in order, calling each step's tool on its MCP server with your own login. Pass on what a step says to keep: a param that says `from step N` is a value you take from that step's answer, never the words themselves. If you don't have a step's server, tell the person what its `connect` says. {}", change),
         Some(r) if r.tool.is_some() => format!("Call `{}` on {} with your own login, as `run` says. {}", r.tool.as_deref().unwrap_or_default(), r.connection, change),
         Some(r) => format!("Run `run` with your own login for {}. {}", r.connection, change),
         None => match used(ont, q).into_iter().find_map(|u| if let Used::Metric(m) = u { Some(m) } else { None }) {
@@ -1073,6 +1075,12 @@ pub fn in_use(ont: &Ontology) -> usize {
     }).count()
 }
 
+/// What `summary`'s line tells an AI to do first.
+pub const ASK_FIRST: &str = "Before you answer a question about numbers or rows, call can_answer.";
+/// What it says instead to a caller that isn't offered `can_answer` (`--tools core` or `stable`, 0.4.37 review): a tool
+/// it has, and not to call its answer a checked one.
+pub const ASK_FIRST_WITHOUT: &str = "`can_answer`, which reads them, is not offered here: before you answer a question about numbers or rows, call `where_is` for where the rows live, and say your answer is not a checked one.";
+
 /// `summary`'s line: "Known questions: 12 (7 checked, 2 need a re-check). Before you answer a question
 /// about numbers or rows, call can_answer." `None` with the preview off or no question.
 pub fn summary_line(ont: &Ontology) -> Option<String> {
@@ -1087,7 +1095,7 @@ pub fn summary_line(ont: &Ontology) -> Option<String> {
     if c.past > 0 {
         parts.push(format!("{} past {} re-check date", c.past, if c.past == 1 { "its" } else { "their" }));
     }
-    Some(format!("Known questions: {} ({}). Before you answer a question about numbers or rows, call can_answer.", c.total, parts.join(", ")))
+    Some(format!("Known questions: {} ({}). {}", c.total, parts.join(", "), ASK_FIRST))
 }
 
 /// The two counted groups Needs you gains: the questions whose check lapsed, one row per cause ("Partner

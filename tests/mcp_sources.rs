@@ -144,6 +144,92 @@ fn a_login_in_the_address_is_never_shown_and_a_token_is_hidden_with_w130() {
     assert!(codes(&space, "W130").iter().any(|m| m.contains("`connect`")), "{:?}", codes(&space, "W130"));
 }
 
+/// 0.4.37 review (S1, E1): a `connect` line in any of the shapes people paste a credential in is never shown, gets
+/// W130, and the ops refuse it without saying it back. An honest line is shown as written.
+#[test]
+fn a_connect_line_with_a_credential_in_any_shape_is_never_shown() {
+    let lines = [
+        ("Send header Authorization: Basic c2FtOmh1bnRlcjJCQVNFNjQ=", "c2FtOmh1bnRlcjJCQVNFNjQ"),
+        ("Send header Authorization: Bearer abc123def456ghi", "abc123def456ghi"),
+        ("Use Bearer Tk9x2LmQ7vR4 in your app", "Tk9x2LmQ7vR4"),
+        ("Use the header X-API-Key: 9f8e7d6c5b4a", "9f8e7d6c5b4a"),
+        ("Set your token to tok_live_83hd8shd", "tok_live_83hd8shd"),
+        ("Use key=ab12cd34ef56gh78 in the URL", "ab12cd34ef56gh78"),
+        ("Connect with client_secret 8d9f7a6b5c4d3e2f1a0b", "8d9f7a6b5c4d3e2f1a0b"),
+        ("Add https://mcp.acme.example/k/AbCdEf0123456789GhIjKl as a connector in your AI app.", "AbCdEf0123456789GhIjKl"),
+        ("Add mcp.acme.example/k/AbCdEf0123456789GhIjKl as a connector.", "AbCdEf0123456789GhIjKl"),
+        ("Go to https://sam:Hunter2Pass@mcp.acme.example and sign in", "Hunter2Pass"),
+        ("Use %73%6B%5F%6C%69%76%65%5F%61%62%63%64%65%66 as the key", "%73%6B%5F%6C"),
+        ("Paste Authorization%3A%20Bearer%20Zx81Qw72Er63 into your app", "Zx81Qw72Er63"),
+    ];
+    for (line, secret) in lines {
+        let f = acme("connect-secret", &format!("url: https://mcp.acme.example\nconnect: \"{}\"\n", line));
+        let space = Space::load(&f.0).unwrap();
+        let c = &space.tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"]["connect"];
+        assert!(c["connect_hidden"] == true, "{}: {}", line, c);
+        let all = every_answer(&space);
+        assert!(!all.contains(secret), "{} shown in {}", secret, all);
+        let w130 = codes(&space, "W130");
+        assert!(w130.iter().any(|m| m.contains("`connect`") && m.contains("each person signs in in their own AI app")), "{}: {:?}", line, w130);
+        // the ops refuse it, and never say it back
+        let e = space.plan(&Change::ops([json!({ "op": "set_source_info", "connection": "acme-platform", "connect": line })])).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("Lorefile never keeps a key or a token") && !e.contains(secret), "{}: {}", line, e);
+        let e = space.plan(&Change::ops([json!({ "op": "add_source", "connection": "acme_crm", "kind": "mcp", "server": "acme-crm", "connect": line })])).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(e.contains("Lorefile never keeps a key or a token") && !e.contains(secret), "{}: {}", line, e);
+    }
+    // honest lines are shown as written, with no warning
+    for line in [
+        "In your AI app add a connector with this address, then sign in with your own Acme account.",
+        "Use your own API key from Settings › API keys, in your AI app's own settings.",
+        "Create a token in Acme's Settings, then paste it into your AI app, never here.",
+        "Authorization is handled by Acme: sign in with Google (SSO, 2FA).",
+        "Basic plan users: ask Sam Lee to add you first.",
+        "Add https://mcp.acme.example/sse as a connector, or email support@acme.example for access.",
+        "Add Bearer Token auth in your app with your own token.",
+    ] {
+        let f = acme("connect-honest", &format!("url: https://mcp.acme.example\nconnect: \"{}\"\n", line));
+        let space = Space::load(&f.0).unwrap();
+        let c = &space.tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"]["connect"];
+        assert!(c.get("connect_hidden").is_none() && c["words"].as_str().unwrap().contains(line.trim_end_matches('.')), "{}: {}", line, c);
+        assert!(codes(&space, "W130").is_empty(), "{}: {:?}", line, codes(&space, "W130"));
+        assert!(space.plan(&Change::ops([json!({ "op": "set_source_info", "connection": "acme-platform", "connect": line })])).is_ok(), "{}", line);
+    }
+}
+
+/// 0.4.37 review (S, note): a login before the host is a login however the address starts, and an MCP source's
+/// setting named like a session is hidden only when its value looks like one (`session_timeout: 30m` is a setting).
+#[test]
+fn a_login_without_a_scheme_is_hidden_and_a_session_setting_is_judged_by_its_value() {
+    for url in ["//sam:PWone11@mcp.acme.example/sse", "https:/\\\\sam:PWone11@mcp.acme.example", "https:///sam:PWone11@mcp.acme.example/sse", "sam:PWone11@mcp.acme.example", "https://sam%3APWone11%40mcp.acme.example/sse"] {
+        let f = acme("login-shape", &format!("url: \"{}\"\n", url));
+        let space = Space::load(&f.0).unwrap();
+        let c = &space.tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"]["connect"];
+        assert!(c.get("url").is_none() && c["url_hidden"] == true, "{}: {}", url, c);
+        let all = every_answer(&space);
+        assert!(!all.contains("PWone11"), "{} shown in {}", url, all);
+        assert!(codes(&space, "W130").iter().any(|m| m.contains("`url`")), "{}: {:?}", url, codes(&space, "W130"));
+        let e = space.plan(&Change::ops([json!({ "op": "set_source_info", "connection": "acme-platform", "url": url })])).err().unwrap().to_string();
+        assert!(e.contains("Lorefile never keeps a key or a token") && !e.contains("PWone11"), "{}", e);
+    }
+    // a session's settings that are settings: shown, no warning
+    let f = acme("session-settings", "url: https://mcp.acme.example\nsession_timeout: 30m\nrefresh: 15 min\nsession_length: 1800\nauth: oauth\n");
+    let space = Space::load(&f.0).unwrap();
+    assert!(codes(&space, "W130").is_empty(), "{:?}", codes(&space, "W130"));
+    #[cfg(feature = "duckdb")]
+    {
+        let q = space.tool("query", json!({ "sql": "select * from sources" })).unwrap().to_string();
+        assert!(q.contains("30m") && q.contains("15 min"), "{}", q);
+    }
+    // a session's value, a code or a header: hidden, W130
+    let f = acme("session-values", "url: https://mcp.acme.example\nsession_id: 8f7d6c5b4a39e2d1\npin: 4471\nauthorization: Bearer Zx81Qw72Er63\n");
+    let space = Space::load(&f.0).unwrap();
+    assert_eq!(codes(&space, "W130").len(), 3, "{:?}", codes(&space, "W130"));
+    let all = every_answer(&space);
+    for secret in ["8f7d6c5b4a39e2d1", "4471", "Zx81Qw72Er63"] {
+        assert!(!all.contains(secret), "{} shown in {}", secret, all);
+    }
+}
+
 #[test]
 fn a_shared_sign_in_is_warned_about_and_the_other_words_are_not() {
     let f = acme("shared", "url: https://mcp.acme.example\nsign_in: shared\n");
@@ -239,7 +325,7 @@ fn a_document_database_is_read_in_its_own_words() {
     let w = space.tool("where_is", json!({ "type": "Study" })).unwrap();
     let r = &w["recipe"];
     assert_eq!(r["how"], "documents", "{}", w);
-    assert_eq!(r["words"], "Read collection `studies` in database `platform`, matching {\"customer\":\"globex\"}, with your document-database MCP (read-only). This ontology says what the fields mean.");
+    assert_eq!(r["words"], "Read collection `studies` in database `platform`, matching {\"customer\":\"globex\"}, with your document-database MCP (read-only). This ontology says what the fields mean. Keep only the rows where customer is globex.");
     assert_eq!((r["collection"].as_str(), r["database"].as_str(), r["read_only"].as_bool()), (Some("studies"), Some("platform"), Some(true)));
     assert_eq!(r["match"], json!({ "customer": "globex" }));
     assert_eq!(w["hint"], r["words"]);
@@ -247,7 +333,7 @@ fn a_document_database_is_read_in_its_own_words() {
     let f = documents("firestore", "firestore", None, "table: studies, ");
     let space = Space::load(&f.0).unwrap();
     let r = &space.tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"];
-    assert_eq!(r["words"], "Read collection `studies`, matching {\"customer\":\"globex\"}, with your document-database MCP (read-only). This ontology says what the fields mean.");
+    assert_eq!(r["words"], "Read collection `studies`, matching {\"customer\":\"globex\"}, with your document-database MCP (read-only). This ontology says what the fields mean. Keep only the rows where customer is globex.");
     assert!(r.get("database").is_none());
     // DynamoDB keeps tables; a database that could be a secret is never said
     let f = documents("dynamo", "dynamodb", Some("\"mongodb+srv://sam:Hunter2Pass@db.acme.example\""), "table: studies, ");
@@ -255,6 +341,23 @@ fn a_document_database_is_read_in_its_own_words() {
     let r = &space.tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"];
     assert!(r["words"].as_str().unwrap().starts_with("Read table `studies`, matching"), "{}", r);
     assert!(!r.to_string().contains("Hunter2Pass"));
+    // "any of" in each database's own terms (0.4.37 review, ontology S6): MongoDB's `$in`, Firestore's `in`, DynamoDB's `IN`
+    let any_of = |kind: &str| {
+        let f = documents(&format!("any-{}", kind), kind, None, "table: studies, ");
+        let study = std::fs::read_to_string(f.0.join("types/study.yaml")).unwrap().replace("filter: { customer: globex }", "filter: { customer: globex, status: [finished, failed] }");
+        put(&f.0, "types/study.yaml", &study);
+        Space::load(&f.0).unwrap().tool("where_is", json!({ "type": "Study" })).unwrap()["recipe"].clone()
+    };
+    let r = any_of("mongodb");
+    assert_eq!(r["match"], json!({ "customer": "globex", "status": { "$in": ["finished", "failed"] } }), "{}", r);
+    let w = r["words"].as_str().unwrap();
+    assert!(w.contains("matching {\"customer\":\"globex\",\"status\":{\"$in\":[\"finished\",\"failed\"]}}") && !w.contains("A list in the match"), "{}", w);
+    assert!(w.ends_with("Keep only the rows where customer is globex and status is finished or failed."), "{}", w);
+    let r = any_of("firestore");
+    assert_eq!(r["match"]["status"], json!(["finished", "failed"]), "{}", r);
+    assert!(r["words"].as_str().unwrap().contains("A list in the match means any of its values: Firestore's `in` operator."), "{}", r);
+    let r = any_of("dynamodb");
+    assert!(r["words"].as_str().unwrap().contains("A list in the match means any of its values: `IN` in DynamoDB's filter expression."), "{}", r);
     // E012 as before: no table, no recipe to give
     let f = documents("no-table", "mongodb", Some("platform"), "");
     let space = Space::load(&f.0).unwrap();

@@ -2767,6 +2767,24 @@ impl Ontology {
             j["counts"] = json!(self.entities_of(Listed::Metric, &m.name));
             j["areas"] = json!(self.areas_of(Listed::Metric, &m.name));
             j["iri"] = json!(self.iri_metric(&m.name));
+            // on an MCP server (0.4.37), as an entity's binding: how a person connects it, and whether its tool or an
+            // argument was missing when an AI last looked
+            let mcp_notes = |j: &mut Json, src: &crate::schema::MetricSource| {
+                if let Some(c) = crate::mcp_source::connect_block(self, &src.connection) {
+                    j["connect"] = c;
+                }
+                if let Some(n) = crate::mcp_tools::note(self, &src.connection, &src.tool, src.params.keys()) {
+                    j["tools_note"] = json!(n);
+                }
+            };
+            if let Some(src) = m.source.as_ref().filter(|_| j["source"].is_object()) {
+                mcp_notes(&mut j["source"], src);
+            }
+            for (i, v) in m.variants.iter().enumerate() {
+                if j["variants"][i]["source"].is_object() {
+                    mcp_notes(&mut j["variants"][i]["source"], &v.source);
+                }
+            }
             if let Some(n) = self.metric_kinds_note(m) {
                 j["kinds_note"] = json!(n);
             }

@@ -640,11 +640,16 @@ pub fn e036(listed: &[String], uses: &[Use]) -> Vec<Diag> {
     out
 }
 
-/// W153: each preview the space turns on that this copy has as current.
-pub fn w153(on: &[Named]) -> Vec<Diag> {
+/// W153: each preview the space turns on that this copy has as current. `later` names, for a preview, the Lorefile
+/// a key the space uses was added to it in, when that is newer than the preview (a known question's `run.steps`,
+/// 0.4.37): copies older than that will not read the space.
+pub fn w153(on: &[Named], later: &[(&str, &str)]) -> Vec<Diag> {
     on.iter()
         .filter_map(|n| find(&n.name, n.revision).filter(|p| p.state == State::Current))
-        .map(|p| diag(Level::Warning, "W153", "ontology.yaml", None, format!("preview `{}@{}` is on: it may change or be withdrawn before Lorefile {}, and copies older than {} will not read this space", p.name, p.revision, next_breaking(), p.since)))
+        .map(|p| {
+            let since = later.iter().find(|(name, _)| *name == p.name).map_or(p.since, |(_, v)| *v);
+            diag(Level::Warning, "W153", "ontology.yaml", None, format!("preview `{}@{}` is on: it may change or be withdrawn before Lorefile {}, and copies older than {} will not read this space", p.name, p.revision, next_breaking(), since))
+        })
         .collect()
 }
 
@@ -700,8 +705,11 @@ mod tests {
     fn with_the_name_no_e037_and_w153() {
         let space = on(&["test-flag"]);
         assert!(gate(&space, "actions/refund_order.yaml", &yaml(ACTION)).is_empty());
-        let w = w153(&space);
+        let w = w153(&space, &[]);
         assert_eq!(messages(&w, "W153"), vec![format!("preview `test-flag@1` is on: it may change or be withdrawn before Lorefile {}, and copies older than 0.4 will not read this space", next_breaking())]);
+        // a key added to the preview later names the Lorefile it came in (0.4.37 review, engineer S3)
+        assert_eq!(messages(&w153(&space, &[("test-flag", "0.4.37")]), "W153"), vec![format!("preview `test-flag@1` is on: it may change or be withdrawn before Lorefile {}, and copies older than 0.4.37 will not read this space", next_breaking())]);
+        assert_eq!(messages(&w153(&space, &[("known-questions", "0.4.37")]), "W153"), messages(&w, "W153"), "another preview's key changes nothing here");
         assert_eq!(w[0].level, Level::Warning);
         // used, so no W154
         let uses = uses_in("actions/refund_order.yaml", &yaml(ACTION));
@@ -709,7 +717,7 @@ mod tests {
         assert_eq!(uses[0].words(), "`test_flag:` on action refund_order (actions/refund_order.yaml)");
         assert!(w154(&space, &uses).is_empty());
         // nothing is said for a preview this copy doesn't have as current: that is E036's
-        assert!(w153(&on(&["test-shape@1", "nope"])).is_empty());
+        assert!(w153(&on(&["test-shape@1", "nope"]), &[]).is_empty());
     }
 
     #[test]
