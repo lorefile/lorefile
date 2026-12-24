@@ -134,7 +134,7 @@ const REFERENCES_READ: &str = "Definitions may list `references` (in `describe`)
 /// What agents are told about saving what a run taught (0.3.6, #11).
 /// Known questions (0.4.22): the AI asks before it answers a question about numbers or rows, starts with
 /// Lorefile's own sentence, and says what is missing instead of guessing.
-const KNOWN_QUESTIONS_RULE: &str = "Before you answer a question about this business's numbers or rows, call `can_answer` with the user's question. Start your answer with its `say` sentence. When it says something is missing, tell the user what is missing instead of guessing. When its recipe has `steps`, call them in order (a param that says `from step N` is a value from that step's answer, never those words), and when you don't have a step's MCP server, tell the person what that step's `connect` says. When a recipe or a step carries `tools_note`, its MCP server didn't list that tool (or argument) when an AI last looked: tell the person what it says before you call it, and never guess another tool or another argument.";
+const KNOWN_QUESTIONS_RULE: &str = "Before you answer a question about this business's numbers or rows, call `can_answer` with the user's question. Start your answer with its `say` sentence. When it says something is missing, tell the user what is missing instead of guessing. When its recipe has `steps`, call them in order (a param that says `from step N` is a value from that step's answer, never those words), and when you don't have a step's MCP server, tell the person what that step's `connect` says. When a recipe or a step carries `tools_note`, its MCP server didn't list that tool (or argument) when an AI last looked: tell the person what it says, and don't call that tool until you've checked: look at the server's own tool list, or ask the person. Never guess another tool or another argument.";
 
 const RUN_RECIPE: &str = "After a run of your own (a task you carried out with tools), offer to save what it taught that the ontology lacks, with `learn_run`: each claim beside the step that showed it, queued for a person to accept.";
 
@@ -587,7 +587,7 @@ fn learn_tools_tool() -> Json {
         "description": "Send the tool list your own connection to one of this space's MCP sources (a `kind: mcp` source) shows: each tool's name, its arguments' names, and the server's read-only hint when it gives one (the server's own tool objects, `{name, inputSchema, annotations}`, are read too). Send every tool it lists: one you leave out reads as gone. Lorefile keeps it as seen, beside the space: no definition changes and nobody needs to accept it. It then tells people when that MCP changed (a recipe names a tool it no longer lists, or passes an argument the tool no longer takes) and when one of its tools can change things and no action says when an AI may use it. Send it when you connect such an MCP, and when a call on it fails as if it changed. Names only: never rows, results, a login or a token. Descriptions are not kept, and a name that looks like a key or a token is left out.",
         "inputSchema": { "type": "object", "additionalProperties": false, "required": ["connection", "tools"], "properties": {
             "connection": { "type": "string", "description": "The MCP source's `connection` in this space, e.g. acme-platform" },
-            "tools": { "type": "array", "minItems": 1, "maxItems": crate::mcp_tools::MOST_TOOLS, "description": "Every tool the server lists to you", "items": { "type": "object", "additionalProperties": false, "required": ["name"], "properties": {
+            "tools": { "type": "array", "minItems": 1, "maxItems": crate::mcp_tools::MOST_TOOLS, "description": "Every tool the server lists to you, in these words or as the server's own tool objects (their `description`, `title`, `outputSchema`, `_meta` and `icons` are taken and never kept)", "items": { "type": "object", "required": ["name"], "properties": {
                 "name": { "type": "string", "description": "The tool's name as the server lists it, without your app's prefix (`get_study`, not `mcp__acme-platform__get_study`)" },
                 "args": { "type": "array", "items": { "type": "string" }, "description": "The names of the arguments it takes (its input schema's properties), never their values" },
                 "read_only": { "type": "boolean", "description": "The server's read-only hint (readOnlyHint), only when it gives one" },
@@ -3938,6 +3938,8 @@ impl<'a> Server<'a> {
                 // from this server, with what is private held back (0.4.23 review)
                 Self::text(Self::pretty(&self.needs_you_with(flags, Some(p))), false)
             }
+            // judged on the public view, kept beside the whole space (0.4.37 re-check: never pruned against the view)
+            "learn_tools" => self.learn_tools_shown(args, Some(&p.public.ont)),
             _ => self.on(p.public).call_tool_inner(name, args),
         }
     }
@@ -4896,8 +4898,16 @@ impl<'a> Server<'a> {
     /// the history doesn't move and nobody accepts it. Who may send one is the hub's to say (a caller that may save here);
     /// it is kept under the person whose own AI this is, else under the AI app's name.
     fn learn_tools(&self, args: &Json) -> Json {
+        self.learn_tools_shown(args, None)
+    }
+
+    /// `learn_tools`, for a caller who may not see private definitions when `shown` is the public view: a source it
+    /// doesn't show is one this space doesn't have. The file is still pruned against the whole of main, private
+    /// definitions included, so such a caller never drops a private source's list (0.4.37 re-check).
+    fn learn_tools_shown(&self, args: &Json, shown: Option<&Ontology>) -> Json {
         // kept for an MCP source on main only (0.4.37 review): one only on the person's own branch waits until it is published
-        let main = self.main_ont();
+        let whole = self.main_ont();
+        let (main, view) = shown.map_or((whole, self.ont), |p| (p, p));
         let prefixes = crate::mcp_tools::prefixes(main, args.get("connection").and_then(Json::as_str).unwrap_or(""));
         let input = match crate::mcp_tools::parse(args, &prefixes) {
             Ok(i) => i,
@@ -4905,7 +4915,7 @@ impl<'a> Server<'a> {
         };
         let person = self.person.clone().or_else(|| self.mine.as_ref().map(|m| m.person.clone()));
         let by = crate::mcp_tools::who(person.as_deref(), &self.via);
-        match crate::mcp_tools::keep(&main.root, main, self.ont, input, by) {
+        match crate::mcp_tools::keep(&whole.root, whole, main, view, input, by) {
             Ok(j) => Self::text(Self::pretty(&j), false),
             Err(e) => Self::text(format!("{} (nothing was kept)", crate::self_check::cap_first(&e)), true),
         }
@@ -5876,6 +5886,16 @@ impl Hub<'_> {
         if SQL_HERE { text } else { instructions_without_sql(text) }
     }
 
+    /// KNOWN_QUESTIONS_RULE, after a space, only where `can_answer` is offered (0.4.37 re-check): `--tools stable` and a
+    /// list without it are never told to call a tool they don't have.
+    fn known_questions_rule(&self) -> String {
+        if self.tools.has("can_answer") {
+            format!(" {}", KNOWN_QUESTIONS_RULE)
+        } else {
+            String::new()
+        }
+    }
+
     /// The text every agent gets at `initialize` with every tool on offer.
     fn full_instructions(&self, scope: String) -> String {
         format!("{} {}", self.full_instructions_alone(scope), FLAG_RULE)
@@ -5884,12 +5904,12 @@ impl Hub<'_> {
     fn full_instructions_alone(&self, scope: String) -> String {
         if !self.may_suggest_somewhere() {
             return format!(
-                "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} {} {} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
-                scope, LARGE_SPACE, self.reads_words(), FILE_RECIPE_READ, REFERENCES_READ, KNOWN_QUESTIONS_RULE, KINDS_READ, CALLER_AND_PRIVATE
+                "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. {} {}{} This connection may only read: it cannot propose changes, so when the user settles a definition, tell them it can be saved from a connection allowed to suggest changes. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {} {}",
+                scope, LARGE_SPACE, self.reads_words(), FILE_RECIPE_READ, REFERENCES_READ, self.known_questions_rule(), KINDS_READ, CALLER_AND_PRIVATE
             );
         }
         format!(
-            "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. For a large draft (a new area, many files at once) use `propose_bundle`: up to 500 files checked as one and queued as one proposal on its own branch for a person to accept. {} {} {} {} {} {} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {}",
+            "{} Call `summary` first to learn the vocabulary. {} {} Before saying an action is possible, call `validate`. Use `where_is` to find where a type's rows live; if it is readable here, `instances` and `query` (read-only SQL over the ontology tables and data views) answer from the real rows, otherwise query it with your own connector. To change an ontology, use `propose_patch` for one small fact (a description, a link, a guardrail, a glossary term, a metric, a data binding) or `propose_change` with the full new text of one YAML file; both are compiled and checked first{}. For a large draft (a new area, many files at once) use `propose_bundle`: up to 500 files checked as one and queued as one proposal on its own branch for a person to accept. {} {} {} {} {}{} When the user settles a definition during your work (which event counts as success and where it comes from, which table or tool holds an entity's rows, what a word means, a rule to respect), offer to save it with `propose_patch`, so the next question runs the same way for everyone. Shipped examples cannot be changed. Definitions carry a trust grade. When you rely on one marked proposed or UNVERIFIED, say so before the number or the action: an agent wrote it and no person has reviewed it. Checked means a person compared it with real rows; say who and when if the user asks how sure this is. You cannot set a grade: a person accepts or checks in the web page{}. Numbers with a different `basis` (transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated) are shown side by side, never added, unless a metric says it `combines:` them, with the decision behind it. {}",
             scope,
             LARGE_SPACE,
             self.reads_words(),
@@ -5899,7 +5919,7 @@ impl Hub<'_> {
             FILE_RECIPE,
             REFERENCES_RULE,
             [RUN_RECIPE, if self.tools.has("learn_tools") { LEARN_TOOLS_RULE } else { "" }].concat(),
-            KNOWN_QUESTIONS_RULE,
+            self.known_questions_rule(),
             if self.edit.allow { ", and a change to something a person accepted or checked is queued for them instead of written" } else { "" },
             CALLER_AND_PRIVATE
         )

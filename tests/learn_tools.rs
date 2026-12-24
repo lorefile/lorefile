@@ -323,7 +323,7 @@ fn a_renamed_tool_and_a_removed_argument_go_to_needs_you_and_beside_each_recipe(
     // the AI is told to say so, never to guess another tool
     let auth = format!("Bearer {}", AGENT);
     let (_, raw) = http(addr, "POST", "/mcp", &[("Authorization", auth.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json, text/event-stream")], &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string());
-    assert!(raw.contains("carries `tools_note`") && raw.contains("never guess another tool or another argument") && raw.contains("`learn_tools`"), "{}", raw);
+    assert!(raw.contains("carries `tools_note`") && raw.contains("don't call that tool until you've checked: look at the server's own tool list, or ask the person. Never guess another tool or another argument.") && raw.contains("`learn_tools`"), "{}", raw);
     assert!(raw.contains("Don't call another MCP's tool that can change things unless an action here says when, or the person tells you to."), "{}", raw);
     // the page reads the same rows
     let owner = Browser::open(addr, LOGIN);
@@ -447,6 +447,27 @@ fn an_ai_apps_own_names_and_the_servers_tool_objects_are_read_as_its_tools() {
     assert_eq!(tools[0], json!({ "name": "list_studies", "args": ["customer"], "read_only": true }), "{}", kept);
     assert!(group(addr, AGENT, "mcp_changed").is_empty());
     assert!(!recipes(addr, AGENT).iter().any(|j| j.to_string().contains("tools_note")));
+}
+
+/// 0.4.37 re-check (sec R2, eng N1): an AI that doesn't ask for private definitions (the usual case) sends a list for a
+/// public MCP source; a private MCP source's list and a person's mark on it stay.
+#[test]
+fn a_list_from_an_ai_that_reads_no_private_definitions_keeps_a_private_sources_list() {
+    let (_f, dir) = acme("private");
+    put(&dir, "private/sources/acme_books.yaml", "connection: acme-books\nkind: mcp\nserver: acme-books\ndescription: Acme's own books.\n");
+    let kept = r#"{"v":1,"lists":{"acme-books":[{"by":"Sam","person":true,"at":"2026-12-24T09:00:00.000Z","tools":[{"name":"post_invoice","read_only":false}]}]},"no_rule":{"acme-books":{"post_invoice":{"by":"Sam","at":"2026-12-24T09:05:00.000Z"}}}}"#;
+    put(&dir, ".lorefile/tools.json", kept);
+    let server = start(&dir);
+    let addr = server.addr();
+    let j = ok(addr, AGENT, "learn_tools", first_list());
+    assert!(!j.to_string().contains("acme-books"), "{}", j);
+    let file: Json = serde_json::from_str(&fs::read_to_string(dir.join(".lorefile/tools.json")).unwrap()).unwrap();
+    assert_eq!(file["lists"]["acme-books"][0]["tools"][0]["name"], "post_invoice", "{}", file);
+    assert_eq!(file["no_rule"]["acme-books"]["post_invoice"]["by"], "Sam", "{}", file);
+    assert_eq!(file["lists"]["acme-platform"][0]["tools"].as_array().map(Vec::len), Some(4), "{}", file);
+    // a list for the private source itself, from that AI, is refused as one this space doesn't have
+    let (e, bad) = call(addr, AGENT, "learn_tools", json!({ "connection": "acme-books", "tools": [{ "name": "post_invoice" }] }));
+    assert!(bad && e.as_str().unwrap().contains("nothing was kept"), "{}", e);
 }
 
 #[test]

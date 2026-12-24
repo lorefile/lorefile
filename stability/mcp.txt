@@ -139,8 +139,8 @@ learn_schema tables[].type                                       text
 learn_schema title                                               [experimental] text
 learn_tools                                                      experimental, records what an AI saw, beside the space; changes no definition
 learn_tools connection                                           text, required
-learn_tools tools                                                list of {name, args, read_only, inputSchema, annotations}, required
-learn_tools tools[]                                              {name, args, read_only, inputSchema, annotations}
+learn_tools tools                                                list of {name, args, read_only, inputSchema, annotations, any other key}, required
+learn_tools tools[]                                              {name, args, read_only, inputSchema, annotations, any other key}
 learn_tools tools[].annotations                                  map
 learn_tools tools[].args                                         list of text
 learn_tools tools[].inputSchema                                  map

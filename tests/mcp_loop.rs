@@ -722,6 +722,22 @@ fn names_of(tools: &[serde_json::Value]) -> Vec<String> {
 /// The tools a server with one space offers by default: the checked-in list (0.4.37 added `learn_tools`).
 const ALL_ON_ONE_SPACE: [&str; 24] = ["search", "list", "describe", "neighbors", "path", "constraints_for", "validate", "where_is", "instances", "summary", "query", "tables", "needs_you", "releases", "can_answer", "list_templates", "match_file", "learn_file", "learn_schema", "learn_tools", "learn_run", "propose_patch", "propose_change", "propose_bundle"];
 
+/// 0.4.37 re-check (ont 1): the instructions tell an AI to call `can_answer` only where it is offered.
+#[test]
+fn the_instructions_name_can_answer_only_where_it_is_offered() {
+    let dir = scratch_copy("ecommerce");
+    let said = |extra: &[&str]| -> String {
+        let r = run(&dir, extra, &[serde_json::from_str(INIT).unwrap()]);
+        r[0]["result"]["instructions"].as_str().unwrap().to_string()
+    };
+    assert!(said(&["--no-examples"]).contains("call `can_answer` with the user's question"));
+    for set in ["stable", "core", "summary,where_is,validate"] {
+        let text = said(&["--no-examples", "--tools", set]);
+        assert!(!text.contains("call `can_answer`") && !text.contains("tools_note"), "--tools {}: {}", set, text);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn tools_core_sends_five_short_tools() {
     let dir = scratch_copy("ecommerce");

@@ -56,6 +56,8 @@ knows until an answer breaks.                      and where_is says so beside e
 - An AI with no person bound to its key is named in Needs you by its app's own name.
 - A refusal repeats the connection name the AI sent, and a step's params show what is written, as an entity's params always have.
 - The page has no form for an MCP source's settings yet: they are saved by an AI or in the YAML, and shown on the source's page as any setting is.
+- A tool list sent in a space built on a base stays in that space: it reaches neither the base nor the other spaces built on it. Send it in the space that defines the MCP source; a list sent there reaches every space built on it.
+- A few honest `connect` lines that start with a word like `Authorization:` or `Token:` ("Token: AcmeCloud SSO, then pick your workspace.") are hidden as if they held a secret, with W130. It fails safe: say it another way.
 
 ## 0.4.36 (2026-12-23)
 
