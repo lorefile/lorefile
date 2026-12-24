@@ -43,7 +43,12 @@ fn diags(dir: &Path) -> Vec<Json> {
 
 /// JSON-RPC lines to `lorefile mcp`, one reply per request.
 fn talk(dir: &Path, requests: &[Json]) -> Vec<Json> {
-    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    talk_with(dir, &[], requests)
+}
+
+/// The same, with more of `mcp`'s flags (`--tools core`).
+fn talk_with(dir: &Path, flags: &[&str], requests: &[Json]) -> Vec<Json> {
+    let mut child = bin().args(["mcp", "--no-examples", "--dir"]).arg(dir).args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     {
         let mut stdin = child.stdin.take().unwrap();
         for r in requests {
@@ -100,6 +105,23 @@ fn any_ai_is_told_to_ask_first_and_can_answer_answers_over_stdio() {
     assert_eq!(missing["missing"][0]["words"], json!(["churn"]));
 }
 
+/// `--tools core` and `--tools stable` don't offer `can_answer` (0.4.37 review, ontology S4): `summary` then names a
+/// tool they have, `where_is`, and says the answer is not a checked one. Every tool: as before.
+#[test]
+fn summary_names_a_tool_the_caller_has() {
+    let sp = acme("core", true);
+    let summary = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "summary", "arguments": {} } });
+    for set in ["core", "stable"] {
+        let replies = talk_with(&sp.0, &["--tools", set], std::slice::from_ref(&summary));
+        let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("Known questions: 1 (0 checked). `can_answer`, which reads them, is not offered here: before you answer a question about numbers or rows, call `where_is` for where the rows live, and say your answer is not a checked one."), "{}: {}", set, text);
+        assert!(!text.contains("call can_answer"), "{}: {}", set, text);
+    }
+    let replies = talk(&sp.0, &[summary]);
+    let text = replies[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Known questions: 1 (0 checked). Before you answer a question about numbers or rows, call can_answer."), "{}", text);
+}
+
 /// The example space of known questions (Acme, three questions, the preview on): it loads with no error, and
 /// can_answer finds its questions by the words people use.
 #[test]
@@ -114,4 +136,130 @@ fn the_example_space_loads_and_answers() {
     let replies = talk(&dir, &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "can_answer", "arguments": { "question": "what is stuck with our partners?" } } })]);
     let a: Json = serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(a["known"][0]["name"], "open_issues_by_agreement", "{}", a);
+}
+
+// ---------------------------------------------------------------------------
+// Steps (0.4.37, `specs/2026-12-24-mcp-sources.md`, Part 3): a recipe of several calls on MCP servers, in order,
+// through the library. The made-up Acme runs forecasting studies for its customers on its platform's MCP.
+// ---------------------------------------------------------------------------
+
+const PLATFORM: &str = "connection: acme-platform\nkind: mcp\nserver: acme-platform\ndescription: \"Acme's platform: each customer's studies and their checks.\"\nurl: https://mcp.acme.example\nsign_in: each_person\nconnect: In your AI app add a connector with this address, then sign in with your own Acme account.\n";
+const REPORTS: &str = "connection: acme-reports\nkind: mcp\nserver: acme-reports\ndescription: Acme's reports on each study.\n";
+const STUDY: &str = "entity: Study\ndescription: One forecasting study the platform runs for a customer.\nproperties:\n  study_id: { type: string, key: true, description: The study's id on the platform. }\n  customer: { type: string, description: The customer's id on the platform. }\nsource: { connection: acme-platform, tool: list_studies, params: { customer: globex } }\n";
+/// Three steps: two on the run's own server, the third on another.
+const STEPS: &str = "      - tool: list_studies\n        params: { customer: \"{{customer}}\" }\n        keep: the newest study's study_id\n      - tool: get_study\n        params: { study_id: from step 1 }\n      - tool: get_report\n        connection: acme-reports\n        params: { study_id: from step 1 }\n        description: The 8-week accuracy check.\n";
+
+/// The known question with these steps under `run`.
+fn study_question(steps: &str) -> String {
+    format!("questions:\n  - question: latest_study_and_trust\n    asks: Did a customer's latest study finish, and can we trust it?\n    params: {{ customer: \"The customer's id on the platform, like globex.\" }}\n    answer: Say when the newest study finished, its fit, and whether its accuracy check passed. If the check didn't pass, say it isn't ready for planning.\n    uses: [Study]\n    run:\n      connection: acme-platform\n      steps:\n{steps}    owner: Priya Shah\n")
+}
+
+fn platform(tag: &str, steps: &str) -> Space {
+    let q = study_question(steps);
+    Space::new(tag, &[("ontology.yaml", "name: acme\nformat: 5\npreview: [known-questions]\n"), ("sources/acme_platform.yaml", PLATFORM), ("sources/acme_reports.yaml", REPORTS), ("sources/warehouse.yaml", WAREHOUSE), ("entities/study.yaml", STUDY), ("logic/questions.yaml", &q)])
+}
+
+fn errors_of(space: &lorefile::Space) -> Vec<String> {
+    let mut e: Vec<String> = space.validate().errors().map(|d| format!("{} {}", d.code, d.message)).collect();
+    e.sort();
+    e
+}
+
+#[test]
+fn a_question_with_steps_is_given_numbered_each_with_how_to_connect() {
+    let sp = platform("steps", STEPS);
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    assert!(errors_of(&space).is_empty(), "{:?}", errors_of(&space));
+    // copies before 0.4.37 refuse a questions file with steps, and W153 says so (0.4.37 review, engineer S3)
+    let w153: Vec<String> = space.validate().warnings().filter(|d| d.code == "W153").map(|d| d.message.clone()).collect();
+    assert!(w153.len() == 1 && w153[0].starts_with("preview `known-questions@1` is on") && w153[0].ends_with("copies older than 0.4.37 will not read this space"), "{:?}", w153);
+    let a = space.tool("can_answer", json!({ "question": "Did a customer's latest study finish, and can we trust it?" })).unwrap();
+    assert_eq!(a["known"][0]["name"], "latest_study_and_trust", "{}", a);
+    let run = &a["known"][0]["run"];
+    let steps = run["steps"].as_array().unwrap();
+    let calls: Vec<(u64, &str, &str)> = steps.iter().map(|s| (s["n"].as_u64().unwrap(), s["tool"].as_str().unwrap(), s["connection"].as_str().unwrap())).collect();
+    assert_eq!(calls, vec![(1, "list_studies", "acme-platform"), (2, "get_study", "acme-platform"), (3, "get_report", "acme-reports")]);
+    assert_eq!((steps[0]["keep"].as_str(), steps[2]["description"].as_str()), (Some("the newest study's study_id"), Some("The 8-week accuracy check.")));
+    assert_eq!(steps[1]["params"], json!({ "study_id": "from step 1" }));
+    // each step carries its own server's connect block; the run has none of its own
+    assert_eq!(steps[0]["connect"]["url"], "https://mcp.acme.example", "{}", steps[0]);
+    assert!(steps[0]["connect"]["words"].as_str().unwrap().starts_with("If you don't have `acme-platform`, ask the person to connect it at https://mcp.acme.example and sign in as themselves."), "{}", steps[0]);
+    assert_eq!(steps[1]["connect"], steps[0]["connect"]);
+    assert!(steps[2]["connect"]["words"].as_str().unwrap().starts_with("If you don't have `acme-reports`, ask the person to connect the `acme-reports` MCP and sign in as themselves."), "{}", steps[2]);
+    assert!(run.get("connect").is_none(), "{}", run);
+    assert!(a["how"].as_str().unwrap().starts_with("Follow `run.steps` in order, calling each step's tool on its MCP server with your own login."), "{}", a);
+    // "from step 1" is where a value comes from, never a value to send (0.4.37 review, ontology note 7)
+    assert!(a["how"].as_str().unwrap().contains("a param that says `from step N` is a value you take from that step's answer, never the words themselves"), "{}", a);
+    // describe (and the page, which draws it) gives the same steps
+    let d = space.tool("describe", json!({ "name": "latest_study_and_trust" })).unwrap();
+    assert_eq!(d["run"], *run, "{}", d);
+}
+
+#[test]
+fn a_step_on_a_missing_source_a_warehouse_or_without_a_tool_is_an_error() {
+    let bad = "      - tool: list_studies\n        connection: acme-crm\n      - tool: get_study\n        connection: acme_warehouse\n      - params: { study_id: \"{{customer}}\" }\n";
+    let sp = platform("bad-steps", bad);
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    assert_eq!(
+        errors_of(&space),
+        vec![
+            "E008 known question latest_study_and_trust's step 1 uses unknown connection `acme-crm`. Name a source under `sources/`, or leave the step's `connection` out to call the run's.",
+            "E012 known question latest_study_and_trust's step 2 runs on `acme_warehouse`, which is not an MCP source. Each step calls a tool on a `kind: mcp` source.",
+            "E012 known question latest_study_and_trust's step 3 uses MCP source `acme-platform` but names no `tool`. Say which tool it calls.",
+        ]
+    );
+}
+
+#[test]
+fn seven_steps_or_steps_beside_a_tool_are_refused() {
+    let seven: String = (1..=7).map(|i| format!("      - tool: step_{i}\n        params: {{ customer: \"{{{{customer}}}}\" }}\n")).collect();
+    let sp = platform("seven", &seven);
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    assert_eq!(errors_of(&space), vec!["E046 known question latest_study_and_trust's `run` has 7 steps, and a known question has 6 at most. Join some, or split it into two known questions."]);
+    let sp = platform("beside", STEPS);
+    fs::write(sp.0.join("logic/questions.yaml"), study_question(STEPS).replace("      connection: acme-platform\n      steps:", "      connection: acme-platform\n      tool: list_studies\n      steps:")).unwrap();
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    assert_eq!(errors_of(&space), vec!["E046 known question latest_study_and_trust's `run` has `steps` and also `tool`. Keep one: the steps, each with its own `tool` and `params`, or a single query or tool."]);
+}
+
+#[test]
+fn add_question_and_set_question_take_steps_and_refuse_a_bad_one() {
+    let sp = platform("ops", STEPS);
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    let add = |run: Json| json!({ "op": "add_question", "question": "study_fit", "asks": "How well does a customer's newest study fit?", "answer": "Give the newest study's fit (R², MAPE) from its diagnostics, and say when it finished.", "uses": ["Study"], "run": run });
+    let steps = json!([{ "tool": "list_studies", "params": { "customer": "globex" }, "keep": "the newest study's study_id" }, { "tool": "get_diagnostics", "params": { "study_id": "from step 1" } }]);
+    let p = space.plan(&lorefile::Change::ops([add(json!({ "connection": "acme-platform", "steps": steps }))])).unwrap();
+    assert!(p.ok, "{:?}", p.diagnostics);
+    let after = &p.files[0].after;
+    assert!(after.contains("question: study_fit") && after.contains("tool: get_diagnostics") && after.contains("keep: the newest study's study_id"), "{}", after);
+    let seven: Vec<Json> = (1..=7).map(|i| json!({ "tool": format!("step_{i}") })).collect();
+    for (run, says) in [
+        (json!({ "connection": "acme-platform", "steps": seven }), "this known question's `run` has 7 steps, and a known question has 6 at most."),
+        (json!({ "connection": "acme-platform", "tool": "list_studies", "steps": steps }), "this known question's `run` has `steps` and also `tool`. Keep one"),
+        (json!({ "connection": "acme-platform", "steps": [{ "tool": "list_studies", "connection": "acme-crm" }] }), "this known question's step 1 uses unknown connection `acme-crm`."),
+        (json!({ "connection": "acme-platform", "steps": [{ "tool": "list_studies", "connection": "acme_warehouse" }] }), "this known question's step 1 runs on `acme_warehouse`, which is not an MCP source."),
+        (json!({ "connection": "acme-platform", "steps": [{ "params": { "customer": "globex" } }] }), "this known question's step 1 uses MCP source `acme-platform` but names no `tool`."),
+        (json!({ "connection": "acme-platform", "steps": [{ "tool": "list_studies", "args": { "customer": "globex" } }] }), "`run` is {connection, sql}, {connection, tool, params} or {connection, steps: [{tool, params, keep}]}"),
+    ] {
+        let e = space.plan(&lorefile::Change::ops([add(run)])).err().unwrap().to_string();
+        assert!(e.contains(says), "{} / {}", says, e);
+    }
+    // set_question takes steps too: a change to the recipe, which ends a check
+    let p = space.plan(&lorefile::Change::ops([json!({ "op": "set_question", "question": "latest_study_and_trust", "run": { "connection": "acme-platform", "steps": steps } })])).unwrap();
+    assert!(p.summary.contains("changed run of known question latest_study_and_trust (its recipe: a check of it ends)"), "{}", p.summary);
+    let e = space.plan(&lorefile::Change::ops([json!({ "op": "set_question", "question": "latest_study_and_trust", "run": { "connection": "acme-platform", "steps": [{ "tool": "x", "connection": "acme-crm" }] } })])).err().unwrap().to_string();
+    assert!(e.contains("step 1 uses unknown connection `acme-crm`"), "{}", e);
+}
+
+#[test]
+fn a_question_without_steps_answers_as_before() {
+    let sp = acme("no-steps", true);
+    let space = lorefile::Space::load(&sp.0).unwrap();
+    assert!(errors_of(&space).is_empty(), "{:?}", errors_of(&space));
+    assert!(space.validate().warnings().any(|d| d.code == "W153" && d.message.ends_with("copies older than 0.4.22 will not read this space")), "{:?}", space.validate().diagnostics());
+    let a = space.tool("can_answer", json!({ "question": "How many agreements did each partner sign this quarter?" })).unwrap();
+    assert_eq!(a["known"][0]["run"], json!({ "connection": "acme_warehouse", "sql": "select partner_id, count(*) from agreements group by partner_id" }), "{}", a);
+    assert_eq!(a["how"], "Run `run` with your own login for acme_warehouse. Change nothing in it. Start with the `say` sentence: this recipe is not a checked answer.");
+    let d = space.tool("describe", json!({ "name": "agreements_signed" })).unwrap();
+    assert_eq!(d["run"], a["known"][0]["run"]);
 }

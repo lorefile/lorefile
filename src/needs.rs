@@ -144,6 +144,12 @@ pub fn of(ont: &Ontology, diags: &[crate::validate::Diag], around: &Around, rows
     // one row per cause, counted once each: a change to a busy entity ends many checks at once (decision 5)
     add("question_recheck", "known question needs a re-check", recheck.len(), recheck.into_iter().take(rows).collect());
     add("question_past", "known question past its re-check date", past.len(), past.into_iter().take(rows).collect());
+    // another MCP changed (0.4.37): judged against the newest tool list an AI sent (`.lorefile/tools.json`, here or in a
+    // base), never in `validate`; and a tool any list says can change things that no action does a function to run,
+    // until a person says so
+    let (changed, unruled) = (crate::mcp_tools::changed(ont), crate::mcp_tools::unruled(ont));
+    add("mcp_changed", crate::mcp_tools::CHANGED, changed.len(), changed.into_iter().take(rows).collect());
+    add("mcp_no_rule", crate::mcp_tools::NO_RULE, unruled.len(), unruled.into_iter().take(rows).collect());
     // what AIs read (0.4.23): one question for the whole group, counted once however many it lists (decision 7)
     if let Some(u) = &around.unread {
         add("unread", UNREAD, 1, u["rows"].as_array().map(|r| r.iter().take(rows).cloned().collect()).unwrap_or_default());

@@ -25,7 +25,9 @@ const TOKEN: &str = "tokens-test-login-token-0123456789abcdefghijk";
 const AGENT: &str = "tokens-test-agent-token-0123456789abcdefghijk";
 const READ_ONLY: &str = "this token may only read; a person makes one that may suggest with `lorefile token add <name> --level propose`";
 const UNNAMED: &str = "This token acts as no caller: a person makes it again with --as (lorefile token add <name> --as <caller>).";
-const PROPOSE_TOOLS: [&str; 6] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema"];
+/// The tools a read token is never offered: the propose tools, and (0.4.37) `learn_tools`, which only a caller that may
+/// save sends.
+const PROPOSE_TOOLS: [&str; 7] = ["propose_patch", "propose_change", "learn_file", "learn_run", "propose_bundle", "learn_schema", "learn_tools"];
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

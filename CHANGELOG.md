@@ -1,5 +1,65 @@
 # Changelog
 
+## 0.4.37 (2026-12-24)
+
+**Other MCPs as sources: how to reach them, recipes in steps, and when they change.** A business's answers often live behind another system's MCP (a platform's runs, a CRM's deals). Lorefile already said "this lives on that MCP; call this tool". Now it says how a person connects that MCP, gives a known question as numbered calls a small model can follow, and notices when the other MCP changes. It still never calls another MCP and never keeps a login ([the spec](specs/2026-12-24-mcp-sources.md); every recommended answer accepted).
+
+```
+BEFORE (0.4.36)                                    AFTER (tests/mcp_sources.rs, tests/known_questions.rs, tests/learn_tools.rs)
+"Did Globex's latest study finish?"                "Did Globex's latest study finish?"
+AI   describe(Study): milestones typed in          AI   can_answer(…): a known question, in steps on `acme-platform`
+     by hand, no source                                 1. list_studies {customer: "globex"}
+AI   "0 runs recorded"  (wrong: one finished)           2. get_study {study_id: from step 1}
+                                                        3. get_diagnostics {study_id: from step 1}
+                                                        connect: "If you don't have `acme-platform`, ask the person
+                                                        to connect it at https://mcp.acme.example and sign in as themselves."
+
+Acme renames get_study to get_study_v2.            Needs you › Another MCP changed:
+Every recipe that names it fails, and nobody       "acme-platform no longer lists `get_study`: 2 recipes name it"
+knows until an answer breaks.                      and where_is says so beside each recipe
+```
+
+- **How to connect an MCP source.** `url`, `sign_in` (`each_person`, the default; `shared`; `none`) and `connect` (one line on how), plain settings on a `kind: mcp` source, as a website's are. Every recipe on it (`where_is`, `describe` of an entity or a metric, `can_answer`) carries a `connect` block: what the AI tells the person when it doesn't have that server. A customer key gets one only for the spaces it reads.
+- **Never a login.** An address with a login before its host is left out of every answer, however it is written (`https://sam:…@host`, `//sam:…@host`, a `\` for a `/`), and a token in its path is masked. A `connect` line is read word by word, decoded first when percent-encoded: a sign-in header or a key with its value (`Authorization: Basic …`, `Bearer …`, `X-API-Key: …`, `api_key=…`, `client_secret …`), a token, or an address with a login or a token in it hides the line (W130), from every answer, export and the page. Any other setting that looks like a key, a token or a session is hidden too. `add_source` and `set_source_info` save the three settings and refuse a key or a token without saying it back.
+- **Known questions in steps** (preview `known-questions@1`): `run.steps`, up to 6 calls in order, each `{tool, params, keep, connection, description}`; a step without its own `connection` uses the run's. Values pass between steps in words ("from step 1"): the AI is told such a param is a value it takes from that step's answer, never the words. `can_answer`, `describe` and the question's Recipe tab give them numbered, each with its `connect` block. Changing a step makes a checked question need checking again, and a step on a private source makes the question private.
+- **`learn_tools`** (experimental, not in the core list): an AI that has the other MCP connected sends its tool list: names, argument names, whether each only reads. Descriptions are taken and never kept, so what one AI read from another server never reaches another AI. The server's own tool objects are read as they are (`inputSchema`'s properties as the arguments, `annotations.readOnlyHint`), and an AI app's prefix that names the server (`mcp__acme-platform__get_study`) is taken off. The list is kept beside the space in `.lorefile/tools.json` (in a bucket too), the newest from each person and that person's one before it, and is not a change: the files and the history don't move. It is kept only for an MCP source on main: one only on a person's branch is refused until it is published. The lists of a source that is gone are dropped on the next write, writers on one space never lose each other's lists, and the file is kept under 2 MB: when a list would take it over, the oldest earlier lists go first, never the list just sent and never a person's "No rule needed" mark. A file over 16 MB (one edited by hand) is refused, not replaced. A list sent in a shared base reaches every space built on it. A customer key, a read-only key and a Reader may not send one, and a name that looks like a key or a token is dropped.
+- **Needs you › Another MCP changed:** a recipe names a tool the newest list lacks ("no longer lists" when that person's previous list had it), or passes an argument the tool no longer takes; each row names up to 5 recipes, then how many more. The recipe itself says so (`tools_note` in `where_is`, `describe` and `can_answer`), and the AI is told not to call it until it has checked the server's own list or asked the person, and never to guess another tool or argument. Recipes are entity bindings and copies, metrics, known questions and functions. A customer key never gets `tools_note`, and no answer to one names who on the team looked.
+- **Needs you › Another MCP can change things, and no action says when:** a tool any person's list marks as not only reading, when no action `does` a function whose `runs` names it. A function alone isn't the rule, and another list that says read-only doesn't clear it. It goes when an action does such a function, or when a person presses No rule needed on the page. Until then the AI is told not to call it unless the person tells it to. Lorefile is the rulebook: the other MCP still enforces its own permissions for the person signed in, as only it can stop a write.
+- **Document databases.** A `mongodb`, `firestore` or `dynamodb` source is read in its own words: `where_is` says the collection (its `table`), the database (`database`, when the source has one) and the match (`filter`), with a document-database MCP in read-only mode (`how: "documents"`). A list in the match is "any of" in the database's terms: MongoDB's `$in`, Firestore's `in`, DynamoDB's `IN`, with the plain "Keep only the rows where …" beside it. Connect such an MCP in read-only mode, with a read-only database user, for your own team only, and prefer the platform's own MCP, which applies the business's rules, over the raw database.
+- **Point, don't copy.** Every AI is told that what another system's runs produce (a run's status, its results, the day it finished) is bound to that system, not typed in. A `propose_patch` whose words read like how a run stands ("Globex's first study initiated 14 Dec", "0 runs recorded", "readout due 28 Dec") gets one line saying so in its `note`, and goes ahead. A month is a whole month's name or its short form, so "markets" or "decision 2" is no date.
+- **`summary` on `--tools core` or `--tools stable`**, which don't offer `can_answer`, no longer tells the AI to call it: it names `where_is`, and says to tell the person the answer is not a checked one.
+
+### Upgrading from 0.4.36
+
+- New settings on a `kind: mcp` source: `url`, `sign_in`, `connect`. They are plain settings (the source's open settings), so the file format is unchanged; an older Lorefile keeps them as settings.
+- **A known question with `run.steps` can't be read before 0.4.37**: an older copy refuses the whole questions file (E001, unknown field `steps`). Move every copy that reads such a space (every server on a bucket) to 0.4.37 together, as for 0.4.24. W153 says "copies older than 0.4.37" for such a space, and 0.4.22 as before for one without steps.
+- Existing `mongodb`, `firestore` and `dynamodb` bindings now answer `how: "documents"` instead of `how: "fetch"`, with `collection` (DynamoDB: `table`), `database`, `match` and `read_only`; the keys they had are still there.
+- A new experimental tool, `learn_tools`, offered to callers that may save. New experimental fields: `sign_in` and `connect` on `add_source`, `url`, `sign_in` and `connect` on `set_source_info`.
+- New answer keys: a recipe's `connect` (`server`, `url`, `sign_in`, `words`, and `url_hidden` or `connect_hidden`), `tools_note` beside a recipe or a step, `how: "documents"` with `collection`, `database`, `match` and `read_only`, and a known question's `run.steps` (each with `n`).
+- New Needs you groups `mcp_changed` and `mcp_no_rule`. New page routes `GET /api/mcp-tools` and `POST /api/mcp-tools/no-rule {connection, tool, on}` (a signed-in person, Editor or above; never a bearer token). A new file beside the history: `.lorefile/tools.json`.
+
+### Checks
+
+- **W198** (new): an MCP source with `sign_in: shared`. Another `sign_in` word is warned with W158.
+- **W130** reads more on an MCP source: a `url` with a login however it is written, a `connect` line as above, and each other setting by its value. A session-named setting is hidden only when its value looks like a session: `session_timeout: 30m` is a setting and stays shown, as it did in 0.4.36. Every other setting is read word by word too, as `connect` is, so one that holds a key or a token in a sentence (`notes: send X-API-Key: …`) now gets W130.
+- A known question's `run` with more than 6 steps, or with `steps` beside `sql`, `tool` or `params`, gives E046; a step's missing source gives E008, and a step on a source that isn't an MCP server, or with no tool, gives E012. W190, W191 and W192 now read steps too.
+- Otherwise no check's answer changes for a space without these settings or steps.
+
+### Known issues
+
+- When the tools file is full (2 MB, which takes many large lists over 8 or more MCP sources), one AI that keeps sending lists can push out another person's newest list, and the changing-tool item that list raised goes with it until that person's AI sends its list again. Marks are never dropped.
+- Lorefile can't confirm a tool list is true: it is what an AI saw, said with who sent it and when. Drift is judged against the newest list for a connection, whoever sent it, so with `sign_in: each_person` a person who sees fewer tools can raise "doesn't list" items that the next person's list clears.
+- `--tools core` doesn't offer `can_answer` (its tool list has no room left), so a small model on core doesn't reach a known question's steps.
+- A function's own `describe` doesn't carry the `connect` block or the "didn't list" note yet; its drift still shows in Needs you.
+- The "how a run stands" line reads `propose_patch` ops only, not whole files sent with `propose_change` or `propose_bundle`, nor words already in a space. It reads dates written with a month's name (14 Dec, Dec. 21) or as 2026-12-28, not 12/21/2026.
+- A step's `connect` block is repeated on every step, as each step may call another server.
+- A large MCP with many tools that can change things gives one Needs you row for each.
+- An AI with no person bound to its key is named in Needs you by its app's own name.
+- A refusal repeats the connection name the AI sent, and a step's params show what is written, as an entity's params always have.
+- The page has no form for an MCP source's settings yet: they are saved by an AI or in the YAML, and shown on the source's page as any setting is.
+- A tool list sent in a space built on a base stays in that space: it reaches neither the base nor the other spaces built on it. Send it in the space that defines the MCP source; a list sent there reaches every space built on it.
+- A few honest `connect` lines that start with a word like `Authorization:` or `Token:` ("Token: AcmeCloud SSO, then pick your workspace.") are hidden as if they held a secret, with W130. It fails safe: say it another way.
+
 ## 0.4.36 (2026-12-23)
 
 **A save's card reads like a pull request.** On your branch's Publish screen, each save your AI made is now headed by the AI's own title and a plain description of what it changes, with Lorefile's own summary under them. An opened card has two tabs: Changes, in words as before, and Files, the YAML lines it changes, red and green, GitHub-style. You can edit the title and description before you publish, and they stay yours. The commit that publishes saves on main lists each by its title. The file format is still 5, no check's verdict changes, and no warning is added.

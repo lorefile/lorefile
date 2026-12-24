@@ -12,6 +12,9 @@
 //!     run: { connection: acme_warehouse, sql: "select …" }
 //! ```
 //!
+//! A recipe may also be up to six calls on MCP servers, in order (`run: { connection, steps: [{ tool, params, keep }] }`,
+//! 0.4.37): what one call keeps passes to the next in words (`from step 1`), never in a template language.
+//!
 //! Lorefile keeps the recipe. It never runs it, never holds a login and never fetches a row: no code path
 //! here reads `run`, but to show it and check its shape. Only a person makes a recipe checked, through the
 //! check flow a metric has (`record_check`, confirmed on the page). A check lapses when anything it uses
@@ -80,7 +83,8 @@ pub struct QuestionDef {
     pub file: String,
 }
 
-/// What the AI runs with its own login: `{connection, sql}`, or `{connection, tool, params}`.
+/// What the AI runs with its own login: `{connection, sql}`, `{connection, tool, params}`, or (0.4.37)
+/// `{connection, steps}`: several calls, in order.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Run {
@@ -91,6 +95,57 @@ pub struct Run {
     pub tool: Option<String>,
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub params: IndexMap<String, Yaml>,
+    /// Several calls, in order (0.4.37, `MAX_STEPS` at most), each a tool on an MCP source: the run's own, unless the
+    /// step names another.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+}
+
+/// One call of a known question's `run.steps` (0.4.37), shaped as an action's `runs.steps` (`schema::RunStep`), with
+/// `params` as a run has them. What passes from one step to the next is said in words (`keep`, "from step 1"), never
+/// in a template language: Lorefile runs none of it, the AI reads and follows it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub params: IndexMap<String, Yaml>,
+    /// What to keep from this call for a later step, in plain words: "the newest study's study_id".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub keep: String,
+    /// Another MCP source than the run's own.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// The most steps a known question's `run` holds (0.4.37): a recipe a small model can follow.
+pub const MAX_STEPS: usize = 6;
+/// The Lorefile `run.steps` came in: an older copy refuses a questions file that has them (W153 says so).
+pub const STEPS_SINCE: &str = "0.4.37";
+
+impl Run {
+    /// The source a step calls: its own `connection`, else the run's.
+    pub fn step_connection<'a>(&'a self, s: &'a Step) -> &'a str {
+        match s.connection.trim() {
+            "" => self.connection.trim(),
+            c => c,
+        }
+    }
+
+    /// Every source the run calls: the run's own, then each step's own, once each.
+    pub fn connections(&self) -> Vec<&str> {
+        let mut out = vec![self.connection.trim()];
+        for s in &self.steps {
+            let c = self.step_connection(s);
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out
+    }
 }
 
 /// A file of known questions.
@@ -407,6 +462,8 @@ pub fn how(ont: &Ontology, q: &QuestionDef) -> String {
     let checked = state(ont, q) == State::Checked;
     let change = if q.params.is_empty() { "Change nothing in it." } else { "Change only the params." };
     let run = match &q.run {
+        // several calls (0.4.37): in order, each on its own MCP server, what one keeps carried to the next
+        Some(r) if !r.steps.is_empty() => format!("Follow `run.steps` in order, calling each step's tool on its MCP server with your own login. Pass on what a step says to keep: a param that says `from step N` is a value you take from that step's answer, never the words themselves. If you don't have a step's server, tell the person what its `connect` says. {}", change),
         Some(r) if r.tool.is_some() => format!("Call `{}` on {} with your own login, as `run` says. {}", r.tool.as_deref().unwrap_or_default(), r.connection, change),
         Some(r) => format!("Run `run` with your own login for {}. {}", r.connection, change),
         None => match used(ont, q).into_iter().find_map(|u| if let Used::Metric(m) = u { Some(m) } else { None }) {
@@ -571,6 +628,17 @@ pub fn values_in_recipe(q: &QuestionDef) -> Vec<(String, &'static str)> {
         for (k, v) in &r.params {
             texts.push((format!("`run.params.{k}`"), crate::ontology::yaml_words(v)));
         }
+        // each step's params and words (0.4.37)
+        for (i, s) in r.steps.iter().enumerate() {
+            for (k, v) in &s.params {
+                texts.push((format!("step {}'s `params.{k}`", i + 1), crate::ontology::yaml_words(v)));
+            }
+            for (k, t) in [("keep", &s.keep), ("description", &s.description)] {
+                if !t.trim().is_empty() {
+                    texts.push((format!("step {}'s `{k}`", i + 1), t.clone()));
+                }
+            }
+        }
     }
     for (k, v) in &q.params {
         texts.push((format!("param `{k}`"), v.clone()));
@@ -595,8 +663,40 @@ fn diag(level: Level, code: &'static str, q: &QuestionDef, message: String) -> D
     Diag { level, code, message, file: q.file.clone(), subject: Some(Subject { kind: KIND, name: q.name.clone() }), pair: None }
 }
 
-/// E045 to E047 and W187 to W193: what is wrong with each known question, each with the fix an AI hears
-/// when it saves (`fix_for`). Nothing when the space has none.
+/// What is wrong with a run's `steps` (0.4.37), as (code, words after "known question X's"): `steps` beside a query or
+/// a tool, or more than `MAX_STEPS` (E046); a step whose own source isn't here (E008); a step on a source that is not
+/// an MCP server, or that names no tool (E012), as for a binding. A step that calls the run's own source when that
+/// source isn't here is E046's, said once for the run. `validate` and the save ops (`add_question`, `set_question`)
+/// both read it, so a save is refused for what a check would call an error.
+pub fn step_problems(ont: &Ontology, r: &Run) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    if r.steps.is_empty() {
+        return out;
+    }
+    let given = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let also: Vec<&str> = [("sql", given(&r.sql)), ("tool", given(&r.tool)), ("params", !r.params.is_empty())].into_iter().filter(|(_, on)| *on).map(|(k, _)| k).collect();
+    if !also.is_empty() {
+        out.push(("E046", format!("`run` has `steps` and also `{}`. Keep one: the steps, each with its own `tool` and `params`, or a single query or tool.", also.join("` and `"))));
+    }
+    if r.steps.len() > MAX_STEPS {
+        out.push(("E046", format!("`run` has {} steps, and a known question has {MAX_STEPS} at most. Join some, or split it into two known questions.", r.steps.len())));
+    }
+    for (i, s) in r.steps.iter().enumerate() {
+        let n = i + 1;
+        let c = r.step_connection(s);
+        match ont.sources.get(c) {
+            None if s.connection.trim().is_empty() => {}
+            None => out.push(("E008", format!("step {n} uses unknown connection `{c}`. Name a source under `sources/`, or leave the step's `connection` out to call the run's."))),
+            Some(src) if !crate::mcp_source::is_mcp(src) => out.push(("E012", format!("step {n} runs on `{c}`, which is not an MCP source. Each step calls a tool on a `kind: mcp` source."))),
+            Some(_) if s.tool.trim().is_empty() => out.push(("E012", format!("step {n} uses MCP source `{c}` but names no `tool`. Say which tool it calls."))),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
+/// E045 to E047 and W187 to W193 (and E008 and E012 for a run's steps, 0.4.37): what is wrong with each known
+/// question, each with the fix an AI hears when it saves (`fix_for`). Nothing when the space has none.
 pub fn checks(ont: &Ontology) -> Vec<Diag> {
     let mut out = Vec::new();
     let retired = crate::retired::all(ont);
@@ -630,10 +730,16 @@ pub fn checks(ont: &Ontology) -> Vec<Diag> {
             if conn.is_empty() || !ont.sources.contains_key(conn) {
                 out.push(diag(Level::Error, "E046", q, format!("known question {name} runs on `{conn}`, which is not a source here. Name a source under `sources/` in `run.connection`.")));
             }
-            match (r.sql.as_deref().map(str::trim).filter(|s| !s.is_empty()), r.tool.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
-                (Some(_), Some(_)) => out.push(diag(Level::Error, "E046", q, format!("known question {name}'s `run` has both `sql` and `tool`. Keep one: a query for the source, or a tool on another MCP server."))),
-                (None, None) => out.push(diag(Level::Error, "E046", q, format!("known question {name}'s `run` says neither `sql` nor `tool`. Give the query (`sql`), or the tool and its `params`, or take `run` out."))),
-                _ => {}
+            if r.steps.is_empty() {
+                match (r.sql.as_deref().map(str::trim).filter(|s| !s.is_empty()), r.tool.as_deref().map(str::trim).filter(|s| !s.is_empty())) {
+                    (Some(_), Some(_)) => out.push(diag(Level::Error, "E046", q, format!("known question {name}'s `run` has both `sql` and `tool`. Keep one: a query for the source, or a tool on another MCP server."))),
+                    (None, None) => out.push(diag(Level::Error, "E046", q, format!("known question {name}'s `run` says neither `sql` nor `tool`. Give the query (`sql`), or the tool and its `params`, or take `run` out."))),
+                    _ => {}
+                }
+            }
+            // steps (0.4.37): E046 for the run's shape, E008 and E012 for each step's source, as for a binding
+            for (code, why) in step_problems(ont, r) {
+                out.push(diag(Level::Error, code, q, format!("known question {name}'s {why}")));
             }
             // E047: the query only reads
             if let Some(sql) = r.sql.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -654,7 +760,9 @@ pub fn checks(ont: &Ontology) -> Vec<Diag> {
         // W190: params and placeholders agree
         let mut written: Vec<String> = placeholders(&q.answer);
         if let Some(r) = &q.run {
-            for p in r.sql.iter().map(|s| placeholders(s)).chain(r.params.values().map(|v| placeholders(&crate::ontology::yaml_words(v)))) {
+            // a step's params, and what it keeps, may name a param too (0.4.37)
+            let steps = r.steps.iter().flat_map(|s| s.params.values().map(crate::ontology::yaml_words).chain([s.keep.clone(), s.description.clone()]));
+            for p in r.sql.iter().map(|s| placeholders(s)).chain(r.params.values().map(|v| placeholders(&crate::ontology::yaml_words(v)))).chain(steps.map(|t| placeholders(&t))) {
                 for x in p {
                     if !written.contains(&x) {
                         written.push(x);
@@ -671,9 +779,11 @@ pub fn checks(ont: &Ontology) -> Vec<Diag> {
         // W191: the query reads another source than its entities are bound to
         if let Some(r) = &q.run {
             let conn = r.connection.trim();
+            // with steps (0.4.37), any source a step calls is one it reads
+            let reads = r.connections();
             for e in used(ont, q).iter().filter_map(|u| u.entity()).collect::<std::collections::BTreeSet<_>>() {
                 if let Some(b) = ont.types.get(e).and_then(|t| t.source.as_ref()) {
-                    if !b.connection.trim().is_empty() && b.connection.trim() != conn && ont.sources.contains_key(conn) {
+                    if !b.connection.trim().is_empty() && !reads.contains(&b.connection.trim()) && ont.sources.contains_key(conn) {
                         out.push(diag(Level::Warning, "W191", q, format!("known question {name}'s query reads `{conn}`; {e} is bound to `{}`", b.connection.trim())));
                     }
                 }
@@ -760,6 +870,49 @@ pub fn trust_json(ont: &Ontology, q: &QuestionDef) -> Json {
     j
 }
 
+/// A known question's `run` as `can_answer` and `describe` give it. On an MCP source it carries that source's `connect`
+/// block (0.4.37, `mcp_source::connect_block`): what the AI tells the person when it doesn't have the server. With
+/// steps, each is numbered (`n`), names the source it calls (its own, else the run's) and carries that source's
+/// `connect` block instead. A call whose tool (or an argument it passes) the server didn't list when an AI last sent
+/// its tool list carries `tools_note` (0.4.37, `mcp_tools::note`).
+pub fn run_json(ont: &Ontology, r: &Run) -> Json {
+    let mut j = serde_json::to_value(r).unwrap_or(Json::Null);
+    if r.steps.is_empty() {
+        if let Some(c) = crate::mcp_source::connect_block(ont, &r.connection) {
+            j["connect"] = c;
+        }
+        // the server didn't list its tool, or an argument it passes, when an AI last looked (0.4.37)
+        if let Some(n) = r.tool.as_deref().and_then(|t| crate::mcp_tools::note(ont, &r.connection, t, r.params.keys())) {
+            j["tools_note"] = json!(n);
+        }
+        return j;
+    }
+    let steps: Vec<Json> = r
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut one = json!({ "n": i + 1 });
+            if let Json::Object(m) = serde_json::to_value(s).unwrap_or(Json::Null) {
+                for (k, v) in m {
+                    one[k] = v;
+                }
+            }
+            let c = r.step_connection(s);
+            one["connection"] = json!(c);
+            if let Some(b) = crate::mcp_source::connect_block(ont, c) {
+                one["connect"] = b;
+            }
+            if let Some(n) = crate::mcp_tools::note(ont, c, &s.tool, s.params.keys()) {
+                one["tools_note"] = json!(n);
+            }
+            one
+        })
+        .collect();
+    j["steps"] = json!(steps);
+    j
+}
+
 /// `describe` of a known question: the whole question, its grade with `say`, `past_review`, its
 /// decisions, and what it uses with each one's grade.
 pub fn describe(ont: &Ontology, name: &str) -> Option<Json> {
@@ -772,7 +925,8 @@ pub fn describe(ont: &Ontology, name: &str) -> Option<Json> {
         j["params"] = json!(q.params);
     }
     if let Some(r) = &q.run {
-        j["run"] = serde_json::to_value(r).unwrap_or(Json::Null);
+        // on an MCP server (0.4.37): where a person connects it and how they sign in; steps numbered
+        j["run"] = run_json(ont, r);
     }
     for (k, v) in [("owner", &q.owner), ("caveats", &q.caveats)] {
         if !v.trim().is_empty() {
@@ -921,6 +1075,12 @@ pub fn in_use(ont: &Ontology) -> usize {
     }).count()
 }
 
+/// What `summary`'s line tells an AI to do first.
+pub const ASK_FIRST: &str = "Before you answer a question about numbers or rows, call can_answer.";
+/// What it says instead to a caller that isn't offered `can_answer` (`--tools core` or `stable`, 0.4.37 review): a tool
+/// it has, and not to call its answer a checked one.
+pub const ASK_FIRST_WITHOUT: &str = "`can_answer`, which reads them, is not offered here: before you answer a question about numbers or rows, call `where_is` for where the rows live, and say your answer is not a checked one.";
+
 /// `summary`'s line: "Known questions: 12 (7 checked, 2 need a re-check). Before you answer a question
 /// about numbers or rows, call can_answer." `None` with the preview off or no question.
 pub fn summary_line(ont: &Ontology) -> Option<String> {
@@ -935,7 +1095,7 @@ pub fn summary_line(ont: &Ontology) -> Option<String> {
     if c.past > 0 {
         parts.push(format!("{} past {} re-check date", c.past, if c.past == 1 { "its" } else { "their" }));
     }
-    Some(format!("Known questions: {} ({}). Before you answer a question about numbers or rows, call can_answer.", c.total, parts.join(", ")))
+    Some(format!("Known questions: {} ({}). {}", c.total, parts.join(", "), ASK_FIRST))
 }
 
 /// The two counted groups Needs you gains: the questions whose check lapsed, one row per cause ("Partner
@@ -1045,12 +1205,16 @@ fn value_of(ont: &Ontology, k: &str, v: &Json) -> Result<Option<Yaml>, String> {
             Yaml::Mapping(m)
         }
         "run" => {
-            let r: Run = serde_json::from_value(v.clone()).map_err(|e| format!("`run` is {{connection, sql}} or {{connection, tool, params}}: {e}"))?;
+            let r: Run = serde_json::from_value(v.clone()).map_err(|e| format!("`run` is {{connection, sql}}, {{connection, tool, params}} or {{connection, steps: [{{tool, params, keep}}]}}: {e}"))?;
             if !ont.sources.contains_key(r.connection.trim()) {
                 return Err(format!("`run.connection` names `{}`, which is not a source here. Name a source under `sources/` ({})", r.connection, ont.sources.keys().cloned().collect::<Vec<_>>().join(", ")));
             }
             if let Some(sql) = r.sql.as_deref() {
                 read_only(sql).map_err(|why| format!("a known question's query only reads, and this one doesn't: {why}. Take the rest out"))?;
+            }
+            // steps (0.4.37): refused for what validate would call an error, in its words
+            if let Some((_, why)) = step_problems(ont, &r).into_iter().next() {
+                return Err(format!("this known question's {why}"));
             }
             serde_yaml::to_value(&r).map_err(|e| e.to_string())?
         }

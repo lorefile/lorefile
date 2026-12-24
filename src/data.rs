@@ -667,6 +667,7 @@ pub fn agent_recipe(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     let mut more: Vec<String> = Vec::new();
     if !b.filter.is_empty() {
         j["filter"] = json!(b.filter);
+        // in plain words too beside a document database's match (0.4.37 review): a small model reads this one first
         more.push(format!("Keep only the rows where {}.", filter_words(&b.filter)));
     }
     if !b.convert.is_empty() {
@@ -706,11 +707,20 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
     if kind == "mcp" || !b.tool.is_empty() {
         let server = src.and_then(|s| crate::sources::masked(&s.server)).unwrap_or_default();
         let params = serde_json::to_string(&b.params).unwrap_or_else(|_| "{}".into());
-        return json!({
+        let mut rc = json!({
             "how": "call", "connection": b.connection, "server": server, "tool": b.tool, "params": b.params, "key": key,
             "query": format!("{} {}", b.tool, params),
             "words": format!("Call tool `{}` on the `{}` MCP server with params {}; that server returns the rows, this ontology says what they mean.", b.tool, server, params),
         });
+        // where a person connects it and how they sign in (0.4.37), for when the AI doesn't have the server
+        if let Some(c) = crate::mcp_source::connect_block(ont, &b.connection) {
+            rc["connect"] = c;
+        }
+        // the server didn't list this tool, or an argument it passes, when an AI last sent its tool list (0.4.37)
+        if let Some(n) = crate::mcp_tools::note(ont, &b.connection, &b.tool, b.params.keys()) {
+            rc["tools_note"] = json!(n);
+        }
+        return rc;
     }
     if crate::learn::is_from_user(&kind) {
         return json!({ "how": "file", "connection": b.connection, "table": b.table, "key": key, "words": crate::learn::hint(&t.name, &b.table) });
@@ -720,6 +730,10 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
         let mut rc = crate::site::where_is_fields(&site, &b.table, None)["recipe"].clone();
         rc["key"] = json!(key);
         return rc;
+    }
+    // a document database (0.4.37): the collection and the match, in its own words
+    if DOCUMENT_KINDS.contains(&kind.as_str()) {
+        return documents_recipe(src, &kind, b, &key);
     }
     let at = format!("{}.{}", b.connection, b.table);
     let keyed = if key.is_empty() { String::new() } else { format!(" (key {})", key) };
@@ -747,6 +761,62 @@ fn agent_recipe_plain(ont: &Ontology, t: &TypeDef, b: &TypeSource) -> Json {
         "how": "fetch", "connection": b.connection, "kind": kind, "table": b.table, "key": key,
         "words": format!("Fetch the rows of {}{} with your own {} connector; the ontology only holds the binding.", at, keyed, kind),
     })
+}
+
+/// The kinds of document database (0.4.37): a binding's `table` is the collection (a table, for DynamoDB) and its
+/// `filter` the match.
+pub const DOCUMENT_KINDS: [&str; 4] = ["mongodb", "mongo", "firestore", "dynamodb"];
+
+/// How an agent reads a binding on a document database (0.4.37, `specs/2026-12-24-mcp-sources.md`, Part 6), in its
+/// own terms: the collection (a table, for DynamoDB), the database when the source names one (`database:`, left out
+/// when it could be a secret or names an environment variable), and the match, read-only with the agent's own
+/// document-database MCP.
+fn documents_recipe(src: Option<&SourceDef>, kind: &str, b: &TypeSource, key: &str) -> Json {
+    let what = if kind == "dynamodb" { "table" } else { "collection" };
+    let database = src
+        .and_then(|s| s.config.get("database"))
+        .filter(|v| crate::sources::could_be_secret("database", v).is_none() && crate::sources::env_name("database", v).is_none())
+        .and_then(crate::site::text)
+        .filter(|d| crate::site::sayable(d));
+    // "any of" in the database's own terms (0.4.37 review): MongoDB's `$in`; Firestore and DynamoDB take the list and
+    // are told their own word for it
+    let mongo = matches!(kind, "mongodb" | "mongo");
+    let matching: serde_json::Map<String, Json> = b
+        .filter
+        .iter()
+        .map(|(f, vs)| {
+            let vals: Vec<Json> = vs.all().iter().map(|v| serde_json::to_value(v).unwrap_or(Json::Null)).collect();
+            (f.clone(), match vals.len() {
+                1 => vals[0].clone(),
+                _ if mongo => json!({ "$in": vals }),
+                _ => json!(vals),
+            })
+        })
+        .collect();
+    let table = b.table.trim();
+    let mut words = format!("Read {} `{}`", what, table);
+    if let Some(d) = &database {
+        words.push_str(&format!(" in database `{}`", d));
+    }
+    if !matching.is_empty() {
+        words.push_str(&format!(", matching {}", Json::Object(matching.clone())));
+    }
+    words.push_str(", with your document-database MCP (read-only). This ontology says what the fields mean.");
+    if matching.values().any(Json::is_array) {
+        words.push_str(if kind == "dynamodb" { " A list in the match means any of its values: `IN` in DynamoDB's filter expression." } else { " A list in the match means any of its values: Firestore's `in` operator." });
+    }
+    let mut j = json!({ "how": "documents", "connection": b.connection, "kind": kind, "table": table });
+    j[what] = json!(table);
+    if let Some(d) = database {
+        j["database"] = json!(d);
+    }
+    if !matching.is_empty() {
+        j["match"] = Json::Object(matching);
+    }
+    j["key"] = json!(key);
+    j["read_only"] = json!(true);
+    j["words"] = json!(words);
+    j
 }
 
 /// The recipe for rows read here: `instances`, or the SQL that opens them in Data & SQL.

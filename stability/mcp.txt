@@ -137,6 +137,15 @@ learn_schema tables[].name                                       text, required
 learn_schema tables[].rows                                       whole number
 learn_schema tables[].type                                       text
 learn_schema title                                               [experimental] text
+learn_tools                                                      experimental, records what an AI saw, beside the space; changes no definition
+learn_tools connection                                           text, required
+learn_tools tools                                                list of {name, args, read_only, inputSchema, annotations, any other key}, required
+learn_tools tools[]                                              {name, args, read_only, inputSchema, annotations, any other key}
+learn_tools tools[].annotations                                  map
+learn_tools tools[].args                                         list of text
+learn_tools tools[].inputSchema                                  map
+learn_tools tools[].name                                         text, required
+learn_tools tools[].read_only                                    true or false
 list                                                             stable, reads only
 list about                                                       text
 list approver                                                    text
@@ -332,6 +341,7 @@ propose_patch op add_skip.reason                                 a value, requir
 propose_patch op add_source                                      an op
 propose_patch op add_source.account                              a value
 propose_patch op add_source.authority                            a value
+propose_patch op add_source.connect                              [experimental] a value
 propose_patch op add_source.connection                           a value, required
 propose_patch op add_source.database                             a value
 propose_patch op add_source.dataset                              a value
@@ -350,6 +360,7 @@ propose_patch op add_source.save_to                              a value
 propose_patch op add_source.schema                               a value
 propose_patch op add_source.sensitivity                          a value
 propose_patch op add_source.server                               a value
+propose_patch op add_source.sign_in                              [experimental] a value
 propose_patch op add_source.status                               a value
 propose_patch op add_source.url                                  a value
 propose_patch op add_source.warehouse                            a value
@@ -547,12 +558,15 @@ propose_patch op set_source.tool                                 a value
 propose_patch op set_source.type                                 a value, required
 propose_patch op set_source_info                                 an op
 propose_patch op set_source_info.authority                       a value
+propose_patch op set_source_info.connect                         [experimental] a value
 propose_patch op set_source_info.connection                      a value, required
 propose_patch op set_source_info.description                     a value
 propose_patch op set_source_info.owner                           a value
 propose_patch op set_source_info.retention                       a value
 propose_patch op set_source_info.sensitivity                     a value
+propose_patch op set_source_info.sign_in                         [experimental] a value
 propose_patch op set_source_info.status                          a value
+propose_patch op set_source_info.url                             [experimental] a value
 propose_patch op set_type_description                            an op
 propose_patch op set_type_description.text                       a value, required
 propose_patch op set_type_description.type                       a value, required

@@ -799,7 +799,7 @@ fn times(n: u64) -> String {
 }
 
 /// "today", "yesterday", "2 Dec", "2 Dec 2025".
-fn when(d: &str, today: NaiveDate) -> String {
+pub(crate) fn when(d: &str, today: NaiveDate) -> String {
     match day(d) {
         Some(x) if x == today => "today".into(),
         Some(x) if (today - x).num_days() == 1 => "yesterday".into(),

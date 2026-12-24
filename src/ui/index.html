@@ -6948,10 +6948,13 @@ async function renderQuestions(v){
   if (tab === 'recipe') {
     const params = Object.entries(d.params || {});
     const run = d.run || null;
-    const runText = run ? (run.sql || `${run.tool}(${JSON.stringify(run.params || {})})`) : '';
+    // several calls (0.4.37): numbered, in order, each with what it keeps for a later step
+    const steps = run && Array.isArray(run.steps) ? run.steps : [];
+    const stepLine = (s) => `${s.n}. ${s.tool || '?'}(${JSON.stringify(s.params || {})})${s.connection && s.connection !== run.connection ? ' on ' + s.connection : ''}${s.description ? '\n   ' + s.description : ''}${s.keep ? '\n   keep: ' + s.keep : ''}`;
+    const runText = run ? (run.sql || (steps.length ? steps.map(stepLine).join('\n') : `${run.tool}(${JSON.stringify(run.params || {})})`)) : '';
     body = `<h4 class="lg-h">In words</h4><p class="say-ro">${esc(d.answer)}</p>`
       + `<h4 class="lg-h">You may change</h4>` + (params.length ? `<dl class="notes-dl">${params.map(([k, w]) => `<dt class="mono">${esc(k)}</dt><dd>${esc(w)}</dd>`).join('')}</dl>` : `<div class="hint">Nothing: the recipe runs as written.</div>`)
-      + `<h4 class="lg-h">What your AI runs${run ? ` · on <span class="mono">${esc(run.connection)}</span>, with its own login` : ''}</h4>` + (run ? `<div class="row end"><button type="button" class="small" onclick="copyText(${jq(runText)})">Copy</button></div><pre class="q-run">${esc(runText)}</pre>` : `<div class="hint">No query is kept. ${esc(d.how || '')}</div>`)
+      + `<h4 class="lg-h">What your AI runs${run ? ` · ${steps.length ? `${steps.length} steps in order, ` : ''}on <span class="mono">${esc(run.connection)}</span>, with its own login` : ''}</h4>` + (run ? `<div class="row end"><button type="button" class="small" onclick="copyText(${jq(runText)})">Copy</button></div><pre class="q-run">${esc(runText)}</pre>` : `<div class="hint">No query is kept. ${esc(d.how || '')}</div>`)
       + (d.caveats ? `<h4 class="lg-h">Caveats</h4><p class="say-ro">${esc(d.caveats)}</p>` : '')
       + `<div class="hint">${esc(d.note || 'Lorefile keeps this recipe. It never runs it.')}</div>` + (acts ? `<div class="row">${acts}</div>` : '');
   } else if (tab === 'uses') {
@@ -8318,6 +8321,8 @@ async function loadNeeds(){
   await loadFlags();
   // house rules an AI suggested (0.4.34): the owner's to decide, counted once each
   await loadHouseRules();
+  // another MCP changed, and its changing tools no action names (0.4.37): from the tool lists AIs sent
+  await loadMcpTools();
   g.inUse = (iu && iu.total) || 0; g.unreached = (un && un.total) || 0; g.seen = (sn && sn.total) || 0;
   g.settle = (st && st.total) || 0; g.settleRows = (st && st.rows) || [];
   g.notq = (ru && ru.total) || 0; g.notqRows = (ru && ru.rows) || []; g.notqOne = g.notq ? 1 : 0;
@@ -8336,6 +8341,8 @@ async function loadNeeds(){
   g.total += g.unread;
   g.hr = (HR && HR.may_edit && (HR.suggested || []).length) || 0;
   g.total += g.hr;
+  g.mcpc = ((MT && MT.changed) || []).length; g.mcpn = ((MT && MT.no_rule) || []).length;
+  g.total += g.mcpc + g.mcpn;
   NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
@@ -8483,6 +8490,8 @@ async function renderNeeds(v){
   }
   h += sec('Known questions that need a re-check', g.qre, (g.qreRows || []).map(r => `<div class="nt-look"><span><b>${esc(r.cause)}</b>: ${esc(plural(r.count, 'known question'))} ${r.count === 1 ? 'needs' : 'need'} a re-check<br><span class="hint">${(r.questions || []).slice(0, 3).map(q => esc(q.asks)).join(' · ')}</span></span><button type="button" class="small" onclick="go('questions',${jq(((r.questions || [])[0] || {}).name || '')})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
   h += sec('Known questions past their re-check date', g.qpast, (g.qpastRows || []).map(q => `<div class="nt-look"><span>${esc(q.asks)}<br><span class="hint">${esc(q.say || '')}</span></span><button type="button" class="small" onclick="go('questions',${jq(q.name)})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
+  // another MCP changed (0.4.37): judged against the newest tool list an AI sent; and its changing tools no action names
+  h += mcpToolsSec();
   // what AIs read (0.4.23): still needed?
   h += unreadSec();
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
@@ -8659,6 +8668,25 @@ function readLine(kind, name){
   return `<div class="use-line hint">${esc(w)}${n ? ` <span class="use-shown">· shown in search and lists ${esc(plural(n, 'time'))}</span>` : ''}</div>`;
 }
 const openDef = (kind, name) => openHit({ entity: 'type', guardrail: 'constraint', link: 'relationship', word: 'term' }[kind] || kind, name);
+// --- Needs you › Another MCP changed (0.4.37, GET /api/mcp-tools): what a recipe names that the other MCP's newest tool
+// list lacks, and a tool there that can change things with no action that says when. "No rule needed" is a person's,
+// on this page (POST /api/mcp-tools/no-rule); an AI can't mark it
+let MT = null;
+async function loadMcpTools(){ let r = null; if (!shipped()) { try { r = await api(B + '/api/mcp-tools'); } catch (e) { r = null; } } MT = r && !r.error ? r : null; return MT; }
+function mcpToolsSec(){
+  const ch = (MT && MT.changed) || [], nr = (MT && MT.no_rule) || [], can = !!(MT && MT.may_mark);
+  let h = '';
+  if (ch.length) h += `<section class="hub-sec" id="nd-mcp"><h3 class="hub-h"><span>Another MCP changed · ${grouped(ch.length)}</span></h3><div class="hint">An AI sent the tools another MCP lists to it, and these recipes call what it no longer lists. Ask the person who knows that system, then fix the recipe. Lorefile never calls it.</div>${ch.map(x => `<div class="nt-look nd-q"><span>${esc(x.words)}</span></div>`).join('')}</section>`;
+  const row = (x) => `<div class="nt-look nd-q"><span><span>${esc(x.words)}</span>${x.description ? `<br><span class="hint">${esc(x.description)}</span>` : ''}</span>${can ? `<span class="nd-acts"><button type="button" class="small" onclick="mcpNoRule(${jq(x.connection)},${jq(x.tool)})">No rule needed</button></span>` : ''}</div>`;
+  if (nr.length) h += `<section class="hub-sec" id="nd-mcp-rule"><h3 class="hub-h"><span>A tool that can change things, with no rule · ${grouped(nr.length)}</span></h3><div class="hint">The other MCP says these tools can change things. An action that does a function with this tool says who may use it and what to check first; the other MCP still checks its own permissions.${can ? ' No rule needed: stop asking about this tool.' : ''}</div>${nr.map(row).join('')}</section>`;
+  return h;
+}
+async function mcpNoRule(connection, tool){
+  const r = await post(B + '/api/mcp-tools/no-rule', { connection, tool });
+  if (!r || !r.ok) { note((r && r.error) || 'Not marked: the server did not answer', true); return; }
+  note(`${tool} on ${connection}: no rule needed. Needs you won’t ask about it again.`);
+  await loadNeeds(); if (route.screen === 'needs') render();
+}
 // Needs you's one question: the definitions no AI has read in 30 days, each with Keep (90 days) and Open
 function unreadSec(){
   const u = USAGE && USAGE.unread, rows = (u && u.rows) || [];

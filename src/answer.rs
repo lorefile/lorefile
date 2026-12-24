@@ -152,7 +152,8 @@ fn known_entry(ont: &Ontology, q: &QuestionDef, m: &Match) -> Json {
         j["params"] = json!(q.params);
     }
     if let Some(r) = &q.run {
-        j["run"] = serde_json::to_value(r).unwrap_or(Json::Null);
+        // on an MCP server (0.4.37): where a person connects it and how they sign in; steps numbered
+        j["run"] = questions::run_json(ont, r);
     }
     if !q.owner.trim().is_empty() {
         j["owner"] = json!(q.owner);

@@ -2176,6 +2176,27 @@ BEFORE (0.4.35)                                     AFTER (tests/publish_card.rs
 
 The first save to a file written by hand may lay its other lines out Lorefile's way (a `{ type: string, … }` field written out line by line), and Files shows those lines as changed.
 
+**Other MCPs as sources: how to reach them, recipes in steps, and when they change (0.4.37).** A business's answers often live behind another system's MCP: a platform's runs, a CRM's deals, a help desk's tickets. Lorefile already said "this lives on that MCP; call this tool". Now it also says how a person connects that MCP, gives a known question as numbered calls a small model can follow, and notices when the other MCP changes. Lorefile still never calls another MCP and never keeps a login: the AI makes every call, signed in as the person ([specs/2026-12-24-mcp-sources.md](specs/2026-12-24-mcp-sources.md)).
+
+```
+BEFORE (0.4.36)                                    AFTER (tests/mcp_sources.rs, tests/known_questions.rs)
+"Did Globex's latest study finish?"                "Did Globex's latest study finish?"
+AI   describe(Study): milestones typed in          AI   can_answer(…): a known question, in steps on `acme-platform`
+     by hand, no source                                 1. list_studies {customer: "globex"}
+AI   "0 runs recorded"  (wrong: one finished)           2. get_study {study_id: from step 1}
+                                                        3. get_diagnostics {study_id: from step 1}
+                                                        connect: "If you don't have `acme-platform`, ask the person to
+                                                        connect it at https://mcp.acme.example and sign in as themselves."
+```
+
+- **How to connect.** An MCP source can say `url`, `sign_in` (`each_person`, `shared` or `none`) and `connect` (one line on how). Every recipe on it (an entity's or a metric's) then carries a `connect` block: what the AI tells the person when it doesn't have that server. `shared` (everyone signs in as one account) is warned about (W198). An address with a login before its host, however it is written, is never shown, and a token in its path is masked. A `connect` line with a sign-in header, a key or a token in it (`Authorization: Bearer …`, `X-API-Key: …`, `api_key=…`, an address with a login, also percent-encoded) is hidden, and so is any other setting whose value looks like a key, a token or a session (W130); `session_timeout: 30m` is a setting and stays shown. An AI saves the three with `add_source` or `set_source_info`, and a key or a token is refused.
+- **Known questions in steps** (preview `known-questions@1`): `run.steps`, up to 6 calls in order, each `{tool, params, keep}` and its own `connection` when it calls another MCP. Values pass between steps in words ("from step 1"), never a template language: such a param is a value the AI takes from that step's answer. `can_answer` and `describe` give them numbered, each with its `connect` block, and changing a step makes a checked question need checking again ([Known questions](#known-questions)).
+- **When the other MCP changes.** `learn_tools` (experimental) lets an AI that has the MCP connected send its tool list: names, argument names, whether a tool only reads. It may send the server's own tool objects (`inputSchema`, `annotations.readOnlyHint`) and names with its app's prefix (`mcp__acme-platform__get_study`); Lorefile reads the names and the hint and drops the rest, descriptions too, so what one AI read from another server never reaches another AI. It is kept beside the space in `.lorefile/tools.json`, not saved as a change, only for an MCP source on main, and a list sent in a shared base reaches every space built on it. A customer key or a reader may not send one, and a customer key never reads who looked. Needs you then says when a recipe names a tool the server no longer lists, or passes an argument it no longer takes ("Another MCP changed"), and the recipe itself says so (`tools_note`): the AI checks before it calls it, and never guesses another tool or argument.
+- **A tool that can change things.** A tool any list marks as not read-only gets one Needs you item until an action `does` a function whose `runs` names it (a function alone is not the rule), or a person marks it "No rule needed". Until then the AI is told not to call it unless the person asks. Lorefile is the rulebook: the action says who may use the tool and what to check first, and the AI calls `validate` before it acts. The other MCP is still the one that enforces: it checks its own permissions for the person signed in, as only it can stop a write.
+- **Document databases.** A `mongodb`, `firestore` or `dynamodb` source is read in its own words: the collection, the database and the match, with a document-database MCP in read-only mode. "Any of" is said in the database's terms (MongoDB's `$in`, Firestore's `in`, DynamoDB's `IN`). Connect such an MCP in read-only mode, with a read-only database user, for your own team only, and prefer the platform's own MCP, which applies the business's rules, over the raw database.
+- **Point, don't copy.** What another system's runs produce (a run's status, its results, the day it finished) is bound to that system, not typed in; a save whose words read like how a run stands ("initiated 14 Dec", "0 runs recorded") gets one line saying so, and goes ahead.
+- **Known issues.** A tool list sent in a space built on a base stays in that space: it reaches neither the base nor the other spaces built on it, so send it in the space that defines the MCP source. A few honest `connect` lines that start with a word like `Authorization:` or `Token:` ("Token: AcmeCloud SSO, then pick your workspace.") are hidden as if they held a secret, with W130: it fails safe, so say it another way. The tools file is kept under 2 MB; once it is full (many large lists over 8 or more MCP sources), one AI that keeps sending lists can push out another person's newest list until that person's AI sends it again. People's "No rule needed" marks are never dropped.
+
 **One customer's definitions in a space of their own (0.4.29).** A business that serves customers (an agency's clients, a software company's tenants, a franchisor's stores) often starts with one space, and its AI adds each customer's tables to it, so the business's own retainers and invoices end up beside `AcmeOrders`, `AcmeRefunds` and ten more. An AI connected over MCP now suggests a better layout on its own, and never makes it unasked:
 
 ```
@@ -2567,7 +2588,28 @@ questions:
 
 - **Who stands behind it**: the three grades a metric has, in a `questions:` section of `trust.yaml`. An AI's save is **proposed**, a person's **accepted**, and a person's confirmed check (`record_check` with `kind: question`, or **I checked it…** on the page) **checked**.
 - **When a check lapses.** The check covers the recipe (`answer`, `uses`, `params`, `run`) and each definition it uses (a metric's or a function's recipe, an entity's binding, a field's type, key and values, a link's target and join). When one changes, the AI says "Was checked by Priya Shah on 1 Dec 2026. AgreementIssue's data changed on 9 Dec, so the check no longer stands", W113 says so and Needs you lists it. Changing only how people ask (`asks`, `also_asked`, `caveats`, `owner`) keeps the check. Past its `review_by` date the grade stays, W166 says so, and the AI no longer says "Checked answer".
-- **The checks**: E002 (a name another definition has, in any case), E045 (a name in `uses` that isn't here), E046 (`run` on no source), E047 (a query that doesn't only read), W187 to W193 ([Validation codes](#validation-codes)).
+- **A recipe in steps** (0.4.37): when the answer takes several calls on MCP servers, `run.steps` lists them, up to 6, in order. Each step is `{tool, params}`, with `keep` (what to pass on, in words), `description`, and its own `connection` when it calls another server than the run's. A param `from step 1` is a value the AI takes from that step's answer, never the words. `can_answer` and `describe` number the steps and give each its MCP source's `connect` block. A copy older than 0.4.37 can't read a questions file with `steps` (W153 says so).
+
+```yaml
+questions:
+  - question: latest_study_and_trust
+    asks: Did a customer's latest study finish, and can we trust it?
+    answer: Say when the newest study finished, its fit, and whether its accuracy check passed.
+    uses: [Study]
+    params: { customer: "The customer's id on the platform, like globex." }
+    run:
+      connection: acme-platform
+      steps:
+        - tool: list_studies
+          params: { customer: "{{customer}}" }
+          keep: the newest study's study_id
+        - tool: get_study
+          params: { study_id: from step 1 }
+        - tool: get_diagnostics
+          params: { study_id: from step 1 }
+```
+
+- **The checks**: E002 (a name another definition has, in any case), E045 (a name in `uses` that isn't here), E046 (`run` on no source, or a `run` that isn't one query, one tool or up to 6 steps), E008 and E012 (a step on a source that isn't here, isn't an MCP server, or names no tool), E047 (a query that doesn't only read), W187 to W193 ([Validation codes](#validation-codes)).
 - **The ops**: `add_question` and `set_question` (experimental); `kind: question` on `record_check`, `set_review_by`, `set_owner`, `add_decision`, `set_extra`, `set_private` and `set_retired`.
 - **`can_answer(question)`**: before an AI answers a question about numbers or rows, it asks Lorefile. The answer starts with one `say` sentence the AI repeats:
 
@@ -2864,6 +2906,9 @@ region: eu-west-1       # optional; endpoint / url_style for MinIO or R2
 connection: meta_ads
 kind: mcp
 server: meta-ads         # the server name as the agent has it configured
+url: https://mcp.ads.example     # optional (0.4.37): where a person connects it, never with a login
+sign_in: each_person             # optional: each_person (the default), shared (W198) or none
+connect: Add it as a connector in your AI app and sign in with your own ads account.   # one line; never a key, a token or a header
 ```
 
 An entity binds to a source with `source: { connection, table, key, columns }`. `columns` maps property names to column names when they differ; the view renames them so rules and SQL see property names. Relationships bind edge tables the same way with `from_key` / `to_key`.
@@ -3625,11 +3670,11 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | E003 | Relationship points to an unknown entity |
 | E004 | Rule `applies_to` is not an entity, relationship, or action |
 | E005–E007 | Action input type, check id, or effect relationship unknown; an enum input with no values, a value among an input's several entities, or an effect on an input that is not one entity |
-| E008 | Unknown connection |
+| E008 | Unknown connection, also a known question's step that names one (0.4.37) |
 | E009 | Rule does not parse, or is longer than 4,096 characters or nested more than 32 brackets deep ([A rule](#a-rule)) |
 | E010 | An area in `ontology.yaml` lists an unknown entity |
 | E011 | `kind: mcp` source has no `server` |
-| E012 | An entity's or a metric's binding has no `table` (or no `tool`, for an `mcp` source) |
+| E012 | An entity's or a metric's binding has no `table` (or no `tool`, for an `mcp` source). Also a known question's step (0.4.37) on a source that is not an MCP server, or that names no `tool` |
 | E013 | Metric says nothing about where it comes from (no `source`, `variants` or `sql`) |
 | E014 | Function `runs` is incomplete, or names an MCP server no `kind: mcp` source declares |
 | E015 | One name, two kinds (a metric or function named like an entity or action) |
@@ -3681,7 +3726,7 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | W127 | A guardrail no action's check runs: no action takes what it is on, creates (or takes both ends of) its link, or lists it in `checks`, or every one that would skips it. A space with no actions gets none |
 | W128 | An action skips a rule its check would not run anyway, a rule that does not exist, or one its `checks` also lists (which then still runs) |
 | W129 | A source's `authority`, `sensitivity` or `status`, or a field's `sensitivity` in a space older than format 5 (where it is E042), is not one of the format's words (or is another spelling of one), or its `owner` is not a person's or a team's name ([A source](#a-source)) |
-| W130 | A source's setting could be a secret: a value that looks like a password, token, key or connection string, or a setting named for one with a value that is not an environment variable's name. Lorefile never shows it; name an environment variable instead. Also a password inside `server` or `path` (`postgres://app:…@db`), which Lorefile shows masked (`app:***@db`) |
+| W130 | A source's setting could be a secret: a value that looks like a password, token, key or connection string, or a setting named for one with a value that is not an environment variable's name. Lorefile never shows it; name an environment variable instead. Also a password inside `server` or `path` (`postgres://app:…@db`), which Lorefile shows masked (`app:***@db`). On an MCP source (0.4.37): a `url` with a login before its host, however it is written (never shown), or a part that looks like a token or a key (shown as `***`, or left out with the query); a `connect` line with a sign-in header, a key or a token in it, or an address with a login or a token, also percent-encoded (never shown); or any other setting whose value looks like a key, a token or a session (a session-named setting is judged by its value: `session_timeout: 30m` is shown). Lorefile never keeps one, as each person signs in in their own AI app |
 | W131 | An area's `owner` or `reviewer` is not a person's or a team's name: an address, an agent, or characters a name doesn't use ([Sub-areas](#sub-areas)) |
 | W132 | A csv, parquet or duckdb file a binding names is outside the space's folder (an absolute path, `..`, or a link that points out), so it is not read. Keep it in the space, or start Lorefile with `--data-dir <folder>` ([A source](#a-source)) |
 | W133 | A field an entity declares has no column in the csv, parquet or duckdb table its rows are read from here, so it reads as null in every row and a rule on it never sees a value. Add the column, or name it with `columns:` ([A rule](#a-rule)) |
@@ -3713,14 +3758,14 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | E043 | YAML that format 5 doesn't read: a tag, an anchor or alias, a merge key, or a second document in one file, with its line ([Plain YAML](#plain-yaml)) |
 | E044 | An entity that says `extend: true` (preview `extend`) and can't add to the used entity: no pack or space in `uses:` defines it; a field or a row key the used entity already has; a key field; a key other than `properties:` and `instances:`; or two files extending one entity ([Add to a used entity](#add-to-a-used-entity)) |
 | E045 | A known question's `uses` (preview `known-questions@1`, 0.4.22) names something that isn't here, or is empty: "known question wrong_field uses `AgreementIssue.state`: no field `AgreementIssue.state`. Did you mean `status`?" Name the entities, fields (`Entity.field`), metrics or functions its recipe reads |
-| E046 | A known question's `run.connection` is not a source here, or its `run` has both `sql` and `tool`, or neither. Name a source under `sources/`; keep one of the query or the tool |
+| E046 | A known question's `run.connection` is not a source here, or its `run` has both `sql` and `tool`, or neither. Name a source under `sources/`; keep one of the query or the tool. Since 0.4.37 also a `run` with more than 6 `steps`, or with `steps` beside `sql`, `tool` or `params` |
 | E047 | A known question's `run.sql` is not one statement that only reads (it starts with `select` or `with`, is one statement, and holds no word that writes). Lorefile keeps the query and never runs it; the AI that runs it uses its own login |
-| W153 | A preview is on: it may change or be withdrawn before the next version that changes the format (0.5), and copies older than the one it arrived in will not read this space |
+| W153 | A preview is on: it may change or be withdrawn before the next version that changes the format (0.5), and copies older than the one it arrived in will not read this space (for `known-questions@1`, 0.4.37 when a known question has `run.steps`) |
 | W154 | A preview is on and nothing in the space uses it: take it out of `preview:` so older copies read the space again |
 | W155 | A key under `extra:` is spelled like a real key of that definition (`extra.severity` on a guardrail): no check reads it, so a rule written there does nothing |
 | W156 | A check in this space answers differently since a Lorefile version newer than its `checked_with:` (a change announced in the CHANGELOG under "Checks whose answer changes"; in 0.4.0, a pipe or a backslash inside a part of a composite key), naming each place, until a person says they have seen it: `lorefile validate --seen`, the page's Seen button, or `lorefile migrate` ([Announced changes](#announced-changes)) |
 | W157 | The space is in an older format (4 or less, or no number): Lorefile reads it as it would be in format 5, with the verdicts 0.3.x gave, and refuses every save to it until `lorefile migrate` moves it ([Moving a space to format 5](#moving-a-space-to-format-5)) |
-| W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@`, a `?` or a `#` in it (an account is the name the site shows, not a login) |
+| W158 | A website source (`kind: website`) that is not shaped right: no `url` or one that is not an http(s) address, `pages` that is not a map of name to pattern or a pattern with regex characters, a binding whose `table:` names no page, `notes` that is not a list of one-line texts, or an `account` with an `@`, a `?` or a `#` in it (an account is the name the site shows, not a login). Also an MCP source (`kind: mcp`, 0.4.37) whose `sign_in` is not one of each_person, shared, none (it is kept as written, and answers read it as each_person), whose `url` is not an http(s) address, or whose `connect` is not one line of text |
 | W159 | An action's `approvals:` that doesn't say what happens otherwise (its last entry has a `when`), or has an entry that can never apply (it follows one with no `when`) |
 | W160 | An approver (`by`) that reads as a sentence, an address or an agent's name, or a caller name that is an address. `lorefile migrate --dry-run` lists an approver that reads as a sentence under "Wants you afterwards" too; `lorefile migrate --nobody-words` writes `none`, `n/a` and `no one` as `nobody` during the move |
 | W161 | Something private travels with a push, in a space whose history has a remote: a `private: true` definition in a file Share pushes, or a file under `private/` that git tracks or does not ignore. Anyone who can read the repository can read it. Since 0.4.4 Push refuses to send what W161 names once a commit holds it and the remote doesn't have it yet, unless a person pushes anyway and gives their name |
@@ -3760,6 +3805,7 @@ let space = Space::load("me/")?.on_event(Arc::new(move |e: &Event| { let _ = tx.
 | W195 | Definitions that look like one customer's (or one brand's, store's, region's or tenant's), beside the rest of a space: five or more of the space's own entities whose names start with one word that names nothing else (not an area's word, an entity's name, a plain word, a team, a department or a region, a system it reads, the space's own name, or one the space calls its own) and that the space writes as a name, or one shape defined under two customers' names (`AcmeOrders` and `GlobexOrders` with the same fields). A kind (`extends`) counts when it reads a table of its own that no other entity of the space reads (since 0.4.31), and then the warning asks the user whether that customer will read its own definitions. Suggest a space per customer, built on a shared base, when each customer reads its own, or kinds of one entity when the business reads them side by side (`split_space`, `move`, `extends`); a question for the person, never fixed by an AI alone |
 | W196 | An entity whose inline rows name the tables that three or more other entities of the space are bound to (0.4.31): a catalog of where rows live, kept twice, as rows and as bindings, so the two can drift apart. Put what the rows add (grain, coverage, whether it was checked) on those entities, then retire the catalog when nothing else reads it; a question for the person, never fixed by an AI alone |
 | W197 | A shared shape, an entity other entities are kinds of, whose description or a field's names one customer: a word two or more of its kinds start with, that the space writes as a name (0.4.33). Every kind reads that text, and once the shape is in a shared base, every customer does. The fix puts the customer's own words on its kinds; a shape from a base is fixed there. A warning |
+| W198 | An MCP source (`kind: mcp`) with `sign_in: shared` (0.4.37): everyone reads it as one account, so the server can't tell who asked, and its own access rules and audit see one person. Use `sign_in: each_person` when each person can sign in as themselves. A warning, never an error |
 | W138 | Declared only: a source of a kind Lorefile doesn't know, or a placeholder (`TODO`, `TBD`, `FIXME`, `XXX`, `placeholder`) in a source's kind, a binding's table or tool, or a function's tool, server or url |
 
 ## Packs

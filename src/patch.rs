@@ -800,8 +800,9 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "add_constraint" => (&["applies_to", "name", "rule"], &["id", "severity", "rationale", "owner", "file"]),
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "file", "does"]),
         "set_source" => (&["type", "connection"], &["table", "tool", "params", "key", "columns"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes", "holds", "save_to", "default"]),
-        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status", "description"]),
+        // 0.4.37: an MCP source's `url`, `sign_in` and `connect` (how a person connects it), in its open settings
+        "add_source" => (&["connection", "kind"], &["server", "description", "path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url", "owner", "authority", "sensitivity", "retention", "status", "pages", "notes", "holds", "save_to", "default", "sign_in", "connect"]),
+        "set_source_info" => (&["connection"], &["owner", "authority", "sensitivity", "retention", "status", "description", "url", "sign_in", "connect"]),
         "add_term" => (&["term", "means"], &["description", "file"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "sql", "owner", "caveats", "basis", "variants", "file"]),
         "set_metric" => (&["metric"], &["owner", "description", "caveats", "grain", "basis"]),
@@ -886,6 +887,11 @@ pub const OPS: [&str; 58] = [
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
 pub const EXPERIMENTAL_OPS: [&str; 13] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule"];
 
+/// The fields of a stable op that are experimental (0.4.37, `specs/2026-12-24-mcp-sources.md`): an MCP source's
+/// settings, which `stability/mcp.txt` marks so they may change within 0.4.x.
+#[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
+pub const EXPERIMENTAL_FIELDS: [(&str, &str); 5] = [("add_source", "sign_in"), ("add_source", "connect"), ("set_source_info", "url"), ("set_source_info", "sign_in"), ("set_source_info", "connect")];
+
 /// The fields of the ops whose fields aren't checked one by one (`op_fields` has none for them: a
 /// source keeps any setting, a metric and an action take many shapes), listed for the op table.
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
@@ -894,7 +900,7 @@ fn listed_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'stati
         "add_action" => (&["action"], &["description", "inputs", "effects", "checks", "requires_approval_from", "approvals", "side_effects", "tags", "does"]),
         "add_term" => (&["term", "means"], &["description"]),
         "add_metric" => (&["metric"], &["description", "connection", "table", "tool", "params", "filter", "measure", "grain", "owner", "caveats", "basis", "variants", "sql"]),
-        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "status", "url", "account", "pages", "notes", "holds", "save_to", "default"]),
+        "add_source" => (&["connection", "kind"], &["server", "description", "project", "dataset", "path", "owner", "authority", "sensitivity", "retention", "status", "url", "account", "pages", "notes", "holds", "save_to", "default", "sign_in", "connect"]),
         "add_field_set" => (&["name"], &["description", "properties"]),
         "include_field_set" => (&["type", "set"], &["prefix"]),
         _ => return None,
@@ -1552,6 +1558,45 @@ fn source_info(body: &Json) -> Result<Vec<(&'static str, String)>, String> {
                     v
                 }
             }
+        };
+        out.push((k, v));
+    }
+    Ok(out)
+}
+
+/// An MCP source's `url`, `sign_in` and `connect` (0.4.37, `crate::mcp_source`), as the op gives them, checked: each
+/// one a person can connect, one of the three words, one line, with nothing that looks like a login, a key or a token.
+/// `sign_in` is written as its word. Given on a source that is not `kind: mcp`, they are refused, except the `url` an
+/// added website or place for files takes (`adding`). An empty one is kept empty (`set_source_info` removes it;
+/// `add_source` writes nothing).
+fn mcp_settings(body: &Json, is_mcp: bool, adding: bool) -> Result<Vec<(&'static str, String)>, String> {
+    let mut out = Vec::new();
+    for k in ["url", "sign_in", "connect"] {
+        let Some(v) = body.get(k).filter(|v| !v.is_null()) else { continue };
+        let v = v.as_str().ok_or_else(|| format!("`{}` is text", k))?.trim().to_string();
+        if !is_mcp {
+            // a website's or a place for files' own `url` is read where it was before
+            if k == "url" && adding {
+                continue;
+            }
+            return Err(format!("`{}` is for a `kind: mcp` source here: how a person connects the server", k));
+        }
+        if v.is_empty() {
+            out.push((k, v));
+            continue;
+        }
+        let refused = match k {
+            "url" => crate::mcp_source::url_refusal(&v),
+            "sign_in" => crate::mcp_source::sign_in_refusal(&v),
+            _ => crate::mcp_source::connect_refusal(&v),
+        };
+        if let Some(why) = refused {
+            return Err(why);
+        }
+        let v = match k {
+            "sign_in" => crate::mcp_source::word(&v).unwrap_or("each_person").to_string(),
+            "connect" => v.split_whitespace().collect::<Vec<_>>().join(" "),
+            _ => v,
         };
         out.push((k, v));
     }
@@ -3817,6 +3862,8 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 }
                 m.insert(key("server"), Yaml::String(server.to_string()));
             }
+            // how a person connects an MCP server (0.4.37): checked before anything is queued, never said back
+            let connect = mcp_settings(body, kind == "mcp", true)?;
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
             // a website (0.3.6, #10): its address, the account it is signed in as, its pages and notes,
             // each checked before anything is queued; none of them is ever echoed back
@@ -3860,12 +3907,15 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             }
             for k in ["path", "project", "dataset", "database", "schema", "account", "warehouse", "env", "url"] {
                 let v = field(body, k);
-                if !v.is_empty() {
+                if !v.is_empty() && !connect.iter().any(|(c, _)| *c == k) {
                     if v.contains("password") || v.contains("secret") || v.contains("token") {
                         return Err(format!("`{}` looks like a credential; sources name an environment variable instead, never the value", k));
                     }
                     m.insert(key(k), Yaml::String(v.to_string()));
                 }
+            }
+            for (k, v) in connect.into_iter().filter(|(_, v)| !v.is_empty()) {
+                m.insert(key(k), Yaml::String(v));
             }
             for k in ["pages", "notes"] {
                 if let Some(v) = body.get(k).filter(|v| !v.is_null()) {
@@ -4448,16 +4498,24 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 let near = crate::ontology::nearest(&connection, ont.sources.keys().map(|k| k.as_str()), 5);
                 format!("no source named `{}`{}", connection, if near.is_empty() { String::new() } else { format!("; nearest: {}", near.join(", ")) })
             })?;
-            let set = source_info(body)?;
+            let mut set = source_info(body)?;
+            // how a person connects an MCP server (0.4.37), an empty one removes it
+            set.extend(mcp_settings(body, crate::mcp_source::is_mcp(s), false)?);
             if set.is_empty() {
-                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention, status, description (an empty one removes it, except the description)".into());
+                return Err("set_source_info needs at least one of owner, authority, sensitivity, retention, status, description, and on an MCP source url, sign_in, connect (an empty one removes it, except the description)".into());
             }
             let mut text = ws.read(&s.file)?;
             let mut said = Vec::new();
             for (k, v) in &set {
                 text = set_source_line(&text, &connection, k, v)?;
-                // a new description is said as that, never written out whole in the summary and the commit line
-                said.push(if v.is_empty() { format!("no {}", k) } else if *k == "description" { "a new description".to_string() } else { format!("{} {}", k, v) });
+                // a new description, address or connect line is said as that, never written out whole in the summary and the commit line
+                said.push(match *k {
+                    _ if v.is_empty() => format!("no {}", k),
+                    "description" => "a new description".to_string(),
+                    "url" => "a new address".to_string(),
+                    "connect" => "a new connect line".to_string(),
+                    _ => format!("{} {}", k, v),
+                });
             }
             Ok(Patch { file: s.file.clone(), text, kind: "source".into(), name: connection.clone(), summary: format!("set {} on the source {}", said.join(", "), connection) })
         }
