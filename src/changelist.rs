@@ -309,7 +309,7 @@ fn item(before: &Ontology, after: &Ontology, c: &Json, asked: &HashMap<String, (
             j["says"] = json!(short(&says));
         }
     } else if let Some(n) = c["rows_written"].as_u64().filter(|n| op == "add" && *n > 0) {
-        j["says"] = json!(count(n as usize, "row written", "rows written"));
+        j["says"] = json!(count(n as usize, "row added", "rows added"));
     }
     j
 }
@@ -328,7 +328,7 @@ fn said_of(c: &Json, asked: &HashMap<String, (usize, usize)>, told: &Told) -> St
         _ => {}
     }
     match s(c, "summary").strip_suffix(" changed") {
-        // "1 row written, its rows, decided and owner changed": what is counted first, then the names of what changed
+        // "1 row added, its rows, decided and owner changed": what is counted first, then the names of what changed
         Some(body) if !body.rsplit([',', ' ']).any(|w| w == "more") => {
             let pieces: Vec<&str> = body.split(", ").flat_map(|p| p.split(" and ")).filter(|p| !p.is_empty()).collect();
             let counted = |p: &str| p.starts_with(|x: char| x.is_ascii_digit()) || p == "described differently" || p.starts_with("moves from ");
@@ -659,7 +659,10 @@ mod tests {
         let j = list(&b, &a, None, None, ANSWER);
         assert_eq!(j["line"], "1 entity changed", "{}", j);
         let says = j["groups"].as_array().unwrap().iter().flat_map(|g| g["items"].as_array().unwrap()).find(|i| i["name"] == "CallNote").unwrap()["says"].as_str().unwrap().to_string();
-        assert_eq!(says, "1 row written, 1 question asked, 1 decision", "{}", j);
+        assert_eq!(says, "1 row added, 1 question asked, 1 decision", "{}", j);
+        // a row that was there is changed, never a new one (0.4.38 reviews)
+        let other = ont(&[BASE, ("types/n.yaml", "entity: CallNote\nproperties: { id: { type: string, key: true }, text: string }\ninstances:\n  - { id: c1, text: Goodbye }\n  - { id: c2, text: Hi }\n")]);
+        assert!(list(&b, &other, None, None, ANSWER).to_string().contains("\"says\":\"1 row added, 1 row changed\""), "{}", list(&b, &other, None, None, ANSWER));
         let only = ont(&[("ontology.yaml", "name: globex\nformat: 5\ndescription: What Globex sells.\n"), ("types/n.yaml", "entity: CallNote\nproperties: { id: { type: string, key: true }, text: string }\ninstances:\n  - { id: c1, text: Hello }\n")]);
         assert_eq!(list(&b, &only, None, None, ANSWER)["line"], "The space itself changed");
         let found = crate::validate::validate(&a).diags;

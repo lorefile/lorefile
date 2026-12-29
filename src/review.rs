@@ -924,8 +924,9 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     }
     // rows written into it (`instances:`): data inside this change, named beside it, never counted as changes (0.4.14)
     let rows = rows_written(Some(b), t);
+    let rows_say = rows_words(Some(b), t);
     if rows > 0 {
-        said.push(format!("{} written", plural(rows, "row")));
+        said.push(rows_say.clone());
     }
     if said.is_empty() && fields.is_empty() && diffs.is_empty() {
         said.push(UNLISTED.into());
@@ -933,6 +934,7 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     let mut j = json!({ "kind": "entity", "op": "change", "name": t.name, "label": label(&t.name), "fields": fields, "diffs": diffs, "summary": said.join(", "), "structural": structural });
     if rows > 0 {
         j["rows_written"] = json!(rows);
+        j["rows_say"] = json!(rows_say);
     }
     if !kind_said.is_empty() {
         j["sentence"] = json!(kind_said.join("; "));
@@ -945,6 +947,18 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
 /// row known by its key fields' values (by its place when it has no key). What Needs you and the review call
 /// "rows": data written inside an entity, said beside it and never counted as a change of its own (0.4.14).
 pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
+    rows_differ(before, after).iter().sum()
+}
+
+/// The same in words: "1 row added, 2 rows changed, 1 row taken out". A row written over another reads as one that was there
+/// (0.4.38 reviews: it read as a new one).
+fn rows_words(before: Option<&TypeDef>, after: &TypeDef) -> String {
+    let n = rows_differ(before, after);
+    ["added", "changed", "taken out"].iter().zip(n).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{} {}", plural(n, "row"), w)).collect::<Vec<_>>().join(", ")
+}
+
+/// How many rows are new, changed and gone.
+fn rows_differ(before: Option<&TypeDef>, after: &TypeDef) -> [usize; 3] {
     let keys = after.key_properties();
     let named = |rows: &[indexmap::IndexMap<String, serde_yaml::Value>]| -> HashMap<String, String> {
         rows.iter()
@@ -957,7 +971,8 @@ pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
     };
     let a = named(&after.instances);
     let b = before.map(|b| named(&b.instances)).unwrap_or_default();
-    a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).count() + b.keys().filter(|k| !a.contains_key(*k)).count()
+    let new = a.keys().filter(|k| !b.contains_key(*k)).count();
+    [new, a.iter().filter(|(k, v)| b.get(*k).is_some_and(|x| x != *v)).count(), b.keys().filter(|k| !a.contains_key(*k)).count()]
 }
 
 /// The counts a card shows (0.4.14): how many of each kind of thing a suggestion adds, changes or removes, in the

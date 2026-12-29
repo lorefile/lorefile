@@ -174,7 +174,7 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
                 vec![told(key, name, b, a, |v| list(v).iter().map(say).collect::<Vec<_>>().join(", "))]
             } else if key == "instances" && gone.iter().chain(&new).all(|v| v.is_object()) {
                 // rows (0.4.18): a row kept under its key is changed field by field, never "taken out" and added again
-                rows_lines(kind, key, name, &gone, &new)
+                rows_lines(kind, key, name, &gone, &new, &[])
             } else if gone.len() == new.len() {
                 gone.iter().zip(&new).map(|(x, y)| told(key, name, x, y, say)).collect()
             } else {
@@ -185,23 +185,35 @@ fn lines(kind: &str, key: &str, name: &str, b: &Json, a: &Json) -> Vec<Json> {
     }
 }
 
-/// What names one row: its first key and that key's value (`client_id`, `acme`), as rows are written key first.
-fn row_id(v: &Json) -> Option<(String, Json)> {
-    v.as_object()?.iter().next().filter(|(k, _)| k.as_str() != "decided").map(|(k, v)| (k.clone(), v.clone()))
+/// What names one row: its first field and that field's value (`client_id`, `acme`), as rows are written key first; every
+/// field of the key when it is `several`.
+fn row_id(v: &Json, several: &[String]) -> Option<Vec<(String, Json)>> {
+    let row = v.as_object()?;
+    if !several.is_empty() {
+        return several.iter().map(|k| Some((k.clone(), row.get(k)?.clone()))).collect();
+    }
+    row.iter().next().filter(|(k, _)| k.as_str() != "decided").map(|(k, v)| vec![(k.clone(), v.clone())])
+}
+
+/// The fields of an entity's key when it has more than one, else none.
+fn several_keys(entity: &Map) -> Vec<String> {
+    let all: Vec<String> = entity.get("properties").and_then(|p| p.as_object()).into_iter().flatten().filter(|(_, p)| p["key"] == true).map(|(f, _)| f.clone()).collect();
+    if all.len() > 1 { all } else { vec![] }
 }
 
 /// Rows that differ (0.4.18): one under the same key before and after is changed, each field that differs a
 /// line of its own ("row acme › status"); one that is only before is taken out, one only after is added.
-fn rows_lines(kind: &str, key: &str, name: &str, gone: &[&Json], new: &[&Json]) -> Vec<Json> {
+fn rows_lines(kind: &str, key: &str, name: &str, gone: &[&Json], new: &[&Json], several: &[String]) -> Vec<Json> {
     let mut out = Vec::new();
     let mut paired: Vec<usize> = Vec::new();
     for x in gone {
-        let mate = row_id(x).and_then(|id| new.iter().position(|y| row_id(y).as_ref() == Some(&id)).filter(|j| !paired.contains(j)).map(|j| (id, j)));
+        let mate = row_id(x, several).and_then(|id| new.iter().position(|y| row_id(y, several).as_ref() == Some(&id)).filter(|j| !paired.contains(j)).map(|j| (id, j)));
         match mate {
-            Some(((_, v), j)) => {
+            Some((id, j)) => {
                 paired.push(j);
-                let row = format!("row {}", plain(&v));
-                out.extend(lines(kind, &format!("{}.{}", key, plain(&v)), &row, x, new[j]).into_iter().map(|mut d| {
+                let id = id.iter().map(|(_, v)| plain(v)).collect::<Vec<_>>().join(", ");
+                let row = format!("row {}", id);
+                out.extend(lines(kind, &format!("{}.{}", key, id), &row, x, new[j]).into_iter().map(|mut d| {
                     // "row acme › status", from the map's own words for each key
                     if let Some(w) = d["what"].as_str().map(|w| w.to_string()) {
                         if !w.starts_with(&row) {
@@ -243,7 +255,13 @@ fn all_lines(kind: &str, b: &Json, a: &Json, skip: &[&str]) -> Vec<Json> {
     let mut out: Vec<Json> = Vec::new();
     for k in bo.keys().chain(ao.keys().filter(|k| !bo.contains_key(*k))).filter(|k| !skip.contains(&k.as_str())) {
         let (x, y) = (bo.get(k).unwrap_or(&Json::Null), ao.get(k).unwrap_or(&Json::Null));
-        if !(empty(x) && empty(y)) {
+        // rows with a key of several fields are told apart by all of them: one day has a row for each campaign
+        let several = if k == "instances" { several_keys(ao) } else { vec![] };
+        let only = |l: &Json, other: &Json| l.as_array().into_iter().flatten().filter(|r| !other.as_array().is_some_and(|o| o.contains(r))).cloned().collect::<Vec<Json>>();
+        let (gone, new) = if several.is_empty() { (vec![], vec![]) } else { (only(x, y), only(y, x)) };
+        if !gone.is_empty() || !new.is_empty() {
+            out.extend(rows_lines(kind, k, &what(kind, k), &gone.iter().collect::<Vec<_>>(), &new.iter().collect::<Vec<_>>(), &several));
+        } else if !(empty(x) && empty(y)) {
             out.extend(lines(kind, k, &what(kind, k), x, y));
         }
     }
@@ -1387,6 +1405,18 @@ mod tests {
     use super::*;
     use serde_yaml::Value as Yaml;
     use std::path::PathBuf;
+
+    /// Re-check of 0.4.38, F2: with a key of `day` and `campaign`, a row is changed only when both are the same; by the
+    /// first field alone, one campaign's row read as another's.
+    #[test]
+    fn a_row_with_a_key_of_two_fields_is_paired_by_both() {
+        let of = |rows: Json| json!({ "properties": { "day": { "type": "string", "key": true }, "campaign": { "type": "string", "key": true }, "spend": { "type": "number" } }, "instances": rows });
+        let row = |c: &str, n: i64| json!({ "day": "2026-12-01", "campaign": c, "spend": n });
+        let said: Vec<String> = all_lines("entity", &of(json!([row("brand", 5), row("shop", 6)])), &of(json!([row("shop", 7), row("search", 8)])), &[]).iter().map(|d| format!("{}: {} > {}", text(d, "what"), text(d, "before"), text(d, "after"))).collect();
+        assert_eq!(said.len(), 3, "{:?}", said);
+        assert!(said.iter().any(|w| w.contains("row 2026-12-01, shop") && w.ends_with(": 6 > 7")), "{:?}", said);
+        assert!(!said.iter().any(|w| w.contains("brand") && w.contains("shop")), "{:?}", said);
+    }
 
     type Format = BTreeMap<String, BTreeMap<String, String>>;
 
