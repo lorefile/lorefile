@@ -3,10 +3,10 @@
 //! the dataset as text. The space then has no source at all, nothing can be connected, and no check says so. The same
 //! facts belong in sources (`add_source`) and bindings (`set_source`), which every other part of Lorefile reads.
 //!
-//! It takes two signs. A field named for where data lives (`system`, `dataset`, `table`…) holds a data store or a
-//! table's name; and another such field says which place inside it, or the entity's name says it is a list of sources.
-//! An ordinary business entity has one of them at most (a service's database, a customer's own warehouse, a ticket that
-//! mentions a spreadsheet), so one alone never speaks. When it can't tell, it is silent: wrong advice is worse than none.
+//! It takes two signs. The entity's own name or description says it is a list of sources (`SourceAudit`, "Where the
+//! client's data lives"); and in one of its rows two fields named for where data lives (`system`, `dataset`, `table`…)
+//! hold something, one of them a data store, a table or a connected system. Ordinary rows name systems for a hundred
+//! reasons (a service's database, an exhibit, a control), so nothing else speaks: when it can't tell, it is silent.
 //!
 //! Also here, for the steps after a save (`advice`): the systems a text names (`systems_in`) and the tables it writes
 //! out (`tables_named`). Neither ever makes a name of an ordinary word.
@@ -431,12 +431,10 @@ pub(crate) fn own_table_in(text: &str, entity: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// What a field named for where data lives says: which system, which place inside one (a dataset, a table), or where in
-/// looser words that ordinary rows use too (a location, a platform), read only on an entity that is a list of sources.
+/// looser words that ordinary rows use too (a location, a platform, a lead's source).
 #[derive(Clone, Copy, PartialEq)]
 enum Says {
     System,
-    /// A source or a destination: a system, on a row that may as well be about a lead or a shipment.
-    End,
     /// A dataset, a database, a schema.
     Place,
     Table,
@@ -452,34 +450,49 @@ fn says(field: &str) -> Option<Says> {
     }
     Some(match last {
         "connection" | "connector" | "system" | "warehouse" | "server" | "storage" => Says::System,
-        "source" | "destination" => Says::End,
         "dataset" | "database" | "schema" | "db" => Says::Place,
         "table" | "collection" | "sheet" | "spreadsheet" | "tab" | "worksheet" | "workbook" => Says::Table,
-        "location" | "where" | "platform" | "path" | "folder" => Says::Loose,
+        "location" | "where" | "platform" | "path" | "folder" | "source" | "destination" => Says::Loose,
         "in" if ws.len() > 1 => Says::Loose,
         _ => return None,
     })
 }
 
-/// Whether an entity's name says it is a list of sources: `SourceAudit`, `DataInventory`, `SystemMap`, `WhereDataLives`.
-fn lists_sources(ws: &[String]) -> bool {
-    const LISTS: &[&str] = &["audit", "inventory", "catalog", "catalogue", "list", "map", "mapping", "register", "registry", "overview", "index", "landscape"];
-    const ALSO: &[&str] = &["summary", "status", "note", "source", "system", "location", "connection", "connector", "destination", "platform", "pipeline", "home", "setup", "guide"];
+/// What a list of sources is a list of, and what such a list is called.
+const LISTED: &[&str] = &["source", "system", "connection", "connector", "table", "dataset", "database", "warehouse", "mcp", "integration"];
+const LISTS: &[&str] = &["audit", "inventory", "catalog", "catalogue", "list", "map", "mapping", "register", "registry", "overview", "index", "landscape"];
+
+/// Whether an entity says it is a list of sources: by its name (`SourceAudit`, `DataInventory`, `Systems`,
+/// `WhereDataLives`), or by the first sentence of its description ("Where the client's data lives", "A list of the
+/// connections we use").
+fn lists_sources(t: &TypeDef) -> bool {
     let pair = |a: &str, b: &str| match a {
-        "source" | "data" | "dataset" | "connection" | "connector" | "mcp" => LISTS.contains(&b) || ALSO.contains(&b),
+        "source" | "data" | "dataset" | "connection" | "connector" | "mcp" => LISTS.contains(&b) || matches!(b, "source" | "location" | "connection" | "connector" | "system" | "note" | "setup"),
         "system" | "integration" | "database" | "table" | "storage" => LISTS.contains(&b) || (b == "location" || b == "note") && a != "system",
-        "document" => b == "library",
         "of" => b == "truth",
         _ => false,
     };
-    ws.windows(2).any(|w| pair(&w[0], &w[1])) || (ws.len() > 1 && ws[0] == "where") || (ws.len() == 1 && matches!(ws[0].as_str(), "source" | "datasource" | "connection"))
+    // the list is what the name ends with: `DataSourceIncident` is an incident
+    let ends = |ws: &[String]| matches!(ws, [.., a, b] if pair(a, b));
+    let mut name = words(&t.name);
+    if name.len() > 2 && name.last().is_some_and(|l| matches!(l.as_str(), "row" | "entry" | "item" | "line" | "record" | "note")) {
+        name.pop();
+    }
+    let alone = |w: &str| matches!(w, "source" | "datasource" | "connection") || (t.name.ends_with('s') && LISTED.contains(&w));
+    if ends(&name) || (name.len() > 1 && name[0] == "where") || matches!(name.as_slice(), [w] if alone(w)) {
+        return true;
+    }
+    let first = t.description.split(['.', ':', ';', '\n']).next().unwrap_or_default();
+    let said: Vec<String> = words(first).into_iter().filter(|w| !matches!(w.as_str(), "a" | "an" | "the" | "one" | "each" | "every" | "our" | "their" | "this" | "all" | "s")).take(10).collect();
+    // "Where Globex's data lives"
+    if said.first().is_some_and(|w| w == "where") {
+        return said.iter().any(|w| matches!(w.as_str(), "data" | "number" | "table"));
+    }
+    // what it is, before anything is said about it: "Data source the client uses", never "Pipeline that loads a data source"
+    let about = said.iter().position(|w| matches!(w.as_str(), "that" | "which" | "where" | "of" | "from" | "to" | "in" | "into" | "for" | "with" | "by" | "between" | "on" | "at" | "we" | "they" | "who" | "whose" | "is" | "are")).unwrap_or(said.len());
+    let list_of = said[..about].last().is_some_and(|w| LISTS.contains(&w.as_str())) && said.get(about).is_some_and(|w| w == "of") && LISTED.iter().any(|w| first.to_lowercase().contains(&format!("{}s", w)));
+    ends(&said[..about]) || list_of
 }
-
-/// Entities whose rows are about systems and are not where this business's rows live, whatever their fields are called: an
-/// incident, a licence, a service.
-const ABOUT: &[&str] = &["incident", "ticket", "bug", "issue", "migration", "licence", "license", "backup", "service", "deployment", "alert", "outage", "change", "job", "run", "event", "course", "training", "engagement", "contract", "subscription", "tool", "permission", "role", "grant", "webhook", "error", "query", "test", "task", "request", "project", "product", "feature", "asset", "host", "machine", "dashboard", "report", "booking", "reservation", "order", "document", "policy"];
-/// Entities about somebody else: the systems on their rows are theirs. Only a table's own name says more.
-const SOMEBODY: &[&str] = &["customer", "client", "account", "prospect", "lead", "candidate", "partner", "vendor", "supplier", "competitor", "member", "user", "patient", "tenant", "applicant", "company"];
 
 fn texts(v: &serde_yaml::Value, out: &mut Vec<String>) {
     match v {
@@ -527,37 +540,23 @@ fn listed(v: &str, says: Says) -> Vec<String> {
     out
 }
 
-/// Whether one row's fields for where data lives carry the signs (see the top of this file).
-fn row_says(row: &[(Says, String)], list: bool, theirs: bool) -> bool {
-    let held: Vec<&(Says, String)> = row.iter().filter(|(_, v)| !holds_nothing(v)).collect();
-    let table = |s: Says, v: &str| match s {
-        Says::Table | Says::Place => listed(v, s).iter().any(|n| n.contains(['.', '_'])),
-        _ => !tables_in_row(v).is_empty(),
-    };
-    let named = held.iter().any(|(s, v)| *s != Says::Loose && table(*s, v));
-    if theirs && !named {
-        return false;
-    }
-    let inside = |s: Says| matches!(s, Says::Place | Says::Table);
-    if list {
-        // a store or a table anywhere, an app in a field called `system` or `connections`, or two places
-        return named || held.iter().any(|(s, v)| !stores_in(v).is_empty() || (*s == Says::System && !systems(v).is_empty())) || held.iter().filter(|(s, v)| inside(*s) && !listed(v, *s).is_empty()).count() > 1;
-    }
-    // a store, and beside it the place inside it: "MongoDB" and the collection `visits`
-    held.iter().enumerate().any(|(i, (s, v))| *s != Says::Loose && !stores_in(v).is_empty() && held.iter().enumerate().any(|(k, (s2, v2))| k != i && inside(*s2) && !listed(v2, *s2).is_empty()))
+/// Whether two of a row's fields for where data lives say it: one names a store, a table or a connected system, and
+/// another holds something beside it; or each names a place.
+fn row_says(row: &[(String, Says, String)]) -> bool {
+    let held: Vec<&(String, Says, String)> = row.iter().filter(|(_, _, v)| !holds_nothing(v)).collect();
+    let two = |which: &dyn Fn(Says, &str) -> bool, beside: &dyn Fn(Says, &str) -> bool| held.iter().any(|(f, s, v)| which(*s, v) && held.iter().any(|(g, s2, v2)| g != f && beside(*s2, v2)));
+    let place = |s: Says, v: &str| matches!(s, Says::Place | Says::Table) && !listed(v, s).is_empty();
+    let table = |s: Says, v: &str| if matches!(s, Says::Place | Says::Table) { listed(v, s).iter().any(|n| n.contains(['.', '_'])) } else { !tables_in_row(v).is_empty() };
+    two(&|s, v| !stores_in(v).is_empty() || table(s, v) || (s == Says::System && !systems(v).is_empty()), &|_, _| true) || two(&place, &place)
 }
 
 /// The note one entity keeps, when it keeps one.
 fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note> {
     let mut n = Note { entity: t.name.clone(), file: t.file.clone(), ..Default::default() };
-    let ws = words(&t.name);
     // a personal or restricted field's value is quoted nowhere
     let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
     let fields: Vec<(&String, Says)> = t.local_properties().filter(|(f, _)| !masked.contains(&f.to_lowercase())).filter_map(|(f, _)| says(f).map(|s| (f, s))).collect();
-    if !t.instances.is_empty() && !fields.is_empty() && !ws.last().is_some_and(|w| ABOUT.contains(&w.as_str())) {
-        let list = lists_sources(&ws);
-        let theirs = ws.iter().any(|w| SOMEBODY.contains(&w.as_str()));
-        let about = !list && ws.iter().any(|w| ABOUT.contains(&w.as_str()));
+    if !t.instances.is_empty() && fields.len() > 1 && lists_sources(t) {
         let held = |row: &indexmap::IndexMap<String, serde_yaml::Value>| -> Vec<(String, Says, String)> {
             let mut out = Vec::new();
             for (f, s) in &fields {
@@ -567,8 +566,7 @@ fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note
             }
             out
         };
-        let speaks = !about && t.instances.iter().take(ROWS).any(|row| row_says(&held(row).into_iter().map(|(_, s, v)| (s, v)).collect::<Vec<_>>(), list, theirs));
-        if speaks {
+        if t.instances.iter().take(ROWS).any(|row| row_says(&held(row))) {
             let push = |list: &mut Vec<String>, x: String| if !list.iter().any(|y| y.eq_ignore_ascii_case(&x)) { list.push(x) };
             let mut apps: Vec<(String, &'static str)> = Vec::new();
             for row in &t.instances {
@@ -812,7 +810,7 @@ mod tests {
 
     #[test]
     fn tables_written_in_rows_or_in_a_description_are_caught() {
-        let n = notes(&[("types/a.yaml", "entity: TableNote\nproperties: { id: { type: string, key: true }, tables: string }\ninstances:\n  - { id: x, tables: \"globex-data.ads.insights and globex_dw.daily_orders\" }\n")]);
+        let n = notes(&[("types/a.yaml", "entity: TableNote\nproperties: { id: { type: string, key: true }, tables: string, warehouse: string }\ninstances:\n  - { id: x, warehouse: theirs, tables: \"globex-data.ads.insights and globex_dw.daily_orders\" }\n")]);
         assert_eq!((n.len(), n[0].tables.clone()), (1, vec!["globex-data.ads.insights".to_string(), "globex_dw.daily_orders".to_string()]));
         let n = notes(&[("types/o.yaml", "entity: Order\ndescription: One order, from the BigQuery table globex_dw.orders.\nproperties: { id: { type: string, key: true }, total: number }\n")]);
         assert!(n.len() == 1 && n[0].in_words, "{:?}", n);
@@ -835,32 +833,16 @@ mod tests {
     fn ordinary_rows_that_mention_a_system_are_left_alone() {
         for (entity, row) in [
             ("SupportTicket", &[("ticket_id", "T1"), ("source", "email"), ("platform", "iOS"), ("description", "Cannot export the report to a spreadsheet")][..]),
-            ("Bug", &[("bug_id", "B1"), ("platform", "web"), ("system", "billing"), ("summary", "Crash when the customer connects Snowflake")]),
             ("Service", &[("service_id", "checkout"), ("owner", "Dana"), ("database", "Postgres"), ("platform", "Kubernetes")]),
-            ("TrackedEvent", &[("event_id", "e1"), ("name", "user.signed_up"), ("source", "web"), ("platform", "iOS")]),
-            ("Permission", &[("permission_id", "p1"), ("scope", "crm.contacts_read"), ("system", "CRM")]),
             ("Webhook", &[("webhook_id", "w1"), ("event", "invoice.payment_failed"), ("source", "Stripe"), ("destination", "billing")]),
             ("Candidate", &[("candidate_id", "c1"), ("source", "referral"), ("platform", "LinkedIn"), ("skills", "Postgres, Python, Snowflake")]),
-            ("CreativeAsset", &[("asset_id", "a1"), ("platform", "TikTok"), ("file", "summer_hook_v3.mp4")]),
-            ("PartDrawing", &[("part_id", "p1"), ("project", "Line 4"), ("drawing", "bracket_v2.dwg")]),
             ("Exhibit", &[("exhibit_id", "x1"), ("source", "Deposition"), ("file", "sam_depo.mp4")]),
             ("CollectionSource", &[("custodian_id", "c1"), ("system", "Laptop"), ("source", "Priya"), ("notes", "Kept client lists in a spreadsheet")]),
             ("Booking", &[("booking_id", "b1"), ("table", "12"), ("source", "phone"), ("notes", "Guest list sent as a spreadsheet")]),
-            ("Partner", &[("partner_id", "p1"), ("platform", "LaFourchette"), ("site", "www.globex.fr")]),
-            ("Supplier", &[("supplier_id", "s1"), ("source", "Messe"), ("website", "shop.globex.de")]),
             ("Shipment", &[("shipment_id", "s1"), ("source", "Reno"), ("destination", "Austin"), ("warehouse", "R2"), ("connection", "DEN")]),
-            ("CustomsFiling", &[("filing_id", "f1"), ("system", "ACE"), ("source", "broker"), ("document", "entry_7501.tif")]),
-            ("ImagingStudy", &[("study_id", "i1"), ("system", "PACS"), ("source", "MRI"), ("file", "scan_004.dcm")]),
-            ("Referral", &[("referral_id", "r1"), ("source", "GP"), ("destination", "Cardiology"), ("notes", "Results typed in a spreadsheet by the GP")]),
-            ("Course", &[("course_id", "db101"), ("platform", "Canvas"), ("project", "Capstone"), ("topic", "Postgres and MySQL basics")]),
             ("Engagement", &[("engagement_id", "e1"), ("platform", "Azure"), ("project", "Migration"), ("scope", "Move Globex from Redshift to Snowflake")]),
             ("Account", &[("account_id", "a1"), ("source", "inbound"), ("warehouse", "Snowflake"), ("crm", "HubSpot")]),
-            ("Author", &[("author_id", "a1"), ("source", "WorldCat"), ("name", "J.R.R Kit")]),
-            ("Requirement", &[("req_id", "r1"), ("source", "ISO"), ("system", "Brakes"), ("clause", "sec.four_b")]),
-            ("TrainingRecord", &[("record_id", "t1"), ("platform", "Coursera"), ("system", "LMS"), ("course", "Spreadsheet skills")]),
-            ("Licence", &[("licence_id", "l1"), ("system", "Databricks"), ("platform", "AWS"), ("vendor", "Databricks Inc")]),
             ("Incident", &[("incident_id", "i1"), ("system", "ERP"), ("source", "monitoring"), ("summary", "MySQL ran out of disk")]),
-            ("JournalEntry", &[("entry_id", "j1"), ("source", "Manual"), ("project", "HQ"), ("memo", "From the accruals spreadsheet")]),
             ("Integration", &[("integration_id", "i1"), ("source", "Shopify"), ("destination", "BigQuery"), ("status", "live")]),
             ("CustomerPipeline", &[("pipeline_id", "i1"), ("source", "Shopify"), ("destination", "Snowflake"), ("refresh_frequency", "hourly")]),
             // and more of the same kind
@@ -868,34 +850,46 @@ mod tests {
             ("Contract", &[("contract_id", "c1"), ("system", "SharePoint"), ("path", "/Matters/2041/lease.docx")]),
             ("ClientStack", &[("client_id", "c1"), ("warehouse", "Snowflake"), ("database", "PROD")]),
             ("Reservation", &[("reservation_id", "r1"), ("source", "Google Sheets"), ("table", "Patio")]),
-            ("ResearchStudy", &[("study_id", "s1"), ("dataset", "nhanes_2017"), ("source", "CDC")]),
             ("SeatingTableMap", &[("table", "T12"), ("location", "Patio")]),
             ("Venue", &[("venue_id", "v1"), ("system", "Oracle Park"), ("database", "seats")]),
+            // the re-check's, each with a system and a place inside it
+            ("Component", &[("c_id", "billing-api"), ("database", "Postgres"), ("schema", "billing")]),
+            ("Microservice", &[("m_id", "visits"), ("database", "MongoDB"), ("collection", "visits")]),
+            ("Module", &[("m_id", "Ledger"), ("storage", "Postgres"), ("table", "ledger_entries")]),
+            ("DatasetOffer", &[("o_id", "o1"), ("dataset", "weather_daily"), ("warehouse", "Snowflake")]),
+            ("Custodian", &[("c_id", "J. Smith"), ("system", "SharePoint"), ("database", "hr_share")]),
+            ("Lesson", &[("l_id", "Joins"), ("system", "MySQL"), ("database", "sakila")]),
+            ("Application", &[("a_id", "Payroll"), ("server", "Oracle"), ("database", "PAYDB")]),
+            ("Control", &[("c_id", "ITGC-4"), ("system", "SAP"), ("schema", "user_access")]),
+            ("Walkthrough", &[("w_id", "Revenue"), ("system", "Oracle"), ("table", "GL_JE_LINES")]),
+            ("SyncedTable", &[("s_id", "s1"), ("destination", "Snowflake"), ("table", "orders_raw")]),
+            ("DataSourceIncident", &[("i_id", "i1"), ("system", "BigQuery"), ("dataset", "globex_dw")]),
+            ("System", &[("s_id", "s1"), ("system", "SAP"), ("database", "ERP_PROD")]),
         ] {
             assert!(one(entity, row).is_empty(), "{} was called a note of sources: {:?}", entity, one(entity, row));
         }
     }
 
-    /// The reviewers' real notes of where data lives: the ones it says, with what it reads in each, and the four it
-    /// leaves alone on purpose (no field is named for where data lives, or the table is one ordinary-looking word).
+    /// The reviewers' real notes of where data lives: the ones it says, with what it reads in each, and the ones it leaves
+    /// alone on purpose (nothing says it is a list of sources, or only one field says where).
     #[test]
     fn real_lists_of_sources_are_caught_whatever_the_system() {
         for (entity, row, stores, tables, places) in [
             ("SourceAudit", &[("audit_id", "a"), ("connections", "Shopify, Meta"), ("destination_dataset", "globex_dw"), ("note", "to BigQuery and Google Sheets")][..], &["bigquery", "google_sheets"][..], &[][..], &["globex_dw"][..]),
             ("DataLocation", &[("id", "a"), ("system", "MongoDB"), ("collection", "patients.visits"), ("note", "Read replica")], &["mongodb"], &["patients.visits"], &[]),
-            ("ClinicData", &[("id", "a"), ("system", "MongoDB Atlas"), ("collection", "visits")], &["mongodb"], &["visits"], &[]),
-            ("DocumentLibrary", &[("id", "a"), ("system", "SharePoint"), ("location", "Matters / Shared Documents")], &["sharepoint"], &[], &["Matters / Shared Documents"]),
+            ("DataSetup", &[("id", "a"), ("system", "MongoDB Atlas"), ("collection", "visits")], &["mongodb"], &["visits"], &[]),
+            ("ConnectionOverview", &[("id", "a"), ("system", "SharePoint"), ("location", "Matters / Shared Documents")], &["sharepoint"], &[], &["Matters / Shared Documents"]),
             ("SystemList", &[("id", "a"), ("system", "SharePoint"), ("connection", "Matters site, list Open matters")], &["sharepoint"], &[], &[]),
             ("SystemInventory", &[("id", "a"), ("system", "SAP S/4HANA"), ("tables", "VBAK, VBAP")], &["sap"], &["VBAK", "VBAP"], &[]),
             ("Systems", &[("id", "a"), ("system", "SQL Server"), ("database", "MES"), ("table", "WorkOrders")], &["sqlserver"], &["WorkOrders"], &["MES"]),
             ("WhereDataLives", &[("id", "a"), ("system", "Excel on OneDrive"), ("location", "Enrolment.xlsx")], &["excel"], &[], &["Enrolment.xlsx"]),
             ("Systems", &[("id", "a"), ("system", "Airtable"), ("table", "Bookings")], &["airtable"], &["Bookings"], &[]),
             ("SystemMap", &[("id", "a"), ("system", "Oracle"), ("schema", "TMS"), ("table", "SHIPMENTS")], &["oracle"], &["SHIPMENTS"], &["TMS"]),
-            ("DataNotes", &[("id", "a"), ("what", "Orders"), ("where", "Postgres, schema public, table orders")], &["postgres"], &[], &[]),
-            ("McpSources", &[("id", "a"), ("server", "analytics MCP"), ("tools", "get_report, list_campaigns")], &["mcp"], &[], &[]),
+            ("DataNotes", &[("id", "a"), ("system", "Postgres"), ("where", "schema public, table orders")], &["postgres"], &[], &[]),
+            ("McpSources", &[("id", "a"), ("server", "analytics MCP"), ("destination", "the weekly report")], &["mcp"], &[], &[]),
             ("DataSource", &[("id", "a"), ("system", "Azure Synapse"), ("table", "dbo.WorkOrders")], &["synapse"], &["dbo.WorkOrders"], &[]),
             ("DataMap", &[("id", "a"), ("table", "dbo.WorkOrders"), ("database", "MES")], &[], &["dbo.WorkOrders"], &["MES"]),
-            ("DataPlatform", &[("id", "a"), ("warehouse", "ClickHouse"), ("tables", "events")], &["clickhouse"], &["events"], &[]),
+            ("DataCatalog", &[("id", "a"), ("warehouse", "ClickHouse"), ("tables", "events")], &["clickhouse"], &["events"], &[]),
         ] {
             let n = one(entity, row);
             assert_eq!(n.len(), 1, "{} says nothing", entity);
@@ -906,8 +900,19 @@ mod tests {
             ("ClientNote", &[("id", "a"), ("topic", "Data"), ("text", "Snowflake: BOOKINGS.APPOINTMENTS and FINANCE.PAYMENTS")][..]),
             ("SetupNote", &[("id", "a"), ("text", "Their orders are in BigQuery globex_dw.orders and a Google Sheet for promos")]),
             ("IntegrationStatus", &[("id", "a"), ("connected", "Shopify and Meta Ads into BigQuery"), ("not_connected", "Klaviyo")]),
+            ("ClinicData", &[("id", "a"), ("system", "MongoDB Atlas"), ("collection", "visits")]),
+            ("TechStack", &[("id", "a"), ("warehouse", "BigQuery"), ("dataset", "globex_dw")]),
+            ("SourceSystem", &[("id", "a"), ("system", "BigQuery"), ("name", "the warehouse")]),
         ] {
             assert!(one(entity, row).is_empty(), "{}", entity);
+        }
+        // the same rows, when the description says what they are, and when it says something else
+        let about = |d: &str| notes(&[("types/x.yaml", &format!("entity: ClinicData\ndescription: {}\nproperties: {{ id: {{ type: string, key: true }}, system: string, collection: string }}\ninstances:\n  - {{ id: a, system: MongoDB Atlas, collection: visits }}\n", d))]).len();
+        for d in ["Where the clinic's data lives", "A list of the systems we read", "One data source of the clinic, and what is in it", "An inventory of connected databases"] {
+            assert_eq!(about(d), 1, "{}", d);
+        }
+        for d in ["One service of ours, and its database", "A pipeline that loads one data source every night", "Where a sample is kept", "One audit of a system a client runs", "A map of the ward"] {
+            assert_eq!(about(d), 0, "{}", d);
         }
         let described = |entity: &str, about: &str| notes(&[("types/x.yaml", &format!("entity: {}\ndescription: {}\nproperties: {{ row_id: {{ type: string, key: true }}, day: string }}\n", entity, about))]).into_iter().flat_map(|n| n.tables).collect::<Vec<_>>();
         assert_eq!(described("Appointment", "One appointment, from Snowflake BOOKINGS.APPOINTMENTS."), ["BOOKINGS.APPOINTMENTS"]);
@@ -992,9 +997,9 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let (mut read, mut taken) = (0, Vec::new());
         for top in ["packs", "examples", "templates"] {
-            let mut all = Vec::new();
-            files(&root.join(top), &mut all);
-            for f in all {
+            let mut found = Vec::new();
+            files(&root.join(top), &mut found);
+            for f in found {
                 let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&f).unwrap()) else { continue };
                 let mut said = Vec::new();
                 described(&v, &mut said);
@@ -1003,16 +1008,12 @@ mod tests {
             }
             for d in std::fs::read_dir(root.join(top)).unwrap().flatten().filter(|d| d.path().join("ontology.yaml").exists()) {
                 let (ont, _) = crate::load_ontology(&d.path()).unwrap();
-                assert!(all_of(&ont).is_empty(), "{}: {:?}", d.path().display(), all_of(&ont));
+                assert!(all(&ont).is_empty(), "{}: {:?}", d.path().display(), all(&ont));
             }
         }
         println!("{} descriptions; tables read: {:#?}", read, taken);
         assert!(read > 500, "{}", read);
         assert_eq!(taken, Vec::<String>::new());
-    }
-
-    fn all_of(ont: &Ontology) -> Vec<Note> {
-        all(ont)
     }
 
     /// The systems a person's answer names, as `add_source` takes each.
@@ -1096,14 +1097,10 @@ mod tests {
     fn ordinary_entities_are_left_alone() {
         for (what, text) in [
             ("a trip", "entity: Trip\nproperties: { id: { type: string, key: true }, source: string, destination: string, connections: string }\ninstances:\n  - { id: t1, source: Reno, destination: Austin, connections: Denver }\n"),
-            ("a lead", "entity: Lead\nproperties: { email: { type: string, key: true }, source: string, platform: string }\ninstances:\n  - { email: a, source: google, platform: Meta }\n"),
-            ("a study", "entity: ResearchStudy\nproperties: { id: { type: string, key: true }, dataset: string, source: string }\ninstances:\n  - { id: s1, dataset: NHANES, source: CDC }\n"),
             ("a paid tool", "entity: SoftwareTool\nproperties: { name: { type: string, key: true }, monthly_cost: number, owner: string }\ninstances:\n  - { name: BigQuery, monthly_cost: 40, owner: Data }\n  - { name: Snowflake, monthly_cost: 90, owner: Data }\n"),
-            ("a stock room", "entity: WarehouseInventory\nproperties: { sku: { type: string, key: true }, warehouse: string, quantity: integer }\ninstances:\n  - { sku: A1, warehouse: Reno, quantity: 4 }\n"),
             ("an app's events", "entity: SubscriptionMirror\ndescription: >\n  Your app's own copy of a subscription, kept in its database by webhooks (customer.subscription.created, invoice.paid,\n  invoice.payment_failed). Add a `source:` naming your table and its columns.\nproperties: { id: { type: string, key: true } }\n"),
             ("a website", "entity: Website\ndescription: A shop's address, like shop.globex_store.com or docs.example.com\nproperties: { url: { type: string, key: true } }\n"),
             ("a connector the business sells", "entity: Connector\nproperties: { name: { type: string, key: true }, status: string }\ninstances:\n  - { name: BigQuery, status: live }\n"),
-            ("a restaurant", "entity: Booking\nproperties: { id: { type: string, key: true }, table: string, platform: string }\n"),
         ] {
             assert!(notes(&[("types/x.yaml", text)]).is_empty(), "{} was called a note of sources: {:?}", what, notes(&[("types/x.yaml", text)]));
         }

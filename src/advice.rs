@@ -46,16 +46,17 @@ const PEOPLE_MAX: usize = 200;
 /// The five questions: id, what to ask, ready answers, and why it is asked. The ready answers fit any business.
 const QUESTIONS: [(&str, &str, &[&str], &str); 5] = [
     ("purpose", "What is this space for?", &[ONE_CUSTOMER, OUR_OWN, A_BASE], "says what belongs here and what belongs in another space"),
-    ("readers", "Who will read it?", &["Only our team", THE_CUSTOMER, BOTH], "whatever is saved here, everybody who reads it can see"),
+    ("readers", "Who will read it?", &[OUR_TEAM, THE_CUSTOMER, BOTH], "whatever is saved here, everybody who reads it can see"),
     ("systems", "Which systems hold the data?", &["A warehouse (BigQuery, Snowflake, Postgres…)", "Google Sheets or files", "An app, or another MCP", "Nothing yet"], "each becomes a source, and each entity is connected to its table or sheet"),
     ("questions", "Which three questions must it answer?", &["How are we doing against last month?", "What changed this week, and where?", SUGGEST_THREE], "decides which numbers and links to define first"),
     ("internal", "What must stay with your team, and out of this space?", &["Contacts and call notes", "Approvals, pricing and contracts", "Nothing: all of it may be read"], "those go to a space your team keeps for itself, which no customer key reads"),
 ];
 
-/// The ready answers something is decided by: only these words, whole, and never a word found in somebody's own (0.4.38
-/// reviews: "your team" holds "our team").
+/// The ready answers something is decided by: only these words, whole, with what a person adds beside them (`parts`), and
+/// never a word found in somebody's own (0.4.38 reviews: "your team" holds "our team").
 const ONE_CUSTOMER: &str = "One customer's data and numbers";
 const OUR_OWN: &str = "Our own business, for our team only";
+const OUR_TEAM: &str = "Only our team";
 const A_BASE: &str = "A shared base that several spaces build on";
 const THE_CUSTOMER: &str = "The customer, or their AI";
 const BOTH: &str = "Both";
@@ -71,12 +72,12 @@ pub fn unanswered(said: &Said) -> Json {
     Json::Array(QUESTIONS.iter().filter(|(id, ..)| said.answer(id).is_none()).map(|(id, ask, options, why)| json!({ "id": id, "ask": ask, "options": options, "why": why })).collect())
 }
 
-/// `unanswered`, with the space of the business's own named where what stays inside goes, when this is a customer's space
-/// and the caller opens such a one: so nobody makes a second one.
+/// `unanswered`, with the space of the business's own named where what stays inside goes, when one is known to be that: so
+/// nobody makes a second one.
 pub fn unanswered_in(a: &Around) -> Json {
     let mut left = unanswered(&a.said);
-    let ours = if a.here("") == Whose::Customers { a.ours(&|_| 0) } else { None };
-    if let (Some(p), Some(q)) = (ours, left.as_array_mut().and_then(|l| l.iter_mut().find(|q| q["id"] == "internal"))) {
+    let ours = if a.here() == Whose::Ours { Vec::new() } else { a.ours() };
+    if let ([p], Some(q)) = (ours.as_slice(), left.as_array_mut().and_then(|l| l.iter_mut().find(|q| q["id"] == "internal"))) {
         q["why"] = json!(format!("those go to {}, {}", p.id, if a.told_marked(p) { "which is internal: no customer key ever reads it" } else { "your team's own space" }));
     }
     left
@@ -135,7 +136,6 @@ pub fn set_aside(ont: &Ontology, a: &Around) -> Json {
                     "notes_as_sources" if all => "Make sources of what is kept as notes".into(),
                     "notes_as_sources" => format!("Make sources of what {} says", name),
                     "mark_internal" => "Mark this space internal".into(),
-                    "make_internal" => "Make an internal space".into(),
                     "connect_tables" if name.is_empty() => "Add the systems you named as sources".into(),
                     "connect_tables" if all => "Connect entities to their tables".into(),
                     "connect_tables" => format!("Connect {} to its table", name),
@@ -164,7 +164,7 @@ const ALL: &str = "*";
 /// Whose word it is, for one request: whether it counts for everybody or for that person alone.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Voice {
-    /// Their branch's id, the same on the page and for their own AI; `owner` for the workspace's owner with no name.
+    /// Their branch's id, the same on the page and for their own AI; `OWNER` for the workspace's owner with no name.
     pub id: String,
     /// The name shown beside what they say.
     pub name: String,
@@ -179,10 +179,14 @@ pub struct Voice {
     pub owner: bool,
 }
 
+/// The id of the workspace's owner where they have no name: brackets are in no person's branch id (`branch::draft_id`), so
+/// nobody called Owner is taken for them (0.4.38 reviews).
+pub const OWNER: &str = "(owner)";
+
 impl Voice {
     /// The workspace's owner, and a person's own folder over stdio.
     pub fn owner(name: &str) -> Voice {
-        Voice { id: "owner".into(), name: name.to_string(), decides: true, edits: true, opens_all: true, owner: true }
+        Voice { id: OWNER.into(), name: name.to_string(), decides: true, edits: true, opens_all: true, owner: true }
     }
 }
 
@@ -243,17 +247,21 @@ fn plain(text: &str) -> String {
     text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// Whether `text` is one of these ready answers, whole.
-fn is_ready(text: &str, ready: &[&str]) -> bool {
-    let t = plain(text);
-    ready.iter().any(|r| plain(r) == t)
+/// The parts of an answer (the page joins them with "; "), each as the ready answer it begins with, if any, and what a person
+/// put beside that: "One customer's data and numbers: Globex, a retailer". Only a point ends a ready answer, never one more
+/// word ("Both our own and theirs" is none).
+fn parts<'t>(question: &str, text: &'t str) -> Vec<(Option<&'static str>, &'t str)> {
+    let options = QUESTIONS.iter().find(|q| q.0 == question).map_or(&[][..], |q| q.2);
+    let read = |p: &'t str| {
+        let ends = p.match_indices([':', ',', '(']).chain(p.match_indices(" - ")).chain(p.match_indices(['–', '—'])).map(|(i, _)| i).chain([p.len()]);
+        ends.filter_map(|i| options.iter().find(|o| plain(o) == plain(&p[..i])).map(|o| (Some(*o), &p[i..]))).last().unwrap_or((None, p))
+    };
+    text.split(';').map(|p| read(p.trim())).collect()
 }
 
-/// The ready answers of a question among the parts of an answer (the page joins them with "; ").
+/// The ready answers of a question in an answer.
 fn ready_in(question: &str, text: &str) -> Vec<&'static str> {
-    let Some((_, _, options, _)) = QUESTIONS.iter().find(|q| q.0 == question) else { return Vec::new() };
-    // a ready answer may hold a point of its own, never a "; "
-    options.iter().copied().filter(|o| text.split(';').any(|p| plain(p) == plain(o))).collect()
+    parts(question, text).into_iter().filter_map(|(o, _)| o).collect()
 }
 
 /// An answer that says no more than no ("No", "None yet", "Not sure", "Nothing: all of it may be read"): read by how it
@@ -280,13 +288,23 @@ impl Said {
         !self.me.is_empty() && a.who == self.me
     }
 
+    /// The ready answers somebody who decides gave to a question; none when they say two things a space can't be.
+    fn decided(&self, question: &str) -> Vec<&'static str> {
+        self.answers.get(question).filter(|a| a.decides && !self.two(question)).map(|a| ready_in(question, &a.text)).unwrap_or_default()
+    }
+
+    /// Whether what a space is for names two of the ready answers, one of them among a person's own words or not.
+    fn two(&self, question: &str) -> bool {
+        question == "purpose" && self.answers.get(question).is_some_and(|a| QUESTIONS[0].2.iter().filter(|o| plain(&a.text).contains(&plain(o))).count() > 1)
+    }
+
     /// Whose the space is, as somebody who decides that said in a ready answer; `None` when nobody did. "Only our team"
     /// says nothing: a customer's space may be read by the team alone.
     fn whose(&self) -> Option<Whose> {
-        let said = |q: &str, ready: &[&str]| self.answers.get(q).is_some_and(|a| a.decides && is_ready(&a.text, ready));
-        if said("purpose", &[ONE_CUSTOMER]) || said("readers", &[THE_CUSTOMER, BOTH]) {
+        let purpose = self.decided("purpose");
+        if purpose.contains(&ONE_CUSTOMER) || self.customer_reads() {
             Some(Whose::Customers)
-        } else if said("purpose", &[OUR_OWN]) {
+        } else if purpose.contains(&OUR_OWN) {
             Some(Whose::Ours)
         } else {
             None
@@ -295,12 +313,23 @@ impl Said {
 
     /// Somebody who decides said the customer reads it.
     pub fn customer_reads(&self) -> bool {
-        self.answers.get("readers").is_some_and(|a| a.decides && is_ready(&a.text, &[THE_CUSTOMER, BOTH]))
+        self.decided("readers").iter().any(|r| [THE_CUSTOMER, BOTH].contains(r))
     }
 
     /// Somebody who decides said it is a shared base.
     fn base(&self) -> bool {
-        self.answers.get("purpose").is_some_and(|a| a.decides && is_ready(&a.text, &[A_BASE]))
+        self.decided("purpose").contains(&A_BASE)
+    }
+
+    /// What the space is for was said, and in no ready answer: nothing can be read from it, so this says what to send
+    /// (0.4.38 reviews: the answer counted for nothing, and nobody was told).
+    pub fn unread(&self) -> Option<String> {
+        let said = |q: &str| self.answers.get(q).is_some_and(|a| a.decides);
+        if !(said("purpose") || said("readers")) || !self.decided("purpose").is_empty() || !self.decided("readers").is_empty() && !self.two("purpose") {
+            return None;
+        }
+        let ready = |q: usize| QUESTIONS[q].2.iter().map(|o| format!("\"{}\"", o)).collect::<Vec<_>>().join(", ");
+        Some(format!("Lorefile can't tell from these words whose space this is, so it can't say what belongs in it. If one of these is true, send it in front of what they said, such as \"{}: …\". `purpose`: {}. `readers`: {}", ONE_CUSTOMER, ready(0), ready(1)))
     }
 
     fn aside(&self, kind: &str, name: &str) -> bool {
@@ -515,9 +544,10 @@ pub fn not_now(root: &Path, space: &str, id: &str, back: bool, me: &Voice) -> Re
 /// A row of `t` for the caller to fill: its key, which is theirs to choose (small models asked the person for it), and
 /// each field with what it holds in words. A private field is as one that isn't there. `hidden`: that space's private set.
 fn row_to_fill(t: &TypeDef, who: &str, hidden: &PrivateSet) -> Json {
-    let key = t.key_property().unwrap_or_default();
-    let set: Map<String, Json> = t.own_properties().filter(|(f, _)| **f != key && !hidden.is_private(Kind::Field, &format!("{}.{}", t.name, f))).take(6).map(|(f, p)| (f.clone(), json!(format!("<{}>", blank(&p.normalize().description, f))))).collect();
-    json!({ "op": "set_row", "type": t.name, "key": format!("<an id you make up, such as {}-1>", if who.is_empty() { "ana-ruiz".to_string() } else { who.replace(' ', "-") }), "set": set })
+    let keys = t.key_properties();
+    let key = if keys.len() > 1 { format!("<its {}, joined with |>", keys.join(" and ").replace('_', " ")) } else { format!("<an id you make up, such as {}-1>", if who.is_empty() { "ana-ruiz".to_string() } else { who.replace(' ', "-") }) };
+    let set: Map<String, Json> = t.own_properties().filter(|(f, _)| !keys.contains(f) && !hidden.is_private(Kind::Field, &format!("{}.{}", t.name, f))).take(6).map(|(f, p)| (f.clone(), json!(format!("<{}>", blank(&p.normalize().description, f))))).collect();
+    json!({ "op": "set_row", "type": t.name, "key": key, "set": set })
 }
 
 /// What a field holds, as a blank to fill in: its description without what would end the blank, else its name.
@@ -527,49 +557,19 @@ fn blank(said: &str, field: &str) -> String {
 }
 
 /// Every kind of step.
-pub const KINDS: [&str; 16] = ["keep_inside", "rows_of_another", "belongs_elsewhere", "customer_elsewhere", "ask_first", "notes_as_sources", "mark_internal", "connect_tables", "leftover_audit", "no_key", "maybe_one", "shared_shape", "typed_results", "questions", "name_repeated", "make_internal"];
+pub const KINDS: [&str; 15] = ["keep_inside", "rows_of_another", "belongs_elsewhere", "customer_elsewhere", "ask_first", "notes_as_sources", "mark_internal", "connect_tables", "leftover_audit", "no_key", "maybe_one", "shared_shape", "typed_results", "questions", "name_repeated"];
 
-/// Whose a space is, as far as this caller may know (0.4.38 reviews: one customer's notes were sent to another customer's
-/// space, taken for the business's own by a word in its description). Not known is an answer too: then nothing is said
-/// of what belongs where.
+/// Whose a space is, as far as this caller may know: only from what somebody said (0.4.38 reviews: twice one customer's
+/// notes were sent to another customer's space, taken for the business's own by a word in its description, then in its
+/// name, which that customer's own people may change). Not known is an answer too: then it is asked, or nothing is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Whose {
-    /// The business's own, for its team: marked internal, said so by somebody who decides, or called `internal`.
+    /// The business's own, for its team: marked internal, or said so by somebody who decides.
     Ours,
-    /// One customer's: said so by somebody who decides, a customer key reads it, or called `client-globex`.
+    /// One customer's: said so by somebody who decides, or a customer key reads it.
     Customers,
     #[default]
     Unknown,
-}
-
-/// What is known of one space when asked whose it is.
-struct Known<'a> {
-    id: &'a str,
-    name: &'a str,
-    marked: bool,
-    /// A customer key reads it.
-    key: bool,
-    said: Option<Whose>,
-    /// Other spaces build on it.
-    base: bool,
-    /// The caller is told marks and keys: the workspace's owner, or their own AI.
-    told: bool,
-}
-
-/// The one place that says whose a space is. Never a phrase in a description, never a word like `agency`, `team` or `ops`;
-/// where two signs disagree, not known.
-fn whose(k: &Known) -> Whose {
-    if k.marked && k.told {
-        return Whose::Ours;
-    }
-    let ours = k.said == Some(Whose::Ours) || [k.id, k.name].iter().any(|n| lower(n).iter().any(|w| w == "internal"));
-    let theirs = !k.base && (k.said == Some(Whose::Customers) || (k.key && k.told) || a_customers(k.id));
-    match (ours, theirs) {
-        // a customer's word in its id, or a customer key, and it is never pointed at as the business's own
-        (true, false) if !k.key && !lower(k.id).iter().any(|w| ["client", "clients", "customer", "customers"].contains(&w.as_str())) => Whose::Ours,
-        (false, true) => Whose::Customers,
-        _ => Whose::Unknown,
-    }
 }
 
 /// Another space of the workspace this caller opens.
@@ -588,8 +588,9 @@ pub struct Place {
 }
 
 impl Place {
-    fn name(&self) -> &str {
-        self.loaded.as_ref().map(|l| l.ont.manifest.name.as_str()).unwrap_or("")
+    /// The entities it has of its own, in use and private to nobody: what a caller from another space may hear of.
+    fn entities(&self) -> impl Iterator<Item = &TypeDef> {
+        self.loaded.iter().flat_map(|l| l.ont.types.values().filter(|t| live(t) && !t.file.starts_with("uses/") && !l.private_set().is_private(Kind::Entity, &t.name)))
     }
 
     /// Whether something in the space names one of these words: a row, a decision, or a file the caller's own branch of
@@ -621,6 +622,8 @@ pub struct Around {
     pub customer_key: bool,
     /// Some space here builds on it: a shape with no table is what a base is for.
     pub is_base: bool,
+    /// It builds on a space that others build on too, as one customer's space beside the others does.
+    pub shares_base: bool,
     pub others: Vec<Place>,
     /// The caller may make a space at once.
     pub may_make: bool,
@@ -631,9 +634,36 @@ pub struct Around {
 }
 
 impl Around {
-    /// Whose this space is; `name`: what its manifest calls it, when that is known.
-    pub fn here(&self, name: &str) -> Whose {
-        whose(&Known { id: &self.id, name, marked: self.marked, key: self.customer_key, said: self.said.whose(), base: self.base(), told: self.me.owner })
+    /// The one place that says whose a space is. No word of an id, a name or a description counts; marks and keys are the
+    /// owner's to know; where two signs disagree, not known.
+    fn judge(&self, marked: bool, key: bool, said: Option<Whose>, base: bool) -> Whose {
+        if marked && self.me.owner {
+            return Whose::Ours;
+        }
+        match (said == Some(Whose::Ours), !base && (said == Some(Whose::Customers) || (key && self.me.owner))) {
+            // a customer key reads it: never pointed at as the business's own
+            (true, false) if !key => Whose::Ours,
+            (false, true) => Whose::Customers,
+            _ => Whose::Unknown,
+        }
+    }
+
+    /// Whose this space is.
+    pub fn here(&self) -> Whose {
+        self.judge(self.marked, self.customer_key, self.said.whose(), self.base())
+    }
+
+    fn whose(&self, p: &Place) -> Whose {
+        self.judge(p.marked, p.customer_key, p.said, p.base)
+    }
+
+    /// Not known, and it may be a customer's: its id says `client` or `customer` and it builds on a base that others build
+    /// on too, or somebody whose word doesn't decide said so. Good for a question, never for an answer.
+    fn may_be_a_customers(&self) -> bool {
+        let told = |q: &str, all: &[&str]| self.said.answer(q).is_some_and(|x| ready_in(q, &x.text).iter().any(|r| all.contains(r)));
+        let word = self.shares_base && words(&self.id).iter().any(|w| w == "client" || w == "customer");
+        let settled = self.here() != Whose::Unknown || self.base() || self.said.whose().is_some() || self.said.decided("readers").contains(&OUR_TEAM);
+        !settled && (word || told("purpose", &[ONE_CUSTOMER]) || told("readers", &[THE_CUSTOMER, BOTH]))
     }
 
     /// Others build on it, or somebody who decides said it is for that.
@@ -641,21 +671,25 @@ impl Around {
         self.is_base || self.said.base()
     }
 
-    fn whose(&self, p: &Place) -> Whose {
-        whose(&Known { id: &p.id, name: p.name(), marked: p.marked, key: p.customer_key, said: p.said, base: p.base, told: self.me.owner })
-    }
-
     /// `p` is marked internal, and this caller may be told so.
     fn told_marked(&self, p: &Place) -> bool {
         p.marked && self.me.owner
     }
 
-    /// The space of the business's own where what stays with the team goes: a marked one before any other, for who is told
-    /// marks, then the one that `fits` best. One that others build on is read by all of them, so never that.
-    fn ours(&self, fits: &dyn Fn(&Place) -> usize) -> Option<&Place> {
-        let all: Vec<&Place> = self.others.iter().filter(|p| !p.base && self.whose(p) == Whose::Ours).collect();
-        let marked = all.iter().any(|p| self.told_marked(p));
-        all.into_iter().filter(|p| !marked || self.told_marked(p)).max_by_key(|p| (fits(p), std::cmp::Reverse(p.id.clone())))
+    /// The spaces known to be the business's own. One that others build on is read by all of them, so never that.
+    fn ours(&self) -> Vec<&Place> {
+        self.others.iter().filter(|p| !p.base && self.whose(p) == Whose::Ours).collect()
+    }
+
+    /// The one of them that notes go to: the only one, or the only one that has an entity `like` them. `None`: somebody has
+    /// to say which.
+    fn the_one<'p>(ours: &[&'p Place], like: &dyn Fn(&TypeDef) -> bool) -> Option<&'p Place> {
+        if let [p] = ours {
+            return Some(p);
+        }
+        // one that isn't loaded may have them too
+        let mut has = ours.iter().copied().filter(|p| p.loaded.is_none() || p.entities().any(like));
+        has.next().filter(|p| p.loaded.is_some() && has.next().is_none())
     }
 
     /// Whether the customer is known to read this space.
@@ -678,7 +712,7 @@ pub struct Step {
     pub title: String,
     pub why: String,
     pub ask: Option<String>,
-    /// The exact call: `{tool, args}`.
+    /// The exact call: `{tool, args}`; null where the answer decides what it is.
     pub call: Json,
     /// What the page does: `{label, go}` or `{label, post: {path, body}}`.
     pub act: Json,
@@ -693,7 +727,9 @@ impl Step {
         if let Some(a) = &self.ask {
             j["ask"] = json!(a);
         }
-        j["call"] = self.call.clone();
+        if !self.call.is_null() {
+            j["call"] = self.call.clone();
+        }
         j
     }
 
@@ -709,15 +745,6 @@ impl Step {
         j
     }
 }
-
-/// Words a space's id or a table may hold that say nothing of whose it is.
-const PLAIN: &[&str] = &[
-    "client", "customer", "brand", "account", "space", "ontology", "data", "base", "shared", "common", "core", "own", "our", "the", "and", "main", "new", "test", "demo", "internal", "ops", "operation", "team", "company", "business", "agency", "group", "inc", "llc", "ltd", "co", "hq", "marketing", "sale", "finance", "store", "shop", "app", "web", "us", "uk", "eu", "prod", "dev", "staging", "north", "south", "east", "west", "central", "global", "local", "region",
-    "target", "order", "plan", "total", "product", "report", "event", "user", "people", "person", "service", "market", "digital", "media", "direct", "retail", "wholesale", "online", "first", "best", "one", "all", "pro", "plus", "daily", "weekly", "monthly", "day", "week", "month", "year", "raw", "stage", "mart", "fact", "dim", "model", "source", "table", "view", "list", "number", "stock", "price", "cost", "budget", "campaign", "ad", "spend", "revenue", "invoice", "payment",
-    "booking", "visit", "claim", "case", "project", "site", "location",
-];
-/// After `client` or `customer`, words that make a department's space of it, never one customer's.
-const NOT_A_NAME: &[&str] = &["support", "success", "care", "experience", "portal", "journey", "insight", "analytics", "feedback", "relation", "acquisition", "retention", "loyalty", "segment", "master", "crm", "template", "onboarding", "research", "health", "satisfaction", "facing", "work", "delivery", "management", "engagement", "contact", "record", "file", "profile", "info", "information", "id", "facts", "hub", "lifecycle", "value", "voice", "cx", "cs", "advocacy", "communication", "training", "education", "example", "sample"];
 
 /// Fields every kind of thing has: two entities that share only these are not one shape.
 const EVERYDAY: &[&str] = &[
@@ -758,35 +785,15 @@ fn lower(name: &str) -> Vec<String> {
     written(name).iter().map(|w| w.to_lowercase()).collect()
 }
 
-/// The words of a space's id and name that say whose it is, as they are written.
-fn its_name(id: &str, name: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for w in lower(id).into_iter().chain(lower(name)) {
-        let plain = |w: &str| PLAIN.contains(&w) || NOT_A_NAME.contains(&w);
-        if w.chars().any(char::is_alphabetic) && !plain(&w) && !words(&w).first().is_some_and(|x| plain(x)) && !out.contains(&w) {
-            out.push(w);
-        }
-    }
-    out
-}
-
-/// The whole name in a space's id, `north wind` in `client-north-wind`: what a name or a table must start with to be of
-/// it. None when it holds no word that is a name.
+/// The name in a space's id, `north wind` in `client-north-wind`: what a table, an entity or a source of it may start with.
+/// It never says whose the space is.
 fn whole_name(id: &str) -> Vec<String> {
-    if its_name(id, "").is_empty() {
-        return Vec::new();
-    }
-    lower(id).into_iter().filter(|w| !["client", "clients", "customer", "customers", "brand", "account", "space", "ontology", "data"].contains(&w.as_str())).collect()
+    lower(id).into_iter().filter(|w| w.chars().any(char::is_alphabetic) && !["client", "clients", "customer", "customers", "brand", "account", "space", "ontology", "data"].contains(&w.as_str())).collect()
 }
 
-/// Whether an id is a customer's by its words: `client` or `customer`, and a name beside it.
-fn a_customers(id: &str) -> bool {
-    lower(id).iter().any(|w| w == "client" || w == "customer") && !its_name(id, "").is_empty()
-}
-
-/// The words of a space's id and name that say whose it is, each in the singular: to look for it in a text.
-fn own_words(id: &str, name: &str) -> BTreeSet<String> {
-    its_name(id, name).iter().flat_map(|w| words(w)).filter(|w| w.chars().count() >= 3).collect()
+/// The same words in the singular, to look for in a text.
+fn own_words(id: &str) -> BTreeSet<String> {
+    whole_name(id).iter().flat_map(|w| words(w)).filter(|w| w.chars().count() >= 3).collect()
 }
 
 /// `add_source` for a system somebody named; an MCP's own name is theirs to say, and the op needs one.
@@ -888,7 +895,7 @@ pub fn is_new(ont: &Ontology) -> bool {
 /// Whether a space still asks its first questions: a new one, unless somebody set them aside, or its purpose and readers are
 /// known: the business's own, or a base others build on (0.4.38 reviews).
 pub fn asks(ont: &Ontology, a: &Around) -> bool {
-    is_new(ont) && !a.keeps_none && !a.said.aside("ask_first", "") && !a.base() && a.here(&ont.manifest.name) != Whose::Ours
+    is_new(ont) && !a.keeps_none && !a.said.aside("ask_first", "") && !a.base() && a.here() != Whose::Ours
 }
 
 /// The questions nobody answered, as `summary` says them; `None` when all are.
@@ -903,7 +910,7 @@ pub fn ask_lines(a: &Around) -> Option<String> {
 }
 
 /// The steps in words, for an AI that reads an answer's note and not its lists: the first one first, whatever it needs, then
-/// the ones it can do without an answer. Nothing left to do is `None`.
+/// the ones it can do as they are. Nothing left to do is `None`.
 pub fn next_words(steps: &[Json]) -> Option<String> {
     let title = |s: &Json| {
         let mut low = s["title"].as_str().unwrap_or("").chars();
@@ -911,17 +918,20 @@ pub fn next_words(steps: &[Json]) -> Option<String> {
     };
     let first = title(steps.first()?)?;
     let asks = |s: &Json| s["ask"].as_str().is_some();
-    let now: Vec<String> = steps.iter().filter(|s| !asks(s)).filter_map(title).collect();
-    let them = |n: usize| if n == 1 { "Send its call in `next_steps`" } else { "Send their calls in `next_steps`, one after the other" };
-    Some(match (asks(&steps[0]), now.as_slice()) {
-        (true, []) => format!("next, ask the user what `next_steps` says ({})", first),
-        (true, more) => format!("next, ask the user what the first of `next_steps` says ({}), and wait for the answer. No answer is needed for: {}. {}", first, more.join("; "), them(more.len())),
-        (false, more) => format!("not done yet, and {} no answer from the user: {}. {} now", if more.len() == 1 { "it needs" } else { "they need" }, more.join("; "), them(more.len())),
+    // sent as it is, a call with a blank in it is refused
+    let blank = |s: &Json| crate::patch::blank_in(&s["call"]["args"]).is_some();
+    let now: Vec<String> = steps.iter().filter(|s| !asks(s) && !blank(s)).filter_map(title).collect();
+    let them = if now.len() == 1 { "Send its call in `next_steps`" } else { "Send their calls in `next_steps`, one after the other" };
+    Some(match now.join("; ") {
+        none if asks(&steps[0]) && none.is_empty() => format!("next, ask the user what `next_steps` says ({})", first),
+        more if asks(&steps[0]) => format!("next, ask the user what the first of `next_steps` says ({}), and wait for the answer. No answer is needed for: {}. {}", first, more, them),
+        _ if blank(&steps[0]) => format!("not done yet: {}. Fill in what its call in `next_steps` leaves open, from what the user told you, and send it now", first),
+        more => format!("not done yet, and {} no answer from the user: {}. {} now", if now.len() == 1 { "it needs" } else { "they need" }, more, them),
     })
 }
 
 /// What is around `space` for `me` (also one that isn't made yet): the spaces `opens` says the caller may open, as they are loaded. One that is the
-/// business's own is loaded when it isn't yet (two at most), so a name that is already there is found.
+/// business's own is loaded when it isn't yet (four at most), so a name that is already there is found.
 pub fn around(reg: &std::sync::Mutex<crate::spaces::Registry>, space: &str, opens: &dyn Fn(&str) -> bool, me: Voice) -> Option<Around> {
     let lock = || reg.lock().unwrap_or_else(|e| e.into_inner());
     let (root, dirs) = {
@@ -949,21 +959,21 @@ pub fn around(reg: &std::sync::Mutex<crate::spaces::Registry>, space: &str, open
     let keyed: Option<HashSet<String>> = Some(HashSet::new());
     let reads = |id: &str| keyed.as_ref().is_none_or(|k| k.contains(id));
     // what builds on what, by the spaces' own files, loaded or not: a space another one builds on is a base
-    let mut bases: HashSet<String> = HashSet::new();
+    let mut bases: HashMap<&str, HashSet<&str>> = HashMap::new();
     for (id, dir) in dirs.iter().filter(|(id, _)| !archived.contains(id)) {
         for b in crate::compose::base_dirs(dir) {
             if let Some((b, _)) = dirs.iter().find(|(x, d)| x != id && *d == b) {
-                bases.insert(b.clone());
+                bases.entry(b).or_default().insert(id);
             }
         }
     }
     let mut others: Vec<Place> = Vec::new();
     for (id, _) in dirs.iter().filter(|(id, _)| id != space && !archived.contains(id) && opens(id)) {
         let loaded = lock().kept(id);
-        others.push(Place { id: id.clone(), loaded, marked: marks.contains(id), customer_key: reads(id), said: everything.get(id).and_then(Said::whose), base: bases.contains(id) });
+        others.push(Place { id: id.clone(), loaded, marked: marks.contains(id), customer_key: reads(id), said: everything.get(id).and_then(Said::whose), base: bases.contains_key(id.as_str()) });
     }
-    let mut a = Around { id: space.to_string(), said: here, me, marked: marks.contains(space), customer_key: keyed.as_ref().is_some_and(|k| k.contains(space)), is_base: bases.contains(space), others, ..Default::default() };
-    let load: Vec<usize> = (0..a.others.len()).filter(|i| a.others[*i].loaded.is_none() && a.whose(&a.others[*i]) == Whose::Ours).take(2).collect();
+    let mut a = Around { id: space.to_string(), said: here, me, marked: marks.contains(space), customer_key: keyed.as_ref().is_some_and(|k| k.contains(space)), is_base: bases.contains_key(space), shares_base: bases.values().any(|on| on.len() > 1 && on.contains(space)), others, ..Default::default() };
+    let load: Vec<usize> = (0..a.others.len()).filter(|i| a.others[*i].loaded.is_none() && a.whose(&a.others[*i]) == Whose::Ours).take(4).collect();
     for i in load {
         a.others[i].loaded = lock().get(&a.others[i].id).ok();
     }
@@ -985,7 +995,7 @@ pub fn steps(ont: &Ontology, diags: &[Diag], around: &Around, wrote: &Wrote) -> 
     let own: Vec<&TypeDef> = ont.types.values().filter(|t| live(t) && !t.file.starts_with("uses/") && !set.is_private(Kind::Entity, &t.name)).collect();
     let touched = &wrote.entities;
     let names = own.iter().map(|t| t.name.as_str()).collect();
-    let mut s = Steps { ont, around, touched, more: wrote.more, here: around.here(&ont.manifest.name), hidden: set, own, names, out: Vec::new() };
+    let mut s = Steps { ont, around, touched, more: wrote.more, here: around.here(), customers: around.here() == Whose::Customers || around.may_be_a_customers(), hidden: set, own, names, out: Vec::new() };
     s.where_it_belongs();
     s.rows_of_another();
     s.keep_inside();
@@ -1021,6 +1031,8 @@ struct Steps<'a> {
     more: bool,
     /// Whose this space is, as far as the caller may know.
     here: Whose,
+    /// A customer's, or it may be one's: what is the team's own is asked about.
+    customers: bool,
     /// What is private here.
     hidden: PrivateSet,
     own: Vec<&'a TypeDef>,
@@ -1058,7 +1070,7 @@ impl<'a> Steps<'a> {
 
     /// Item 7: the business's own notes in a customer's space, and one customer's tables in somebody else's.
     fn where_it_belongs(&mut self) {
-        if self.here == Whose::Customers {
+        if self.customers {
             // more words when somebody said what must stay inside, in a ready answer
             let also: Vec<String> = self.around.said.answer("internal").map(|x| ready_in("internal", &x.text).iter().filter(|r| !says_none(r)).flat_map(|r| words(r)).filter(|w| w.len() > 4).collect()).unwrap_or_default();
             let notes: Vec<&TypeDef> = self.own.iter().copied().filter(|t| t.source.is_none() && t.sample.is_none()).filter(|t| context_name(&t.name) || words(&t.name).last().is_some_and(|w| also.contains(w))).collect();
@@ -1075,7 +1087,7 @@ impl<'a> Steps<'a> {
         }
         let last = |t: &TypeDef| words(&t.name).last().cloned().unwrap_or_default();
         let bare = |t: &TypeDef| t.source.is_none() && t.sample.is_none() && t.instances.is_empty() && t.parent.is_none() && t.own_properties().count() <= 1;
-        let keeps: Vec<&TypeDef> = self.own.iter().copied().filter(|t| context_name(&t.name) && t.key_property().is_some() && t.own_properties().count() > 1).collect();
+        let keeps: Vec<&TypeDef> = self.own.iter().copied().filter(|t| context_name(&t.name) && !t.key_properties().is_empty() && t.own_properties().count() > 1).collect();
         let found: Vec<(&TypeDef, &TypeDef)> = self.own.iter().copied().filter(|t| self.touched.contains(&t.name) && bare(t) && context_name(&t.name)).filter_map(|t| keeps.iter().find(|k| k.name != t.name && last(k) == last(t)).map(|k| (t, *k))).collect();
         let names = self.left("rows_of_another", found.iter().map(|(t, _)| t.name.as_str()).collect());
         let Some((_, to)) = found.iter().find(|(t, _)| names.first() == Some(&t.name.as_str())).copied() else { return };
@@ -1110,15 +1122,12 @@ impl<'a> Steps<'a> {
     fn keep_inside(&mut self) {
         let a = self.around;
         let Some(inside) = a.said.answer("internal").filter(|x| !says_none(&x.text)) else { return };
-        if self.here != Whose::Customers || self.quiet("keep_inside") || self.out.iter().any(|s| s.kind == "belongs_elsewhere" || s.kind == "make_internal") {
+        if !self.customers || self.quiet("keep_inside") || self.out.iter().any(|s| s.kind == "belongs_elsewhere") {
             return;
         }
-        let keeps = |p: &Place| -> Vec<TypeDef> {
-            let Some(l) = p.loaded.as_ref() else { return Vec::new() };
-            l.ont.types.values().filter(|t| live(t) && t.source.is_none() && context_name(&t.name) && t.key_property().is_some() && !l.private_set().is_private(Kind::Entity, &t.name)).cloned().collect()
-        };
-        let Some(to) = a.ours(&|p| keeps(p).len()) else { return };
-        let (kept, about) = (keeps(to), own_words(&a.id, ""));
+        let notes = |t: &TypeDef| t.source.is_none() && context_name(&t.name) && !t.key_properties().is_empty();
+        let Some(to) = Around::the_one(&a.ours(), &notes) else { return };
+        let (kept, about) = (to.entities().filter(|t| notes(t)).collect::<Vec<_>>(), own_words(&a.id));
         if kept.is_empty() || about.is_empty() || to.names(&about, a.draft.as_ref()) {
             return;
         }
@@ -1145,118 +1154,64 @@ impl<'a> Steps<'a> {
         self.add("keep_inside", &[], 78, title, format!("{}. {}. Write there only what the user told you, as rows of {}", what(&said), gap, ticked(&shown)), Some(format!("{} says nothing about {} yet. Shall I save there, for your team only, what stays inside of what you told me?", to.id, who)), patch(&to.id, ops), act);
     }
 
+    /// The business's own notes where a customer reads them, or may: into the one space known to be its own, else asked
+    /// where. What one move can't do is put to a person, with a call that only reads.
     fn point_to_our_space(&mut self, notes: &[&TypeDef]) {
         let a = self.around;
         let names = self.left("belongs_elsewhere", notes.iter().map(|t| t.name.as_str()).collect());
         if names.is_empty() {
             return;
         }
-        let holds = |p: &Place, n: &str| p.loaded.as_ref().is_some_and(|l| l.ont.types.get(n).is_some_and(|t| live(t) && !t.file.starts_with("uses/") && !l.private_set().is_private(Kind::Entity, n)));
-        let (readers, rank) = if a.customer_reads() { ("The customer reads this space, so they would read these too", 110) } else { ("Once the customer reads this space, they read these too", 96) };
-        let Some(to) = a.ours(&|p| names.iter().filter(|n| holds(p, n)).count()) else {
-            // nowhere to put them yet: said only to who may make one, and asked, as one of the spaces may be the team's already
-            if a.me.owner && a.may_make && !self.quiet("make_internal") {
-                let call = json!({ "tool": "make_space", "args": { "name": "internal", "description": "Our own notes and work: contacts, call notes, approvals. No customer reads it.", "internal": true } });
-                let act = go("Make an internal space", "#new-space".into());
-                self.add("make_internal", &[], rank - 4, format!("Make a space of your own for {}", ticked(&names)), format!("{}, and no space here is marked internal", readers), Some(format!("{} look{} like your team's own notes. Shall I make an internal space for them, which no customer key ever reads, or do you keep them in one of your spaces already?", ticked(&names), if names.len() == 1 { "s" } else { "" })), call, act);
-            }
+        let one = |n: usize, x: &'static str, y: &'static str| if n == 1 { x } else { y };
+        let looks = |n: &[&str]| format!("{} {} like your team's own notes", ticked(n), one(n.len(), "looks", "look"));
+        let (readers, rank, if_so) = if a.customer_reads() { ("The customer reads this space, so they would read these too", 110, String::new()) } else { ("Once a customer reads this space, they read these too", 96, format!("will the customer read {}? If so, ", a.id)) };
+        let ask = |then: String| crate::changelist::capital(&format!("{}{}", if_so, then));
+        let ours = a.ours();
+        let last: HashSet<String> = names.iter().filter_map(|n| words(n).pop()).collect();
+        let Some(to) = Around::the_one(&ours, &|t| words(&t.name).last().is_some_and(|w| last.contains(w))) else {
+            // nobody said which space is the team's, or more than one could take them: no place is filled in
+            let make = ours.is_empty() && a.me.owner && a.may_make && !a.others.iter().any(|p| p.id == "internal");
+            let known: Vec<&str> = ours.iter().map(|p| p.id.as_str()).collect();
+            let which = if known.is_empty() { "which of your spaces keeps them".to_string() } else { format!("which of your team's own spaces keeps them: {}", ticked(&known)) };
+            let call = if make { json!({ "tool": "make_space", "args": { "name": "internal", "description": "Our own notes and work: contacts, call notes, approvals. No customer reads it.", "internal": true } }) } else { Json::Null };
+            let mut act = if make { go("Make an internal space", "#new-space".into()) } else { go("Look at it", entity_page(names[0])) };
+            act["why"] = json!(readers);
+            let why = format!("{}. Once they name a space, propose_patch `move` takes {} there", readers, one(names.len(), "it", "them"));
+            self.add("belongs_elsewhere", &names, rank, format!("Ask where {} {}", ticked(&names), one(names.len(), "belongs", "belong")), why, Some(format!("{}. {}{}?", looks(&names), ask(which), if make { ", or shall I make an internal one" } else { "" })), call, act);
             return;
         };
-        let (there, moves): (Vec<&str>, Vec<&str>) = names.iter().copied().partition(|n| holds(to, n));
         let id = to.id.clone();
-        // that no customer reads it is the mark's word, and the mark is the owner's
-        let (is, reason) = if a.told_marked(to) { (format!("{} is internal: no customer key ever reads it", id), "Our own notes, kept where no customer reads them") } else { (format!("{} is your team's own space", id), "Our own notes, kept in our own space") };
-        if !there.is_empty() {
-            let n = there.len();
-            // one move does it when every row fits what is there and nothing here would be lost; else what to settle, and
-            // the rows written out, for the caller to fit
-            let stops: Vec<(&str, String)> = to.loaded.as_ref().map(|l| there.iter().filter_map(|x| crate::join_rows::rows_may_join(self.ont, &l.ont, x, false).err().map(|e| (*x, e))).collect()).unwrap_or_default();
-            let empty = |x: &str| self.ont.types.get(x).is_none_or(|t| t.instances.is_empty());
-            let list: Vec<Json> = there.iter().take(IN_CALL).map(|n| json!({ "kind": "entity", "name": n })).collect();
-            let (call, act, ask, settle) = if stops.is_empty() {
-                let call = patch(self.space(), vec![json!({ "op": "move", "names": list, "to": id, "reason": format!("{} already keeps {}", id, ticked(&there)) })]);
-                let act = json!({ "label": "Move", "post": { "path": "/api/structure/move", "body": { "names": list, "to": id } } });
-                (call, act, format!("{} already {} {}. Shall I put {} there, and take {} out of {}?", id, if n == 1 { "has" } else { "have" }, ticked(&there), if n == 1 { "this" } else { "these" }, if n == 1 { "it" } else { "them" }, a.id), String::new())
-            } else {
-                let (ops, missing) = self.rows_for(&there, to);
-                let first = if missing.is_empty() { String::new() } else { format!("{} has no {} yet: shall I add {} there first, and then the rows?", id, ticked(&missing.iter().map(|s| s.as_str()).collect::<Vec<_>>()), if missing.len() == 1 { "it" } else { "them" }) };
-                let ask = if first.is_empty() { format!("{} already has {}. Shall I write {} rows there? What is here stays until that is settled.", id, ticked(&there), if n == 1 { "its" } else { "their" }) } else { format!("{} already has {}. {}", id, ticked(&there), first) };
-                let why: Vec<String> = stops.iter().filter(|(x, _)| !empty(x)).take(NAMED).map(|(x, e)| format!("{}: {}", x, e.trim_end_matches('.'))).collect();
-                let ask = if why.is_empty() { format!("{} already has {}. Shall I keep them there, and take {} out of {}?", id, ticked(&there), if n == 1 { "it" } else { "them" }, a.id) } else { ask };
-                let settle = if why.is_empty() { String::new() } else { format!(". One move can't do it yet: {}", why.join("; ")) };
-                (patch(&id, ops), go("Look at it", entity_page(there[0])), ask, settle)
-            };
-            self.add("belongs_elsewhere", &there, rank + 2, format!("Add {} to {}, not here", ticked(&there), id), format!("{} already exist{} in {}: add the rows there. {}{}", ticked(&there), if n == 1 { "s" } else { "" }, id, readers, settle), Some(ask), call, act);
-        }
-        if !moves.is_empty() {
-            let list: Vec<Json> = moves.iter().take(IN_CALL).map(|n| json!({ "kind": "entity", "name": n })).collect();
-            self.add(
-                "belongs_elsewhere",
-                &moves,
-                rank,
-                format!("Move {} to {}", ticked(&moves), id),
-                format!("{}. {}", readers, is),
-                Some(format!("{} look{} like your team's own notes. Shall I move {} to {}?", ticked(&moves), if moves.len() == 1 { "s" } else { "" }, if moves.len() == 1 { "it" } else { "them" }, id)),
-                patch(self.space(), vec![json!({ "op": "move", "names": list, "to": id, "reason": reason })]),
-                json!({ "label": "Move", "post": { "path": "/api/structure/move", "body": { "names": list, "to": id } } }),
-            );
-        }
-    }
-
-    /// The rows of entities that already exist in `to`, as the calls that add them there: first the fields it lacks, then
-    /// the rows, and which fields those are (`Contact.warning`). A value whose field means something else there (a unit, a
-    /// type, a list of values) is left to fill in, never written as it is, and so is a masked or private one. A few rows
-    /// are written out; more are the caller's to copy.
-    fn rows_for(&self, names: &[&str], to: &Place) -> (Vec<Json>, Vec<String>) {
-        let (mut ops, mut lacks) = (Vec::new(), Vec::new());
-        for n in names.iter().take(NAMED) {
-            let (Some(t), Some(l)) = (self.ont.types.get(*n), to.loaded.as_ref()) else { continue };
-            let Some(there) = l.ont.types.get(*n) else { continue };
-            let private = |f: &str| self.hidden.is_private(Kind::Field, &format!("{}.{}", n, f));
-            let missing: Vec<String> = crate::join_rows::missing_there(self.ont, &l.ont, n, false).into_iter().filter(|f| !private(f)).collect();
-            for f in &missing {
-                let p = t.properties.iter().find(|(x, _)| *x == f).map(|(_, p)| p.normalize()).unwrap_or_default();
-                let mut op = json!({ "op": "add_property", "type": n, "property": f });
-                for (k, v) in [("datatype", json!(p.kind)), ("description", json!(p.description)), ("unit", json!(p.unit)), ("values", json!(p.values)), ("sensitivity", json!(p.sensitivity))] {
-                    if !v.is_null() && v != json!("") && v != json!([]) {
-                        op[k] = v;
-                    }
-                }
-                ops.push(op);
-                lacks.push(format!("{}.{}", n, f));
+        let there = |n: &str| to.entities().any(|t| t.name.eq_ignore_ascii_case(n));
+        let (empty, mut going): (Vec<&str>, Vec<&str>) = names.iter().copied().partition(|n| there(n) && self.ont.types.get(*n).is_some_and(|t| t.instances.is_empty()));
+        // what differs stays, and so does a row about it: looked at again until what is left goes together
+        let mut differ: Vec<(&str, String)> = Vec::new();
+        while let Some(l) = to.loaded.as_ref() {
+            let with: Vec<(String, String)> = going.iter().map(|n| ("entity".to_string(), n.to_string())).collect();
+            let stop: Vec<(&str, String)> = going.iter().filter_map(|n| crate::join_rows::may_go(self.ont, &l.ont, n, false, &with).err().map(|e| (*n, e))).collect();
+            if stop.is_empty() {
+                break;
             }
-            let masked: HashSet<String> = t.masked_fields().iter().chain(there.masked_fields().iter()).map(|f| f.to_lowercase()).collect();
-            let key = there.key_property();
-            let kept_from = t.instances.iter().flat_map(|r| r.keys()).any(|f| private(f));
-            if t.instances.is_empty() || t.instances.len() > 5 || key.is_none() || !masked.is_empty() || kept_from {
-                ops.push(json!({ "op": "set_row", "type": n, "key": "<the row's key>", "set": { "<field>": "<each row's own values>" } }));
-                continue;
-            }
-            let key = key.unwrap_or_default();
-            for row in &t.instances {
-                let mut fields = Map::new();
-                for (f, v) in row.iter().filter(|(f, _)| f.as_str() != "decided" && !f.eq_ignore_ascii_case(&key)) {
-                    let mine = t.properties.iter().find(|(p, _)| p.eq_ignore_ascii_case(f)).map(|(_, p)| p.normalize()).unwrap_or_default();
-                    let same = |p: &crate::schema::Property| p.kind == mine.kind && p.unit == mine.unit && p.values == mine.values;
-                    let theirs = there.properties.iter().find(|(p, _)| p.eq_ignore_ascii_case(f)).map(|(p, d)| (p.clone(), d.normalize()));
-                    match theirs {
-                        Some((as_there, p)) if !missing.contains(f) && !same(&p) => {
-                            let form = |p: &crate::schema::Property| p.unit.clone().unwrap_or_else(|| if p.values.is_empty() { p.kind.clone() } else { format!("one of {}", p.values.iter().map(crate::ontology::yaml_words).collect::<Vec<_>>().join(", ")) });
-                            fields.insert(as_there, json!(format!("<{} here, in {}: write it as {}>", blank(&crate::ontology::yaml_words(v), f), form(&mine), form(&p))));
-                        }
-                        Some((as_there, _)) => {
-                            fields.insert(as_there, serde_json::to_value(v).unwrap_or(Json::Null));
-                        }
-                        None => {
-                            fields.insert(f.clone(), serde_json::to_value(v).unwrap_or(Json::Null));
-                        }
-                    }
-                }
-                let k = row.iter().find(|(f, _)| f.eq_ignore_ascii_case(&key)).map(|(_, v)| crate::ontology::yaml_words(v)).unwrap_or_else(|| "<the row's key>".into());
-                ops.push(json!({ "op": "set_row", "type": n, "key": k, "set": fields }));
-            }
+            going.retain(|n| !stop.iter().any(|(x, _)| x == n));
+            differ.extend(stop);
         }
-        (ops, lacks)
+        if !going.is_empty() {
+            let list: Vec<Json> = going.iter().take(IN_CALL).map(|n| json!({ "kind": "entity", "name": n })).collect();
+            let joins: Vec<&str> = going.iter().copied().filter(|n| there(n)).collect();
+            // that no customer reads it is the mark's word, and the mark is the owner's
+            let is = if a.told_marked(to) { format!("{} is internal: no customer key ever reads it", id) } else { format!("{} is your team's own space", id) };
+            let into = if joins.is_empty() { String::new() } else { format!(". It has {} already, so the rows go into {}", ticked(&joins), one(joins.len(), "that one", "those")) };
+            let them = one(going.len(), "it", "them");
+            self.add("belongs_elsewhere", &going, rank + 2, format!("Move {} to {}", ticked(&going), id), format!("{}. {}{}", readers, is, into), Some(format!("{}. {}", looks(&going), ask(format!("shall I move {} to {}?", them, id)))), patch(self.space(), vec![json!({ "op": "move", "names": list, "to": id, "reason": "Our own notes, kept in our own space" })]), json!({ "label": "Move", "post": { "path": "/api/structure/move", "body": { "names": list, "to": id } } }));
+        }
+        if !empty.is_empty() {
+            let ops = empty.iter().take(IN_CALL).map(|n| json!({ "op": "set_retired", "kind": "entity", "name": n, "since": today(), "why": format!("Kept in {}", id) })).collect();
+            self.add("belongs_elsewhere", &empty, rank - 2, format!("Take {} out of use here", ticked(&empty)), format!("{} has {} already, and no row is written here. {}", id, ticked(&empty), readers), Some(ask(format!("shall I take {} out of use here, and keep such notes in {}?", ticked(&empty), id))), patch(self.space(), ops), go("Look at it", entity_page(empty[0])));
+        }
+        if let Some(first) = differ.first().map(|(n, _)| *n) {
+            let them: Vec<&str> = differ.iter().map(|(n, _)| *n).collect();
+            let why = differ.iter().take(NAMED).map(|(n, e)| format!("{}: {}", n, e.trim_end_matches('.'))).collect::<Vec<_>>().join("; ");
+            self.add("belongs_elsewhere", &them, rank, format!("Settle where {} {}", ticked(&them), one(them.len(), "goes", "go")), format!("{}. {} has {} already, and no move can put these rows there as they are: {}", readers, id, ticked(&them), why), Some(format!("{}, and {} has {} already, but not the same: {}. What shall I change first, here or there, or shall {} keep another name?", looks(&them), id, one(them.len(), "one", "them"), why, one(them.len(), "this one", "these"))), json!({ "tool": "describe", "args": { "space": id, "name": first } }), go("Look at it", entity_page(first)));
+        }
     }
 
     /// One customer's table in somebody else's space: its name starts a part of the table's path. Only a space known to be
@@ -1264,21 +1219,17 @@ impl<'a> Steps<'a> {
     /// space's own name too, which is at home.
     fn point_to_its_customer(&mut self) {
         let a = self.around;
-        let here = its_name(&a.id, &self.ont.manifest.name);
+        let here = whole_name(&a.id);
         // every space the caller opens counts, the business's own and the internal ones too
-        let all: Vec<(&Place, Vec<String>)> = a.others.iter().map(|p| (p, whole_name(&p.id).into_iter().chain(whole_name(p.name())).collect())).collect();
-        for p in a.others.iter().filter(|p| !p.base && a.whose(p) == Whose::Customers) {
-            let mut name = whole_name(&p.id);
-            if name.is_empty() {
-                name = whole_name(p.name());
-            }
+        let all: Vec<(&Place, Vec<String>)> = a.others.iter().map(|p| (p, whole_name(&p.id))).collect();
+        for (p, name) in all.iter().filter(|(p, _)| a.whose(p) == Whose::Customers) {
             let within = |ws: &[String]| name.iter().all(|w| ws.contains(w));
-            if name.is_empty() || (name.len() == 1 && name[0].chars().count() < 3) || within(&here) || all.iter().any(|(q, ws)| q.id != p.id && within(ws)) {
+            if name.concat().chars().count() < 3 || within(&here) || all.iter().any(|(q, ws)| q.id != p.id && within(ws)) {
                 continue;
             }
             let theirs = |table: &str| {
                 let parts: Vec<Vec<String>> = table.split(['.', '/', ':']).map(lower).collect();
-                let starts = |ws: &Vec<String>| ws.starts_with(&name) || (name.len() > 1 && ws.first() == Some(&name.concat()));
+                let starts = |ws: &Vec<String>| ws.starts_with(name) || (name.len() > 1 && ws.first() == Some(&name.concat()));
                 parts.iter().any(starts) && !parts.iter().flatten().any(|w| here.contains(w))
             };
             let found: Vec<&str> = self.own.iter().filter(|t| t.source.as_ref().is_some_and(|s| theirs(&s.table))).map(|t| t.name.as_str()).collect();
@@ -1362,7 +1313,7 @@ impl<'a> Steps<'a> {
             let tables = n.tables_left();
             let ops: Vec<Json> = if missing.is_empty() && !self.ont.sources.is_empty() {
                 // the systems are here, and tables it writes out are on no entity
-                let from = if self.ont.sources.len() == 1 { self.ont.sources.keys().next().cloned().unwrap_or_default() } else { "<its source>".into() };
+                let from = self.the_source(&[]);
                 tables.iter().take(IN_CALL).map(|t| json!({ "op": "set_source", "type": "<the entity its rows are>", "connection": from, "table": t })).collect()
             } else if missing.is_empty() {
                 vec![json!({ "op": "add_source", "connection": "<a short name>", "kind": "<bigquery, google_sheets, …>", "status": "proposed" })]
@@ -1397,7 +1348,7 @@ impl<'a> Steps<'a> {
         for e in self.left("connect_tables", words_of.into_iter().chain(other).collect()) {
             let named = written.get(e).and_then(|n| n.tables.first().cloned());
             let table = named.clone().unwrap_or_else(|| "<the table>".into());
-            let connection = if self.ont.sources.len() == 1 { self.ont.sources.keys().next().cloned().unwrap_or_default() } else { "<its source>".into() };
+            let connection = self.the_source(&[]);
             // read out of words, so a person says it is the one
             let ask = match &named {
                 Some(t) => format!("Are the rows of {} in {}?", e, t),
@@ -1422,8 +1373,8 @@ impl<'a> Steps<'a> {
         if self.systems_said(&bare) || self.named_in_words() {
             return;
         }
-        let connection = idle.first().map(|s| s.to_string()).or_else(|| (self.ont.sources.len() == 1).then(|| self.ont.sources.keys().next().cloned()).flatten()).unwrap_or_else(|| "<its source>".into());
-        let named_systems = self.around.said.answer("systems").is_some_and(|a| !says_none(&a.text) && !is_ready(&a.text, &["Nothing yet"]));
+        let connection = self.the_source(&idle);
+        let named_systems = self.around.said.answer("systems").is_some_and(|a| !says_none(&a.text));
         if !bare.is_empty() && (!self.ont.sources.is_empty() || named_systems || bare.len() >= 3) {
             let ops: Vec<Json> = bare.iter().take(IN_CALL).map(|n| json!({ "op": "set_source", "type": n, "connection": connection, "table": "<the table they name>" })).collect();
             let why = format!("Nothing says where {} rows are, so no question about {} can be answered", if bare.len() == 1 { "its" } else { "their" }, if bare.len() == 1 { "it" } else { "them" });
@@ -1445,8 +1396,7 @@ impl<'a> Steps<'a> {
     fn systems_said(&mut self, bare: &[&str]) -> bool {
         let Some(x) = self.around.said.answer("systems").filter(|_| self.ont.sources.is_empty() && !self.quiet("connect_tables")) else { return false };
         // the ready answers name three warehouses as examples, and say none
-        let ready = ready_in("systems", &x.text);
-        let said: String = x.text.split(';').filter(|p| !ready.iter().any(|r| plain(r) == plain(p))).collect::<Vec<_>>().join("; ");
+        let said: String = parts("systems", &x.text).into_iter().map(|(_, own)| own).filter(|own| !own.is_empty()).collect::<Vec<_>>().join("; ");
         let mut found = crate::source_notes::systems_in(&said);
         let mut seen: HashSet<String> = HashSet::new();
         found.retain(|(_, k)| seen.insert(k.clone()));
@@ -1650,7 +1600,7 @@ impl<'a> Steps<'a> {
         // each shape's fields, the ones that tell it apart, and the words of its name
         type Shape<'t> = (&'t TypeDef, HashSet<String>, HashSet<String>, Vec<String>);
         let theirs: Vec<Shape> = shapes.iter().map(|t| (*t, fields(t), telling(t), words(&t.name))).collect();
-        let mine = own_words(self.space(), &self.ont.manifest.name);
+        let mine = own_words(self.space());
         let mut found: Vec<(&str, &str, usize, usize)> = Vec::new();
         for t in self.own.iter().filter(|t| t.parent.is_none() && t.extends.is_none()).take(400) {
             if self.around.said.aside("shared_shape", &t.name) {
@@ -1679,10 +1629,23 @@ impl<'a> Steps<'a> {
         self.add("shared_shape", &names, 50, if found.len() == 1 { format!("Say {} is a kind of {}", n, s) } else { format!("Link {} to the shared shapes they fit", ticked(&names)) }, format!("{} has {} of {}'s {} fields: as a kind of it, it gets the shape's words, links and rules too", n, same, s, of), Some(format!("Is {} your own {}?", n, s)), patch(self.space(), ops), go("Look at it", entity_page(n)));
     }
 
+    /// The source a call names: the only one of `these`, else the only one there is, else a blank to ask about.
+    fn the_source(&self, these: &[&str]) -> String {
+        let all: Vec<&str> = self.ont.sources.keys().map(String::as_str).collect();
+        match (these, all.as_slice()) {
+            ([one], _) | (_, [one]) => one.to_string(),
+            _ => "<its source>".into(),
+        }
+    }
+
     /// Results typed in as rows, where a source or another MCP gives them fresh.
     fn typed_in(&mut self) {
-        let from: Option<(&String, bool)> = self.ont.sources.iter().find(|(_, s)| crate::mcp_source::is_mcp(s)).map(|(k, _)| (k, true)).or_else(|| self.ont.sources.keys().next().map(|k| (k, false)));
-        let Some((from, mcp)) = from else { return };
+        if self.ont.sources.is_empty() {
+            return;
+        }
+        let tools: Vec<&str> = self.ont.sources.iter().filter(|(_, s)| crate::mcp_source::is_mcp(s)).map(|(k, _)| k.as_str()).collect();
+        let from = self.the_source(&tools);
+        let mcp = tools.contains(&from.as_str());
         let typed = |t: &TypeDef| -> bool {
             // what somebody sets (a target, a budget) is typed in by nature
             if t.source.is_some() || t.rows_of.is_some() || t.instances.len() < 3 || words(&t.name).iter().any(|w| ["target", "goal", "budget", "plan", "quota", "forecast", "price", "rate"].contains(&w.as_str())) {
@@ -1698,7 +1661,8 @@ impl<'a> Steps<'a> {
             return;
         }
         let ops: Vec<Json> = names.iter().take(IN_CALL).map(|n| if mcp { json!({ "op": "set_source", "type": n, "connection": from, "tool": "<the tool that gives them>" }) } else { json!({ "op": "set_source", "type": n, "connection": from, "table": "<the table they come from>" }) }).collect();
-        self.add("typed_results", &names, 46, format!("Read {} from where {} from", ticked(&names), if names.len() == 1 { "it comes" } else { "they come" }), format!("The numbers were typed in, so each new one has to be typed too; if they come from {}, it can say where to read them each time", from), Some(format!("Where do the numbers in {} come from: {}, or somewhere else?", ticked(&names), from)), patch_like(self.space(), ops, &names), go("Look at it", entity_page(names[0])));
+        let said = if from.starts_with('<') { "one of your sources" } else { from.as_str() };
+        self.add("typed_results", &names, 46, format!("Read {} from where {} from", ticked(&names), if names.len() == 1 { "it comes" } else { "they come" }), format!("The numbers were typed in, so each new one has to be typed too; if they come from {}, it can say where to read them each time", said), Some(format!("Where do the numbers in {} come from: {}, or somewhere else?", ticked(&names), said)), patch_like(self.space(), ops, &names), go("Look at it", entity_page(names[0])));
     }
 
     /// Tables are connected and nothing is defined to answer with.

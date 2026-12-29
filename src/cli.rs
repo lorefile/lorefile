@@ -3374,6 +3374,11 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 let line: Vec<String> = r.iter().enumerate().map(|(i, c)| format!("{:<w$}", c, w = widths[i])).collect();
                 println!("{}", line.join("  ").trim_end());
             }
+            // said here too, as where one is made: a token of an older version carries it as well
+            let owners: Vec<&str> = list.iter().filter(|t| t.level == tokens::Level::Direct && t.spaces.is_none() && t.person.is_none() && t.kind.is_none()).map(|t| t.name.as_str()).collect();
+            if !owners.is_empty() {
+                println!("\n{}: {}", owners.join(", "), DIRECT_IS_OWNER);
+            }
         }
         TokenCmd::Revoke { name } => {
             // a customer key or a key-making key revoked here is a line in the team's log and an event, as one made here is

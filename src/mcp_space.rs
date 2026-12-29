@@ -272,7 +272,7 @@ impl Hub<'_> {
         let one = self.only.is_some();
         let near = crate::advice::around(self.reg, id, &|i| !one && self.may_open(i), self.voice(id));
         // one that isn't made yet, maybe under a name that is taken: nothing said of that one
-        near.map(|a| crate::advice::unanswered_in(&crate::advice::Around { said: Default::default(), marked: false, customer_key: false, is_base: false, ..a })).unwrap_or_else(crate::advice::questions)
+        near.map(|a| crate::advice::unanswered_in(&crate::advice::Around { said: Default::default(), marked: false, customer_key: false, is_base: false, shares_base: false, ..a })).unwrap_or_else(crate::advice::questions)
     }
 
     /// Whose word this caller's is in `space`: a person's by their own access, for a space an app or token was given; an
@@ -283,7 +283,7 @@ impl Hub<'_> {
             Some(h) => h.voice(space),
             None if self.about.owner => crate::advice::Voice::owner(""),
             // a server of one space, or a library session: it says what it says of that one
-            None => crate::advice::Voice { id: "one".into(), edits: self.can_propose, ..Default::default() },
+            None => crate::advice::Voice { id: "(one)".into(), edits: self.can_propose, ..Default::default() },
         };
         v.name = name;
         v.owner = v.owner && self.only.is_none();
@@ -355,6 +355,9 @@ impl Hub<'_> {
         let done = self.with_space_release(space, false, Some(space.to_string()), "needs_you", ReleaseAsk::default(), around, |srv| {
             let mut j = json!({ "ok": true, "kept": op, "note": "Kept beside the space: it changes no definition and needs no publish" });
             if let Some(a) = srv.around.as_ref().and_then(|a| a.advice.as_ref()) {
+                if let Some(unread) = a.said.unread().filter(|_| op == "setup_answers") {
+                    j["note"] = json!(format!("{}. {}", j["note"].as_str().unwrap_or(""), unread));
+                }
                 let diags = crate::validate::validate(srv.ont).diags;
                 let left = crate::advice::unanswered_in(a);
                 if left.as_array().is_some_and(|l| !l.is_empty()) && crate::advice::asks(srv.ont, a) {

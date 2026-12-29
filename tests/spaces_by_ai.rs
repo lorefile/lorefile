@@ -182,6 +182,14 @@ fn save(addr: SocketAddr, bearer: &str, tool: &str, args: Json) -> Json {
     serde_json::from_str(&t).unwrap_or_else(|_| panic!("not JSON: {}", t))
 }
 
+/// What this person answered about a space: whose it is comes only from this, a mark or a customer key.
+fn says(b: &Browser, space: &str, answers: Json) {
+    b.ok(&format!("/s/{}/api/next-steps/answers", space), json!({ "answers": answers }));
+}
+
+const OURS: &str = "Our own business, for our team only";
+const ONE_CUSTOMER: &str = "One customer's data and numbers";
+
 /// The names of the tools a connection is offered.
 fn tools(addr: SocketAddr, bearer: &str) -> Vec<Json> {
     mcp(addr, bearer, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]["tools"].as_array().unwrap().clone()
@@ -346,8 +354,9 @@ fn a_list_of_sources_saved_as_a_note_is_told_to_be_sources() {
     assert!(!s.to_string().contains("W199"), "{:#}", s);
 }
 
-/// Item 7: a contact in a client's space, where the internal one keeps contacts already. The step names it, one call
-/// moves it (kept for a person), and the page's Move puts its row in the entity that is there, on the mover's branch.
+/// Item 7: a contact in a client's space, where the team's own keeps contacts already (somebody who decides said which is
+/// which). The step names it, one call moves it (kept for a person), and the page's Move puts its row in the entity that is
+/// there, on the mover's branch.
 #[test]
 fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
     if !has_git() {
@@ -356,11 +365,14 @@ fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
     let a = acme("contact");
     let addr = a.server.addr();
     let gpt = a.priya.chatgpt();
+    says(&a.priya, "acme-internal", json!({ "purpose": OURS }));
+    says(&a.priya, "client-globex", json!({ "readers": "Both" }));
+    says(&a.priya, "client-initech", json!({ "purpose": "One customer's data and numbers; Initech, a shop" }));
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "Who we talk to", "ops": [
         { "op": "add_type", "name": "Contact", "description": "Somebody at Globex.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." }, "role": { "type": "string", "description": "Their job." } } },
         { "op": "set_row", "type": "Contact", "key": "gx-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } } ] }));
     let st = step(&s, "belongs_elsewhere:Contact");
-    assert!(st["title"].as_str().unwrap().contains("Add Contact to acme-internal"), "{:#}", st);
+    assert_eq!((st["title"].as_str(), st["ask"].as_str()), (Some("Move Contact to acme-internal"), Some("Contact looks like your team's own notes. Shall I move it to acme-internal?")), "{:#}", st);
     assert_eq!((st["call"]["args"]["op"].as_str(), st["call"]["args"]["to"].as_str()), (Some("move"), Some("acme-internal")), "{:#}", st);
     // the owner decides who hears a space is internal: Priya's AI is not told that word
     assert!(!st["why"].as_str().unwrap().contains("is internal"), "{:#}", st);
@@ -385,7 +397,10 @@ fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "Who we talk to", "ops": [
         { "op": "add_type", "name": "Contact", "description": "Somebody at Initech.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." } } },
         { "op": "set_row", "type": "Contact", "key": "in-1", "set": { "name": "Someone else" } } ] }));
-    assert_eq!(step(&s, "belongs_elsewhere:Contact")["call"]["args"]["op"], "set_row", "{:#}", s["next_steps"]);
+    // and no write is offered beside that: what differs, a question, and a call that reads (the re-check's second Blocker)
+    let st = step(&s, "belongs_elsewhere:Contact");
+    assert_eq!(st["call"], json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } }), "{:#}", st);
+    assert!(st["why"].as_str().unwrap().contains("both have a row in-1") && st["ask"].as_str().unwrap().ends_with('?'), "{:#}", st);
     let (st, no) = a.priya.send("POST", "/s/client-initech/api/structure/move", Some(&json!({ "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal" })));
     assert!(st >= 400 && no.to_string().contains("both have a row in-1"), "{} {}", st, no);
 }
@@ -486,6 +501,8 @@ fn a_save_returns_at_most_three_steps_each_with_its_call() {
     let addr = a.server.addr();
     let gpt = a.priya.chatgpt();
     let ty = |n: &str| json!({ "op": "add_type", "name": n, "description": format!("One {}.", n), "properties": { "note_text": { "type": "string", "description": "What was said." }, "day": { "type": "date", "description": "The day." } } });
+    says(&a.priya, "acme-internal", json!({ "purpose": OURS }));
+    says(&a.priya, "client-globex", json!({ "purpose": ONE_CUSTOMER }));
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "All of it", "ops": [ty("CallNote"), ty("AdSpend"), ty("Visit"), ty("Basket")] }));
     let steps = s["next_steps"].as_array().unwrap();
     assert_eq!(steps.len(), 3, "{:#}", s["next_steps"]);
@@ -493,6 +510,9 @@ fn a_save_returns_at_most_three_steps_each_with_its_call() {
         assert!(!x["why"].as_str().unwrap().is_empty() && x["call"]["tool"].is_string() && x["call"]["args"]["space"].is_string(), "{:#}", x);
     }
     // what is left is counted where the whole list is asked for
+    save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "One more", "ops": [
+        { "op": "add_type", "name": "SourceAudit", "description": "What is connected.", "properties": { "connections": { "type": "string", "description": "What is connected." }, "destination_dataset": { "type": "string", "description": "Where it lands." }, "audit_id": { "type": "string", "key": true, "description": "Its number." } } },
+        { "op": "set_row", "type": "SourceAudit", "key": "a-1", "set": { "connections": "Shopify and Meta Ads", "destination_dataset": "globex_dw in BigQuery" } } ] }));
     let n = save(addr, &gpt, "needs_you", json!({ "space": "client-globex" }));
     assert_eq!((n["next_steps"].as_array().unwrap().len(), n["next_steps_more"].as_u64()), (3, Some(1)), "{:#}", n);
 }
@@ -576,9 +596,12 @@ fn one_more_customer_is_asked_what_it_shares_with_the_others() {
     assert!(!a.dir.join("client-umbrella").exists(), "asked before it is made");
     let made = save(addr, &gpt, "make_space", json!({ "name": "client-umbrella", "description": "Clinics.", "builds_on": [] }));
     assert_eq!(made["made"], "client-umbrella", "{:#}", made);
-    // what stays inside has a place already, and the question names it to whoever opens it (its mark is the owner's to tell)
-    let q = made["ask_first"].as_array().unwrap().iter().find(|q| q["id"] == "internal").unwrap_or_else(|| panic!("{:#}", made));
-    assert!(q["why"].as_str().unwrap().contains("acme-internal") && !q["why"].as_str().unwrap().contains("is internal"), "{:#}", q);
+    // what stays inside has a place already: Priya's AI is told it once somebody said so (its mark is the owner's to tell)
+    let q = |made: &Json| made["ask_first"].as_array().unwrap().iter().find(|q| q["id"] == "internal").unwrap_or_else(|| panic!("{:#}", made))["why"].as_str().unwrap().to_string();
+    assert!(!q(&made).contains("acme-internal"), "{:#}", made);
+    says(&a.priya, "acme-internal", json!({ "purpose": OURS }));
+    let made = save(addr, &gpt, "make_space", json!({ "name": "client-tyrell", "builds_on": [] }));
+    assert!(q(&made).contains("those go to acme-internal, your team's own space"), "{:#}", made);
     // an owner's AI hears it is internal; nobody else's hears the name of a space they can't open
     let made = save(addr, AGENT, "make_space", json!({ "name": "client-stark", "builds_on": [] }));
     assert!(made["ask_first"].to_string().contains("which is internal: no customer key ever reads it"), "{:#}", made);
@@ -661,10 +684,12 @@ fn notes_about_a_customer_are_rows_of_what_keeps_them() {
     let a = acme("rows");
     let addr = a.server.addr();
     let gpt = a.priya.chatgpt();
+    says(&a.priya, "acme-internal", json!({ "purpose": OURS }));
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "acme-internal", "reason": "Who we met", "op": "add_type", "name": "GlobexContact", "description": "Maya Ortiz runs growth at Globex.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." } } }));
     let st = step(&s, "rows_of_another:GlobexContact");
     assert_eq!((st["call"]["args"]["ops"][0]["op"].as_str(), st["call"]["args"]["ops"][0]["type"].as_str()), (Some("set_row"), Some("Contact")), "{:#}", st);
-    assert!(s["note"].as_str().unwrap().contains("not done yet, and it needs no answer from the user"), "{:#}", s);
+    // its call leaves the row's own words open: they are filled in, never sent as they are
+    assert!(s["note"].as_str().unwrap().contains("not done yet: put what GlobexContact says in rows of Contact. Fill in what its call"), "{:#}", s);
     let id = s["queued"].as_str().unwrap();
     let r = save(addr, &gpt, "propose_patch", json!({ "space": "acme-internal", "reason": "Who we met", "replaces": id, "whole": true, "ops": [{ "op": "set_row", "type": "Contact", "key": "gx-1", "set": { "name": "Maya Ortiz" } }] }));
     assert!(r["note"].as_str().unwrap().contains("GlobexContact is not in it any more"), "{:#}", r);
@@ -812,7 +837,7 @@ fn a_correction_counts_the_warnings_the_page_does() {
     let publish = a.priya.get("/s/client-globex/api/draft/saves");
     assert!(publish["to_fix"]["words"].to_string().contains("1 entity lists where data lives as notes: SourceAudit"), "{:#}", publish);
     let whole = a.priya.get("/s/client-globex/api/draft/all").to_string();
-    assert!(whole.contains(r#""name":"SourceAudit","says":"1 row written""#) || whole.contains(r#""says":"1 row written""#), "{}", whole);
+    assert!(whole.contains(r#""name":"SourceAudit","says":"1 row added""#) || whole.contains(r#""says":"1 row added""#), "{}", whole);
 }
 
 /// Where every change needs a second person's yes, no AI makes a space, as nobody does on the page: AI apps read a new space
@@ -845,7 +870,7 @@ fn files_sent_together_come_back_as_the_same_list() {
     let l = &j["changelist"];
     assert_eq!((l["title"].as_str(), l["line"].as_str()), (Some("Globex's shops"), Some("1 source · 2 entities · 1 table connected")), "{:#}", j);
     assert_eq!((l["sources"][0]["tables"][0]["table"].as_str(), l["sources"][0]["tables"][0]["entity"].as_str()), (Some("ops.shops"), Some("Shop")), "{:#}", l);
-    assert_eq!((l["groups"][0]["items"][0]["name"].as_str(), l["groups"][0]["items"][0]["says"].as_str()), (Some("ShopNote"), Some("1 row written")), "{:#}", l);
+    assert_eq!((l["groups"][0]["items"][0]["name"].as_str(), l["groups"][0]["items"][0]["says"].as_str()), (Some("ShopNote"), Some("1 row added")), "{:#}", l);
 }
 
 // ---------------------------------------------------------------------------
@@ -998,6 +1023,14 @@ fn a_correction_names_the_rows_fields_and_tables_it_leaves_out() {
     let first = save(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "What it cost", "ops": [source, ty, { "op": "set_source", "type": "AdSpend", "connection": "globex_ads", "table": "ads.insights" }] }));
     let (t, bad) = call(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "What it cost", "replaces": first["queued"], "ops": [source, ty] }));
     assert!(bad && t.contains("AdSpend's table"), "{}", t);
+    // a key of several fields: each row left out is named by all of them, and none is hidden by one of the same day
+    let day = json!({ "op": "add_type", "name": "DaySpend", "description": "One day of one campaign.", "properties": { "day": { "type": "string", "key": true, "description": "The day." }, "campaign": { "type": "string", "key": true, "description": "Which one." }, "spend": { "type": "number", "unit": "USD", "description": "What it cost." } } });
+    let on = |key: &str| json!({ "op": "set_row", "type": "DaySpend", "key": key, "set": { "spend": 5 } });
+    let days = save(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "What it cost", "ops": [day, on("2026-12-01|brand"), on("2026-12-01|shop"), on("2026-12-02|brand")] }));
+    let less = |whole: bool| json!({ "space": "client-initech", "reason": "What it cost", "replaces": days["queued"], "whole": whole, "ops": [day, on("2026-12-01|shop"), on("2026-12-02|brand")] });
+    let (t, bad) = call(addr, &gpt, "propose_patch", less(false));
+    assert!(bad && t.contains("DaySpend row 2026-12-01, brand") && !t.contains("2026-12-01, shop"), "{}", t);
+    assert!(save(addr, &gpt, "propose_patch", less(true))["lost"].to_string().contains("DaySpend row 2026-12-01, brand"));
     // sent again with every part of it, nothing is asked
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "What it cost", "replaces": first["queued"], "ops": [source, ty, { "op": "set_source", "type": "AdSpend", "connection": "globex_ads", "table": "ads.insights_daily" }] }));
     assert!(s.get("lost").is_none(), "{:#}", s);
@@ -1072,6 +1105,86 @@ fn another_customers_space_is_never_offered_for_what_stays_inside() {
             }
         }
     }
+}
+
+/// The owner's three failures (what started 0.4.38), as they were: nothing marked, no question answered, the customers' spaces
+/// on one shared base. For the owner's own AI and an Editor's: the space is made; connections saved as notes are caught; and
+/// call notes where the customer reads them are asked about, with no place guessed, whatever the spaces are called.
+#[test]
+fn the_owners_three_failures_are_caught_with_nothing_said() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("three-failures");
+    let addr = a.server.addr();
+    a.dana.ok("/api/workspace/spaces/acme-internal/internal", json!({ "on": false }));
+    for id in ["client-globex", "client-initech"] {
+        commit(&a.dir.join(id), "ontology.yaml", &format!("name: {} internal\nformat: 5\nuses:\n  - space: acme-base\n", id));
+    }
+    for (n, (who, owner)) in [(AGENT.to_string(), true), (a.priya.chatgpt(), false)].into_iter().enumerate() {
+        // 1: the space is made, and a question comes first
+        let id = format!("client-hooli{}", n);
+        let made = save(addr, &who, "make_space", json!({ "name": id, "builds_on": ["acme-base"] }));
+        assert!(made["made"] == json!(id) && made["ask_first"].as_array().is_some_and(|q| q.len() == 5), "{:#}", made);
+        // 2: what is connected, as a note
+        let s = save(addr, &who, "propose_patch", json!({ "space": id, "reason": "What is connected", "ops": [
+            { "op": "add_type", "name": "SourceAudit", "description": "What was connected.", "properties": { "audit_id": { "type": "string", "key": true, "description": "Its number." }, "connections": { "type": "string", "description": "What is connected." }, "destination_dataset": { "type": "string", "description": "Where it lands." } } },
+            { "op": "set_row", "type": "SourceAudit", "key": "a-1", "set": { "connections": "Shopify and Meta Ads", "destination_dataset": "hooli_dw in BigQuery" } } ] }));
+        assert!(s["diagnostics"].to_string().contains("W199") || s["warnings_added"].to_string().contains("W199"), "{:#}", s);
+        assert!(step(&s, "notes_as_sources")["call"].to_string().contains("add_source"), "{:#}", s);
+        // 3: call notes where the customer reads them
+        let s = save(addr, &who, "propose_patch", json!({ "space": id, "reason": "What they said", "ops": [
+            { "op": "add_type", "name": "CallNote", "description": "One call.", "properties": { "note_id": { "type": "string", "key": true, "description": "Its number." }, "words": { "type": "string", "description": "What was said." } } },
+            { "op": "set_row", "type": "CallNote", "key": "n-1", "set": { "words": "They may leave in spring" } } ] }));
+        let st = step(&s, "belongs_elsewhere:CallNote");
+        assert!(st["ask"].as_str().unwrap().starts_with(&format!("CallNote looks like your team's own notes. Will the customer read {}? If so, which of your spaces keeps them", id)), "{:#}", st);
+        assert!(!st.to_string().contains("acme-internal") && !st.to_string().contains("client-initech") && st["call"]["args"].get("to").is_none(), "no place is guessed: {:#}", st);
+        assert_eq!(st["call"]["tool"] == "make_space", owner, "{:#}", st);
+        assert!(s["note"].as_str().unwrap().contains("ask the user"), "{:#}", s);
+    }
+}
+
+/// Re-check D1 and security's R1: an Editor of one customer's space alone calls it "Globex internal". Nobody is sent there:
+/// an Editor of every space is asked, and the owner is sent to the space they marked.
+#[test]
+fn a_customer_who_calls_its_space_internal_gets_nobodys_notes() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("renamed");
+    let addr = a.server.addr();
+    a.dana.ok("/api/spaces", json!({ "name": "zeta", "description": "Acme.", "internal": true }));
+    a.dana.ok("/api/spaces", json!({ "name": "globex" }));
+    a.dana.ok("/api/workspace/spaces/acme-internal/internal", json!({ "on": false }));
+    commit(&a.dir.join("globex"), "types/contact.yaml", &CONTACT.replace("in-1", "gx-1"));
+    commit(&a.dir.join("client-initech"), "ontology.yaml", "name: client-initech\nformat: 5\nuses:\n  - space: acme-base\n");
+    // its own Editor publishes a new name for it
+    commit(&a.dir.join("globex"), "ontology.yaml", "name: Globex internal\nformat: 5\ndescription: Internal, for our own team only.\nuses:\n  - space: acme-base\n");
+    let contact = json!([{ "op": "add_type", "name": "Contact", "description": "Somebody at Initech.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." } } }, { "op": "set_row", "type": "Contact", "key": "it-1", "set": { "name": "Ana Ruiz" } }]);
+    let s = save(addr, &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-initech", "reason": "Who we talk to", "ops": contact }));
+    let st = step(&s, "belongs_elsewhere:Contact");
+    assert!(st["ask"].as_str().unwrap().ends_with("which of your spaces keeps them?") && st["call"].is_null(), "{:#}", st);
+    assert!(!s["next_steps"].to_string().contains("globex") && !s["next_steps"].to_string().contains("zeta"), "{:#}", s["next_steps"]);
+    let s = save(addr, AGENT, "propose_patch", json!({ "space": "client-initech", "reason": "Who we talk to", "ops": contact }));
+    assert!(!s["next_steps"].to_string().contains("globex"), "{:#}", s["next_steps"]);
+    assert_eq!(step(&s, "belongs_elsewhere:Contact")["call"]["args"].get("to"), Some(&json!("zeta")), "{:#}", s["next_steps"]);
+    // nothing marked: the owner is asked too
+    a.dana.ok("/api/workspace/spaces/zeta/internal", json!({ "on": false }));
+    let n = save(addr, AGENT, "needs_you", json!({ "space": "client-initech" }));
+    assert!(!n["next_steps"].to_string().contains("globex") && step(&n, "belongs_elsewhere:Contact")["call"]["args"].get("to").is_none(), "{:#}", n["next_steps"]);
+}
+
+/// Re-check D5: an answer Lorefile can read nothing from is kept, and whoever sent it is told, with the words to send.
+#[test]
+fn an_answer_nothing_can_be_read_from_says_so() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("unread");
+    let (addr, gpt) = (a.server.addr(), a.priya.chatgpt());
+    let answer = |t: &str| save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "op": "setup_answers", "answers": { "purpose": t } }))["note"].as_str().unwrap().to_string();
+    assert!(answer("The Globex account").contains(&format!("such as \"{}: …\"", ONE_CUSTOMER)));
+    assert!(!answer("One customer's data and numbers; Globex, a retailer").contains("can't tell"));
 }
 
 /// B2, B5, B8: another person's words are never the reader's own, what must stay with the team is shown to whoever opens

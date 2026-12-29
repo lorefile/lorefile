@@ -1520,6 +1520,9 @@ impl<'a> Server<'a> {
         // what is still there in what it changed is said where an agent looks first (0.4.15 review)
         if !out.still_open.is_empty() {
             note = format!("{}; {} already in what you changed {} still there (`still_open`): fix {} before you tell the user it is done", note.trim_end_matches('.'), plural_warnings(out.still_open.len()), if out.still_open.len() == 1 { "is" } else { "are" }, if out.still_open.len() == 1 { "it" } else { "them" });
+        } else if let Some(w) = crate::advice::next_words(&out.next_steps).filter(|_| out.ok) {
+            // and what comes next, as a save to a person's branch says it
+            note = format!("{}; {}", note.trim_end_matches('.'), w);
         }
         let mut j = out.to_json();
         if !summary.is_empty() {
@@ -1859,7 +1862,6 @@ impl<'a> Server<'a> {
     /// it, plus this save, as any save. Errors commit nothing. `corrects`: the save of theirs this one corrects.
     /// Two saves at once: the second is checked again on the first and saved after it; if the branch moved
     /// twice under it, nothing is made and the answer says to send it again. Returns the outcome and the save's id.
-    #[allow(clippy::too_many_arguments)] // one call per kind of save; a struct would only rename them
     #[allow(clippy::too_many_arguments)] // the files, what goes, and what is said of them
     fn to_branch(&self, m: &MineCtx<'_>, files: &[(String, String)], gone: &[String], summary: &str, reason: &str, label: Option<(&str, &str)>, corrects: Option<&str>, trailers: &str) -> (Outcome, Option<String>) {
         let cfg = EditConfig { allow: true, commit: true, ..self.edit };

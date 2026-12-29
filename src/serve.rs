@@ -1815,7 +1815,7 @@ fn page_voice(req: &Asked, ctx: &Ctx, space: &str) -> crate::advice::Voice {
     let named = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
     let (id, name) = match &named {
         Some(n) => (draft_key(req, &crate::trust::by_words(Some(n), "page")), crate::trust::who_said(n)),
-        None if owner => ("owner".to_string(), "the owner".to_string()),
+        None if owner => (crate::advice::OWNER.to_string(), "the owner".to_string()),
         None => (String::new(), "a person".to_string()),
     };
     voice_of(&reach, owner, true, id, name, space)
@@ -8640,7 +8640,7 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     let own = if mine.is_some() || matches!(who, Caller::Owner) { Reach { cap: None, ..reached.clone() } } else { reached.clone() };
     let me = match (&mine, who) {
         (Some(m), _) => m.id.clone(),
-        (None, Caller::Owner) => "owner".to_string(),
+        (None, Caller::Owner) => crate::advice::OWNER.to_string(),
         _ => format!("ai {}", via),
     };
     // an app's caller whose access the app didn't say decides nothing for the others
