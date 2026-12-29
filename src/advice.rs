@@ -21,7 +21,7 @@ use crate::validate::{live, Diag};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value as Json};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -984,13 +984,15 @@ pub fn steps(ont: &Ontology, diags: &[Diag], around: &Around, wrote: &Wrote) -> 
     // only the space's own, in use and never private: a step names nothing its caller may not read
     let own: Vec<&TypeDef> = ont.types.values().filter(|t| live(t) && !t.file.starts_with("uses/") && !set.is_private(Kind::Entity, &t.name)).collect();
     let touched = &wrote.entities;
-    let mut s = Steps { ont, around, touched, more: wrote.more, here: around.here(&ont.manifest.name), hidden: set, own, out: Vec::new() };
+    let names = own.iter().map(|t| t.name.as_str()).collect();
+    let mut s = Steps { ont, around, touched, more: wrote.more, here: around.here(&ont.manifest.name), hidden: set, own, names, out: Vec::new() };
     s.where_it_belongs();
     s.rows_of_another();
     s.keep_inside();
     s.ask_first();
-    s.notes(diags);
-    s.tables();
+    let notes = crate::source_notes::all(ont);
+    s.notes(&notes, diags);
+    s.tables(&notes);
     s.keys(diags);
     s.stand_ins();
     s.twice(diags);
@@ -1022,6 +1024,8 @@ struct Steps<'a> {
     /// What is private here.
     hidden: PrivateSet,
     own: Vec<&'a TypeDef>,
+    /// The names of `own`, to look one up at once.
+    names: HashSet<&'a str>,
     out: Vec<Step>,
 }
 
@@ -1326,19 +1330,17 @@ impl<'a> Steps<'a> {
 
     /// Where data lives, saved as a note (W199, W173); once a source or a binding holds every system and every table it
     /// names, the note can go.
-    fn notes(&mut self, diags: &[Diag]) {
-        let notes = crate::source_notes::all(self.ont);
+    fn notes(&mut self, notes: &[crate::source_notes::Note], diags: &[Diag]) {
         let owner = source_prefix(self.space());
         for n in notes.iter().filter(|n| !n.in_words && !self.around.said.aside("notes_as_sources", &n.entity)) {
-            let missing = n.missing(self.ont);
+            let missing = &n.missing;
             let name = [n.entity.as_str()];
             if n.covered {
                 if self.around.said.aside("leftover_audit", &n.entity) {
                     continue;
                 }
                 // a dataset, a folder or an app it names besides: taking it out would lose those, so they are said first
-                let left = n.recorded(self.ont).1;
-                let left: Vec<&str> = left.iter().map(|s| s.as_str()).collect();
+                let left: Vec<&str> = n.left.iter().map(|s| s.as_str()).collect();
                 let (why, ask) = if left.is_empty() {
                     (format!("Every system and table {} names is in your sources and on your entities now, so it says them a second time, and the two can drift apart", n.entity), format!("Is there anything in {} that the sources don't say yet? If not, shall I take it out?", n.entity))
                 } else {
@@ -1357,7 +1359,7 @@ impl<'a> Steps<'a> {
                 );
                 continue;
             }
-            let tables = n.tables_left(self.ont);
+            let tables = n.tables_left();
             let ops: Vec<Json> = if missing.is_empty() && !self.ont.sources.is_empty() {
                 // the systems are here, and tables it writes out are on no entity
                 let from = if self.ont.sources.len() == 1 { self.ont.sources.keys().next().cloned().unwrap_or_default() } else { "<its source>".into() };
@@ -1390,9 +1392,10 @@ impl<'a> Steps<'a> {
             );
         }
         let words_of: Vec<&str> = notes.iter().filter(|n| n.in_words).map(|n| n.entity.as_str()).collect();
-        let other: Vec<&str> = diags.iter().filter(|d| d.code == "W173").filter_map(|d| d.subject.as_ref()).map(|s| s.name.as_str()).filter(|n| self.own.iter().any(|t| t.name == **n)).collect();
+        let other: Vec<&str> = diags.iter().filter(|d| d.code == "W173").filter_map(|d| d.subject.as_ref()).map(|s| s.name.as_str()).filter(|n| self.names.contains(n)).collect();
+        let written: HashMap<&str, &crate::source_notes::Note> = notes.iter().map(|n| (n.entity.as_str(), n)).collect();
         for e in self.left("connect_tables", words_of.into_iter().chain(other).collect()) {
-            let named = notes.iter().find(|n| n.entity == e).and_then(|n| n.tables.first().cloned());
+            let named = written.get(e).and_then(|n| n.tables.first().cloned());
             let table = named.clone().unwrap_or_else(|| "<the table>".into());
             let connection = if self.ont.sources.len() == 1 { self.ont.sources.keys().next().cloned().unwrap_or_default() } else { "<its source>".into() };
             // read out of words, so a person says it is the one
@@ -1405,13 +1408,13 @@ impl<'a> Steps<'a> {
     }
 
     /// Entities with no table, and sources nothing reads.
-    fn tables(&mut self) {
+    fn tables(&mut self, notes: &[crate::source_notes::Note]) {
         if self.around.is_base {
             return;
         }
         let parents: HashSet<&str> = self.ont.types.values().filter_map(|t| t.parent.as_deref()).collect();
-        let notes: HashSet<String> = crate::source_notes::all(self.ont).into_iter().map(|n| n.entity).collect();
-        let bare: Vec<&str> = self.own.iter().filter(|t| t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds() && t.instances.is_empty() && !parents.contains(t.name.as_str()) && !notes.contains(&t.name) && !context_name(&t.name) && t.own_properties().count() >= 1).map(|t| t.name.as_str()).collect();
+        let notes: HashSet<&str> = notes.iter().map(|n| n.entity.as_str()).collect();
+        let bare: Vec<&str> = self.own.iter().filter(|t| t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds() && t.instances.is_empty() && !parents.contains(t.name.as_str()) && !notes.contains(t.name.as_str()) && !context_name(&t.name) && t.own_properties().count() >= 1).map(|t| t.name.as_str()).collect();
         let bare = self.in_hand(self.left("connect_tables", bare));
         let read: HashSet<&str> = self.ont.types.values().filter_map(|t| t.source.as_ref()).map(|s| s.connection.as_str()).chain(self.ont.types.values().flat_map(|t| t.copies.iter().map(|c| c.connection.as_str()))).chain(self.ont.metrics.values().filter_map(|m| m.source.as_ref()).map(|s| s.connection.as_str())).collect();
         let idle: Vec<&str> = self.ont.sources.iter().filter(|(k, s)| !s.file.starts_with("uses/") && !read.contains(k.as_str()) && !crate::mcp_source::is_mcp(s) && !s.kind.eq_ignore_ascii_case("website")).map(|(k, _)| k.as_str()).collect();
@@ -1469,7 +1472,9 @@ impl<'a> Steps<'a> {
     /// read, so they can be read wrong.
     fn named_in_words(&mut self) -> bool {
         let bound: HashSet<String> = self.ont.types.values().flat_map(|t| t.source.iter().map(|s| &s.table).chain(t.copies.iter().map(|c| &c.table))).map(|s| s.trim().to_lowercase()).chain(self.ont.metrics.values().filter_map(|m| m.source.as_ref()).map(|s| s.table.trim().to_lowercase())).collect();
-        let free = |t: &String| !bound.iter().any(|b| *b == t.to_lowercase() || b.ends_with(&format!(".{}", t.to_lowercase())));
+        // each by its whole name and by every part after a dot, so one look finds it
+        let tails: HashSet<&str> = bound.iter().flat_map(|b| b.match_indices('.').map(|(i, _)| &b[i + 1..]).chain([b.as_str()])).collect();
+        let free = |t: &String| !tails.contains(t.to_lowercase().as_str());
         let read: HashSet<&str> = self.ont.types.values().flat_map(|t| t.source.iter().map(|s| s.connection.as_str()).chain(t.copies.iter().map(|c| c.connection.as_str()))).collect();
         let mut found: Vec<(String, String)> = Vec::new();
         for (name, s) in self.ont.sources.iter().filter(|(_, s)| !s.file.starts_with("uses/") && !crate::mcp_source::is_mcp(s) && !s.kind.eq_ignore_ascii_case("website")) {
@@ -1491,8 +1496,9 @@ impl<'a> Steps<'a> {
         // an entity with no table whose description writes one out by the entity's own name (`BOOKINGS.APPOINTMENTS` on
         // Appointment), when one database here can hold it
         if let [one] = databases.as_slice() {
+            let mut seen: HashSet<String> = found.iter().map(|(_, t)| t.to_lowercase()).collect();
             for t in self.own.iter().filter(|t| t.source.is_none() && t.sample.is_none() && t.instances.is_empty()) {
-                if let Some(x) = crate::source_notes::own_table_in(&t.description, &t.name).filter(free).filter(|x| !found.iter().any(|(_, y)| y.eq_ignore_ascii_case(x))) {
+                if let Some(x) = crate::source_notes::own_table_in(&t.description, &t.name).filter(free).filter(|x| seen.insert(x.to_lowercase())) {
                     found.push(((*one).clone(), x));
                 }
             }
@@ -1564,7 +1570,8 @@ impl<'a> Steps<'a> {
             .collect();
         let names = self.in_hand(self.left("no_key", found.iter().map(|(n, _)| *n).collect()));
         let Some(first) = names.first().copied() else { return };
-        let tables: Vec<&str> = found.iter().filter(|(n, _)| names.contains(n)).map(|(_, t)| t.as_str()).collect();
+        let these: HashSet<&str> = names.iter().copied().collect();
+        let tables: Vec<&str> = found.iter().filter(|(n, _)| these.contains(n)).map(|(_, t)| t.as_str()).collect();
         let source = self.ont.types.get(first).and_then(|t| t.source.as_ref()).map(|s| s.connection.clone()).unwrap_or_default();
         let kind = self.ont.sources.get(&source).map(|s| s.kind.to_lowercase()).unwrap_or_default();
         let call = if crate::warehouse::DATABASES.contains(&kind.as_str()) {
@@ -1577,13 +1584,9 @@ impl<'a> Steps<'a> {
     }
 
     fn keys(&mut self, diags: &[Diag]) {
-        let named: Vec<&str> = diags.iter().filter(|d| d.code == "W103" || d.code == "W171").filter_map(|d| d.subject.as_ref()).filter_map(|s| self.own.iter().find(|t| t.name == s.name).map(|t| t.name.as_str())).collect();
-        let mut names: Vec<&str> = Vec::new();
-        named.into_iter().for_each(|n| {
-            if !names.contains(&n) {
-                names.push(n)
-            }
-        });
+        let named: Vec<&str> = diags.iter().filter(|d| d.code == "W103" || d.code == "W171").filter_map(|d| d.subject.as_ref()).filter_map(|s| self.names.get(s.name.as_str()).copied()).collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let names: Vec<&str> = named.into_iter().filter(|n| seen.insert(n)).collect();
         let names = self.in_hand(self.left("no_key", names));
         if names.is_empty() {
             return;
@@ -1607,7 +1610,15 @@ impl<'a> Steps<'a> {
 
     /// Two that are probably one (W116).
     fn twice(&mut self, diags: &[Diag]) {
-        let pairs: Vec<(String, String)> = diags.iter().filter(|d| d.code == "W116").filter_map(|d| d.pair.as_ref()).filter_map(|p| Some((p[0].strip_prefix("entity:")?.to_string(), p[1].strip_prefix("entity:")?.to_string()))).filter(|(x, y)| [x, y].iter().all(|n| self.own.iter().any(|t| t.name == **n)) && self.alike(x, y)).collect();
+        let named: Vec<(&str, &str)> = diags.iter().filter(|d| d.code == "W116").filter_map(|d| d.pair.as_ref()).filter_map(|p| Some((p[0].strip_prefix("entity:")?, p[1].strip_prefix("entity:")?))).filter(|(x, y)| self.names.contains(x) && self.names.contains(y)).collect();
+        // each one's own fields once: an entity can be in as many pairs as there are entities
+        let mut own: HashMap<&str, HashSet<String>> = HashMap::new();
+        for n in named.iter().flat_map(|(x, y)| [*x, *y]) {
+            if let Some(t) = self.ont.types.get(n) {
+                own.entry(n).or_insert_with(|| telling(t));
+            }
+        }
+        let pairs: Vec<(String, String)> = named.into_iter().filter(|(x, y)| self.alike(x, y, &own)).map(|(x, y)| (x.to_string(), y.to_string())).collect();
         let more = pairs.len();
         for (b, a) in pairs.into_iter().filter(|(b, a)| !(self.around.said.aside("maybe_one", b) && self.around.said.aside("maybe_one", a))).take(1) {
             let call = patch(self.space(), vec![json!({ "op": "set_retired", "kind": "entity", "name": b, "since": today(), "use": a, "why": format!("The same as {}", a) })]);
@@ -1617,14 +1628,14 @@ impl<'a> Steps<'a> {
     }
 
     /// Whether two entities share more than what everything has: the same table, or most of the fields that are their own.
-    fn alike(&self, x: &str, y: &str) -> bool {
+    fn alike(&self, x: &str, y: &str, own: &HashMap<&str, HashSet<String>>) -> bool {
         let (Some(a), Some(b)) = (self.ont.types.get(x), self.ont.types.get(y)) else { return false };
         let table = |t: &TypeDef| t.source.as_ref().map(|s| (s.connection.to_lowercase(), s.table.trim().to_lowercase())).filter(|(_, t)| !t.is_empty());
         if table(a).is_some() && table(a) == table(b) {
             return true;
         }
-        let (fa, fb) = (telling(a), telling(b));
-        let both = fa.intersection(&fb).count();
+        let (Some(fa), Some(fb)) = (own.get(x), own.get(y)) else { return false };
+        let both = fa.intersection(fb).count();
         both >= 2 && both * 2 >= fa.len().min(fb.len())
     }
 

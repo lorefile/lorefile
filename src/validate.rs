@@ -1586,8 +1586,9 @@ fn modelling_checks(ont: &Ontology, r: &mut Report) {
     shared_shape_names(ont, r);
     catalog_repeats(ont, r);
     // W199 (0.4.38): where data lives, saved as a note. One W173 speaks of already is said once
+    let said: std::collections::HashSet<String> = r.diags.iter().filter(|d| d.code == "W173").filter_map(|d| d.subject.as_ref()).map(|s| s.name.clone()).collect();
     for n in crate::source_notes::all(ont).into_iter().filter(|n| !n.covered) {
-        if !r.diags.iter().any(|d| d.code == "W173" && d.subject.as_ref().is_some_and(|s| s.name == n.entity)) {
+        if !said.contains(&n.entity) {
             r.warn_on("W199", &n.file, ("entity", &n.entity), n.words(ont));
         }
     }

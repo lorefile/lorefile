@@ -723,3 +723,20 @@ fn not_now_on_a_long_step_is_not_now_on_the_rest() {
     a.said.not_now.insert(id, Answer::default());
     assert!(!kinds(&run(&f, &a)).contains(&"connect_tables"));
 }
+
+/// Every save and every `needs_you` works these out, so a large space must not pay for each entity with a look at every
+/// other. 2,500 entities whose descriptions name their tables took 26 seconds here before each name was read once.
+#[test]
+fn a_space_of_2500_entities_is_read_quickly() {
+    let mut files: Vec<(String, String)> = (0..2500).map(|i| (format!("types/t{:04}.yaml", i), format!("entity: Thing{:04}\ndescription: Rows of dataset proj.ads.table_{:04} by day.\nproperties: {{ k_{}: {{ type: string, key: true }}, a_{}: string }}\n", i, i, i, i))).collect();
+    // look-alikes: each is in a pair with every other
+    files.extend((0..150).map(|i| (format!("types/s{:03}.yaml", i), format!("entity: Same{:03}\ndescription: One of many alike.\nproperties: {{ alike_id: {{ type: string, key: true }}, alpha: string, beta: string, gamma: string }}\n", i))));
+    let mut f = vec![GLOBEX, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n")];
+    f.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+    let a = around("client-globex", vec![]);
+    let started = std::time::Instant::now();
+    let s = run(&f, &a);
+    let took = started.elapsed();
+    assert!(s.iter().any(|x| x.kind == "connect_tables"), "{:?}", kinds(&s));
+    assert!(took < std::time::Duration::from_secs(15), "it took {:?}", took);
+}

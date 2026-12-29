@@ -13,7 +13,8 @@
 
 use crate::ontology::Ontology;
 use crate::schema::{SourceDef, TypeDef};
-use std::collections::HashSet;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// What an entity keeps as a note.
@@ -37,6 +38,13 @@ pub struct Note {
     /// Every store and every table it names is in a source or a binding (`recorded`). A second copy is then something to
     /// take out (a next step), never a warning.
     pub covered: bool,
+    /// The stores it names that the space has no source of, as `add_source` takes each (`mcp` needs a `server` too).
+    pub missing: Vec<&'static str>,
+    /// Everything it names, in two lists: what a source or a binding says already, and what nothing else says yet. Each
+    /// store ("BigQuery"), table, dataset or folder and app is in one of them, so a note is only a repeat when the second
+    /// is empty. W199 is over sooner, with every store and table recorded (`covered`): the rest is for a person to read.
+    pub recorded: Vec<String>,
+    pub left: Vec<String>,
 }
 
 /// The rows of an entity that are read to tell whether it is a note. Once it is one, every row is read.
@@ -540,7 +548,7 @@ fn row_says(row: &[(Says, String)], list: bool, theirs: bool) -> bool {
 }
 
 /// The note one entity keeps, when it keeps one.
-fn note_of(ont: &Ontology, t: &TypeDef, known: &Known) -> Option<Note> {
+fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note> {
     let mut n = Note { entity: t.name.clone(), file: t.file.clone(), ..Default::default() };
     let ws = words(&t.name);
     // a personal or restricted field's value is quoted nowhere
@@ -607,7 +615,7 @@ fn note_of(ont: &Ontology, t: &TypeDef, known: &Known) -> Option<Note> {
         let mut tables = tables_named(about);
         tables.extend(own_table_in(about, &t.name).filter(|x| !tables.contains(x)));
         // `order.total_price`: an entity here and its field
-        let ours = |x: &str| x.split_once('.').is_some_and(|(first, field)| ont.types.values().any(|k| words(&k.name) == words(first) && k.properties.keys().any(|p| p.eq_ignore_ascii_case(field))));
+        let ours = |x: &str| x.split_once('.').is_some_and(|(first, field)| known.called(ont, first).iter().any(|k| k.properties.keys().any(|p| p.eq_ignore_ascii_case(field))));
         tables.retain(|x| !ours(x) && !known.table(x));
         let low = about.to_lowercase();
         if !tables.is_empty() && (low.contains("table") || low.contains("dataset") || !stores_in(about).is_empty()) {
@@ -626,7 +634,7 @@ fn reads_as_place(v: &str) -> bool {
 pub fn all(ont: &Ontology) -> Vec<Note> {
     let set = crate::private::PrivateSet::of(ont);
     let known = Known::of(ont, &set);
-    ont.types.values().filter(|t| crate::validate::live(t) && !t.file.starts_with("uses/") && unbound(t) && !set.is_private(crate::private::Kind::Entity, &t.name)).filter_map(|t| note_of(ont, t, &known)).collect()
+    ont.types.values().filter(|t| crate::validate::live(t) && !t.file.starts_with("uses/") && unbound(t) && !set.is_private(crate::private::Kind::Entity, &t.name)).filter_map(|t| note_of(ont, t, &known).map(|n| known.sorted(n))).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -641,6 +649,9 @@ struct Known<'a> {
     tables: Vec<(String, &'a str)>,
     /// Those tables again, and every last part of one, so a name is found at once.
     names: HashSet<String>,
+    /// The space's entities by the words of their names, made when first asked for: reading every name again for each note
+    /// takes minutes in a space of 2,500 entities.
+    called: OnceCell<HashMap<Vec<String>, Vec<&'a TypeDef>>>,
 }
 
 impl<'a> Known<'a> {
@@ -654,7 +665,29 @@ impl<'a> Known<'a> {
         tables.extend(ont.metrics.values().filter(|m| m.retired.is_none() && !set.is_private(Kind::Metric, &m.name)).filter_map(|m| m.source.as_ref()).map(|s| (s.table.trim().to_lowercase(), s.connection.as_str())));
         tables.retain(|(t, _)| !t.is_empty());
         let names = tables.iter().flat_map(|(t, _)| t.match_indices('.').map(|(i, _)| t[i + 1..].to_string()).chain([t.clone()])).collect();
-        Known { sources: ont.sources.values().filter(|s| s.retired.is_none() && !set.is_private(Kind::Source, &s.connection)).collect(), tables, names }
+        Known { sources: ont.sources.values().filter(|s| s.retired.is_none() && !set.is_private(Kind::Source, &s.connection)).collect(), tables, names, called: OnceCell::new() }
+    }
+
+    /// The entities a name's words are the name of: `order` in `order.total_price` is Order.
+    fn called(&self, ont: &'a Ontology, name: &str) -> &[&'a TypeDef] {
+        let by_name = self.called.get_or_init(|| {
+            let mut all: HashMap<Vec<String>, Vec<&TypeDef>> = HashMap::new();
+            ont.types.values().for_each(|t| all.entry(words(&t.name)).or_default().push(t));
+            all
+        });
+        by_name.get(&words(name)).map_or(&[], |l| l.as_slice())
+    }
+
+    /// The note, with what it names sorted into what is recorded and what is only there (`Note::left`).
+    fn sorted(&self, mut n: Note) -> Note {
+        n.missing = n.stores.iter().copied().filter(|k| !self.store(k)).collect();
+        // named as an app already
+        let stores = n.stores.iter().filter(|k| !n.apps.iter().any(|a| system_name(k) == Some(a.as_str()) || (**k == "mcp" && a.contains("MCP"))));
+        let all = stores.map(|k| (crate::changelist::system_words(k), self.store(k))).chain(n.tables.iter().map(|t| (t.clone(), self.table(t)))).chain(n.places.iter().map(|p| (p.clone(), self.place(p)))).chain(n.apps.iter().map(|a| (a.clone(), self.app(a))));
+        let (yes, no): (Vec<_>, Vec<_>) = all.partition(|x| x.1);
+        let names = |l: Vec<(String, bool)>| l.into_iter().map(|x| x.0).collect();
+        (n.recorded, n.left) = (names(yes), names(no));
+        n
     }
 
     /// A store has a source of its kind, or one whose name or description says it.
@@ -712,31 +745,9 @@ fn mentions(text: &str, name: &str) -> bool {
 }
 
 impl Note {
-    /// The stores it names that the space has no source of, as `add_source` takes each (`mcp` needs a `server` too).
-    pub fn missing(&self, ont: &Ontology) -> Vec<&'static str> {
-        let set = crate::private::PrivateSet::of(ont);
-        let known = Known::of(ont, &set);
-        self.stores.iter().copied().filter(|k| !known.store(k)).collect()
-    }
-
-    /// Everything it names, in two lists: what a source or a binding says already, and what nothing else says yet. Each
-    /// store ("BigQuery"), table, dataset or folder and app is in one of them, so a note is only a repeat when the second
-    /// is empty. W199 is over sooner, with every store and table recorded (`covered`): the rest is for a person to read.
-    pub fn recorded(&self, ont: &Ontology) -> (Vec<String>, Vec<String>) {
-        let set = crate::private::PrivateSet::of(ont);
-        let known = Known::of(ont, &set);
-        // named as an app already
-        let stores = self.stores.iter().filter(|k| !self.apps.iter().any(|a| system_name(k) == Some(a.as_str()) || (**k == "mcp" && a.contains("MCP"))));
-        let all = stores.map(|k| (crate::changelist::system_words(k), known.store(k))).chain(self.tables.iter().map(|t| (t.clone(), known.table(t)))).chain(self.places.iter().map(|p| (p.clone(), known.place(p)))).chain(self.apps.iter().map(|a| (a.clone(), known.app(a))));
-        let (yes, no): (Vec<_>, Vec<_>) = all.partition(|x| x.1);
-        let names = |l: Vec<(String, bool)>| l.into_iter().map(|x| x.0).collect();
-        (names(yes), names(no))
-    }
-
-    /// The tables among the second list of `recorded`: the ones `set_source` can still take.
-    pub fn tables_left(&self, ont: &Ontology) -> Vec<String> {
-        let left = self.recorded(ont).1;
-        self.tables.iter().filter(|t| left.contains(t)).cloned().collect()
+    /// The tables only the note names: the ones `set_source` can still take.
+    pub fn tables_left(&self) -> Vec<String> {
+        self.tables.iter().filter(|t| self.left.contains(t)).cloned().collect()
     }
 
     /// W199's words, for a person too: what was saved as a note, and that nothing reads it. The exact calls are its fix
@@ -744,7 +755,7 @@ impl Note {
     pub fn words(&self, ont: &Ontology) -> String {
         let stores = self.stores.iter().map(|k| crate::changelist::system_words(k)).collect::<Vec<_>>();
         // the ones nothing reads yet, first
-        let left = self.tables_left(ont);
+        let left = self.tables_left();
         let written = if self.tables.is_empty() { &self.places } else if left.is_empty() { &self.tables } else { &left };
         let quoted = written.iter().take(3).map(|t| format!("`{}`", t.replace('`', ""))).collect::<Vec<_>>();
         if self.in_words {
@@ -760,7 +771,7 @@ impl Note {
             "this space has no source".to_string()
         } else {
             // which of it is still only here: a source without its tables doesn't end the note
-            let left = self.recorded(ont).1;
+            let left = &self.left;
             let names = left.iter().take(3).map(|x| format!("`{}`", x.replace('`', ""))).collect::<Vec<_>>().join(", ");
             let more = if left.len() > 3 { format!(" and {} more", left.len() - 3) } else { String::new() };
             let have = format!("this space has {}", crate::review::plural(ont.sources.len(), "source"));
@@ -1043,9 +1054,9 @@ mod tests {
             let n = all(&ont).remove(0);
             let warned = crate::validate::validate(&ont).diags.iter().any(|d| d.code == "W199");
             assert_ne!(warned, n.covered);
-            let (yes, no) = n.recorded(&ont);
+            let (yes, no) = (&n.recorded, &n.left);
             assert_eq!(yes.len() + no.len(), 6, "{:?} {:?}", yes, no);
-            (n.covered, yes.join(", "), no.join(", "), n.tables_left(&ont).join(", "))
+            (n.covered, yes.join(", "), no.join(", "), n.tables_left().join(", "))
         };
         let t = |a: bool, b: &str, c: &str, d: &str| (a, b.to_string(), c.to_string(), d.to_string());
         assert_eq!(of(&[]), t(false, "", "BigQuery, globex_dw.orders, globex_dw.ads_daily, stock_counts, globex_dw, Shopify", "globex_dw.orders, globex_dw.ads_daily, stock_counts"));
