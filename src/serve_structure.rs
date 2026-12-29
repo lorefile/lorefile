@@ -265,18 +265,18 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         "/api/structure/people" => structure::shape::people(&ws, &who, &space, body.get("add").and_then(|a| a.as_bool()).unwrap_or(false)),
         "/api/structure/undo" => {
             if let Some(m) = body.get("move").and_then(|m| m.as_str()) {
-                structure::moves::undo(&ws, &who, m)
+                structure::undo::undo(&ws, &who, m)
             } else if let Some(f) = body.get("merge").and_then(|m| m.as_str()) {
-                structure::shape::undo_merge(&ws, &who, f)
+                structure::undo::undo_merge(&ws, &who, f)
             } else if let Some(s) = body.get("new_space").and_then(|m| m.as_str()) {
                 structure::shape::drop_space(&ws, &who, s)
             } else {
                 Err("say what to undo: move, merge or new_space".into())
             }
         }
-        "/api/structure/discard" => structure::shape::discard(&ws, &who),
+        "/api/structure/discard" => structure::undo::discard(&ws, &who),
         "/api/structure/update" => structure::update::update(&ws, &who).map(|u| u.words()),
-        "/api/structure/settle" => structure::update::settle(&ws, &who, str_field(body, "name"), str_field(body, "take")),
+        "/api/structure/settle" => structure::update::settle(&ws, &who, str_field(body, "name"), str_field(body, "kind"), str_field(body, "from"), str_field(body, "take")),
         "/api/structure/ask" => {
             let says: String = str_field(body, "says").trim().chars().take(500).collect();
             // what the reviewer accepts is what the branch is now
@@ -295,7 +295,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         // Cancel a publish in progress: its branch's person, the workspace's owner, or whoever may accept the branch
         // (who may have begun it by accepting it: security review S5 and its re-check); to anybody else there is none
         "/api/structure/cancel" => match structure::publish::current(&ws).ok().flatten() {
-            Some((p, _)) if sees(&p, &draft) => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps: those stay done, nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len())),
+            Some((p, _)) if sees(&p, &draft) => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps{}. Nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len(), p.stays())),
             _ => Err("no publish is in progress".into()),
         },
         // a save on the person's own branch, in a space its structure touches, taken out from the banner (a save the

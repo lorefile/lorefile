@@ -34,7 +34,7 @@ impl Updated {
     }
 }
 
-fn text_at(repo: &Repo, rev: &str, file: &str) -> Option<String> {
+pub(super) fn text_at(repo: &Repo, rev: &str, file: &str) -> Option<String> {
     repo.read(rev, &[file.to_string()]).ok().and_then(|mut m| m.remove(file).flatten())
 }
 
@@ -64,9 +64,31 @@ fn put_item(v: &View, m: &Move, item: &Mapping) -> Result<(String, Option<String
 
 // ---- a move whose rows went into an entity that was there (0.4.38) ----------------------------------------------
 
-/// A joined move's entity as main has it at `rev`, a stub this branch published taken for what it stands for.
+/// A moved definition as its old home has it at `rev`, and the file it is in there: the one it was moved out of, or
+/// another one main put it in after `since` (a file renamed). A stub this branch published is taken for what it stands
+/// for.
+pub(super) fn item_on(repo: &Repo, rev: &str, m: &Move, since: &str) -> Option<(String, Mapping)> {
+    let at = |f: &str| text_at(repo, rev, f).and_then(|t| item_in(&t, &m.kind, &m.name)).map(|i| (f.to_string(), strip_stub(i, &m.to)));
+    at(&m.file).or_else(|| {
+        let changed = if since.is_empty() || since == rev { Vec::new() } else { repo.changed(since, rev).ok()? };
+        changed.iter().filter(|(f, gone)| !gone && (f.ends_with(".yaml") || f.ends_with(".yml"))).find_map(|(f, _)| at(f))
+    })
+}
+
 fn at_rev(repo: &Repo, rev: &str, m: &Move) -> Option<Mapping> {
-    text_at(repo, rev, &m.file).and_then(|t| item_in(&t, &m.kind, &m.name)).map(|i| strip_stub(i, &m.to))
+    item_on(repo, rev, m, &m.base).map(|(_, i)| i)
+}
+
+/// A file of the old home as main has it, with what the branch moved out of it taken out (or its stub left).
+pub(super) fn taken(main: Option<&str>, file: &str, outs: &[&Move]) -> Result<Option<String>, String> {
+    let mut text = main.map(str::to_string);
+    for m in outs.iter().filter(|m| m.file == file) {
+        let Some(t) = &text else { break };
+        if item_in(t, &m.kind, &m.name).is_some() {
+            text = moves::take_out_of(t, file, &[(m.kind.clone(), m.name.clone())], &m.to, &|_, _| m.stub)?;
+        }
+    }
+    Ok(text)
 }
 
 /// Whether the branch still takes this definition out of its old home: a publish that got that far already took it out,
@@ -84,14 +106,56 @@ fn changed_since(ws: &Ws, draft: &str, m: &Move) -> bool {
     !m.base.is_empty() && head != m.base && at_rev(&repo, &m.base, m) != at_rev(&repo, &head, m) && takes_out(&repo, draft, m)
 }
 
-/// What a joined move still waits for before its old home may lose the entity: a choice about what main changed there
-/// since, or Update my branch, which asks for it. In a sentence without its full stop.
-pub fn joined_waits(ws: &Ws, r: &Record, m: &Move) -> Option<String> {
+/// What main has at the new home beside what a move put there on the branch, added there after it: rows by the keys of
+/// rows a joined move brought, or a definition of the moved one's name. Published, two things would be one, or one key
+/// name two. In a sentence without its full stop.
+pub(super) fn both_have(ws: &Ws, draft: &str, m: &Move) -> Option<String> {
+    let (_, repo) = ws.repo_of(&m.to).ok()?;
+    let d = branch::draft(&repo, draft).ok()??;
+    let save = crate::mine::saves(&repo, &d).ok()?.into_iter().find(|s| s.id == m.in_save && s.live())?;
+    let there = Move { name: m.new_name().to_string(), file: m.to_file.clone(), ..m.clone() };
+    let began = crate::history::current().merge_base(&repo.top, &d.head, &save.before).ok()?;
+    let (_, item) = item_on(&repo, &d.head, &there, &began)?;
+    let what = if m.joined {
+        let t = def_of(&yaml_of(&item))?;
+        let rows = names_of(&t, &rows_there(&item, &t.key_properties(), &m.rows, true));
+        if rows.is_empty() {
+            return None;
+        }
+        format!("{} of {}", rows, m.new_name())
+    } else {
+        // one the move took the place of was there before it; the very same one is no other
+        if m.replaces || at_rev(&repo, &save.before, &there).is_some() || at_rev(&repo, save.commits.last()?, &there).as_ref() == Some(&item) {
+            return None;
+        }
+        format!("{} {}", moves::a_kind(&m.kind), m.new_name())
+    };
+    Some(format!("{} has {} on main too, added after your branch put {}'s there: undo the {}, settle which is which, and move it again", m.to, what, m.from, if m.merge { "merge" } else { "move" }))
+}
+
+/// Rows in words, by their keys ("row gx-1", "rows gx-1 and gx-2"), or counted when only some people may read the key.
+fn names_of(t: &TypeDef, rows: &[Yaml]) -> String {
+    let names: Vec<String> = rows.iter().filter_map(|r| serde_yaml::from_value::<IndexMap<String, Yaml>>(r.clone()).ok()).map(|r| row_name(&t.key_properties(), &r)).collect();
+    match names.len() {
+        0 => String::new(),
+        n if hidden_key(t) => count(n, "row"),
+        1 => format!("row {}", names[0]),
+        _ => format!("rows {}", listed(&names)),
+    }
+}
+
+/// What a move still waits for before it may be published: a second thing of its name at the new home, and for a joined
+/// one a choice about what main changed in the old home since, or Update my branch, which asks for it. In a sentence
+/// without its full stop.
+pub fn waits(ws: &Ws, r: &Record, m: &Move) -> Option<String> {
     if !m.joined {
-        return None;
+        return both_have(ws, &r.draft, m);
     }
     if let Some(c) = r.clashes.iter().find(|c| c.kind == m.kind && c.name == m.name && c.from == m.from) {
-        return Some(joined_words(c));
+        return Some(clash_words(r, c));
+    }
+    if let Some(why) = both_have(ws, &r.draft, m) {
+        return Some(why);
     }
     changed_since(ws, &r.draft, m).then(|| format!("{} changed on main in {} since your branch put its rows into {}: press Update my branch first", m.name, m.from, m.to))
 }
@@ -139,7 +203,15 @@ fn main_against_mine(c: &Clash) -> Vec<String> {
     out
 }
 
-/// A clash of a joined move in words, as Update my branch and Publish say it, without its full stop.
+/// A clash in words, as Publish says it, without its full stop.
+pub fn clash_words(r: &Record, c: &Clash) -> String {
+    if joined_of(r, c).is_some() {
+        return joined_words(c);
+    }
+    format!("{} was changed on main in {} and on your branch in {}: keep yours, or take main's", c.name, c.from, c.to)
+}
+
+/// A clash of a joined move in words.
 pub fn joined_words(c: &Clash) -> String {
     if c.main.is_empty() {
         return format!("{} was taken out of {} on main after your branch put its rows into {}: keep yours, or take main's, which takes them out of {} too", c.name, c.from, c.to, c.to);
@@ -164,6 +236,17 @@ fn with_rows(mut item: Mapping, rows: Vec<Yaml>) -> Mapping {
     item
 }
 
+/// The rows a joined move brought (`its`), or all the others, of its entity at the new home as the branch has it now: one
+/// main added there since, by the same key, is main's (the branch may be lined up with it already).
+fn rows_now(v: &View, item: &Mapping, keys: &[String], m: &Move, its: bool) -> Vec<Yaml> {
+    let main = v.draft.as_ref().and_then(|d| text_at(&v.repo, &d.base, &m.to_file)).and_then(|t| item_in(&t, &m.kind, m.new_name())).map(|i| rows_there(&i, keys, &m.rows, true)).unwrap_or_default();
+    let brought: Vec<Yaml> = rows_there(item, keys, &m.rows, true).into_iter().filter(|r| !main.contains(r)).collect();
+    if its {
+        return brought;
+    }
+    item.get("instances").and_then(|r| r.as_sequence()).into_iter().flatten().filter(|r| !brought.contains(r)).cloned().collect()
+}
+
 /// The entity at the new home, as the branch has it, and the fields its rows are told apart by.
 fn its_home(v: &View, m: &Move) -> Result<(Mapping, Vec<String>), String> {
     let item = v.text(&m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name())).ok_or_else(|| format!("{} isn't in {} any more: undo your move of it (nothing was written)", m.name, m.to))?;
@@ -173,17 +256,27 @@ fn its_home(v: &View, m: &Move) -> Result<(Mapping, Vec<String>), String> {
 
 /// The rows a joined move brought that somebody changed at the new home since the branch's save `at` put them there, in
 /// words ("row gx-1"): undoing the move takes out what it brought, and these aren't that any more. Empty when none is.
-pub fn rows_changed_since(ws: &Ws, draft: &str, m: &Move, at: &str) -> Result<String, String> {
-    let v = View::of(ws, &m.to, draft)?;
-    let Ok((now, keys)) = its_home(&v, m) else { return Ok(String::new()) };
+pub(super) fn rows_changed_since(v: &View, m: &Move, at: &str) -> String {
+    let Ok((now, keys)) = its_home(v, m) else { return String::new() };
     let brought = text_at(&v.repo, at, &m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name())).map(|i| rows_there(&i, &keys, &m.rows, true)).unwrap_or_default();
-    let changed: Vec<String> = rows_there(&now, &keys, &m.rows, true).into_iter().filter(|r| !brought.contains(r)).filter_map(|r| serde_yaml::from_value::<IndexMap<String, Yaml>>(r).ok()).map(|r| row_name(&keys, &r)).collect();
-    let hidden = v.ont.types.values().find(|t| t.name.eq_ignore_ascii_case(m.new_name())).is_some_and(hidden_key);
-    Ok(match changed.len() {
-        0 => String::new(),
-        n if hidden => count(n, "row"),
-        1 => format!("row {}", changed[0]),
-        _ => format!("rows {}", listed(&changed)),
+    let changed: Vec<Yaml> = rows_now(v, &now, &keys, m, true).into_iter().filter(|r| !brought.contains(r)).collect();
+    v.ont.types.values().find(|t| t.name.eq_ignore_ascii_case(m.new_name())).map(|t| names_of(t, &changed)).unwrap_or_default()
+}
+
+/// The keys of the rows the entity at the new home gained from one commit to another.
+pub(super) fn rows_added(v: &View, m: &Move, from: &str, to: &str) -> Vec<String> {
+    let names = |rev: &str| -> Vec<String> { text_at(&v.repo, rev, &m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name())).and_then(|i| def_of(&yaml_of(&i))).map(|t| t.instances.iter().map(|r| row_name(&t.key_properties(), r)).collect()).unwrap_or_default() };
+    let had = names(from);
+    names(to).into_iter().filter(|n| !had.contains(n)).collect()
+}
+
+/// The new home's file without the rows a joined move brought.
+pub(super) fn without_rows(v: &View, text: &str, m: &Move) -> Result<String, String> {
+    let &(_, list, id_key, _) = moves::kind_of(&m.kind)?;
+    let (_, keys) = its_home(v, m)?;
+    crate::patch::edit_item(text, &m.to_file, list, id_key, m.new_name(), |x| {
+        *x = with_rows(x.clone(), rows_now(v, x, &keys, m, false));
+        Ok(())
     })
 }
 
@@ -197,7 +290,7 @@ fn take_mains_rows(ws: &Ws, who: &Who, m: &Move, c: &Clash) -> Result<(String, V
     let v = View::of(ws, &m.to, who.draft)?;
     let (there, keys) = its_home(&v, m)?;
     // that one as it is without what this branch brought
-    let bare = with_rows(there.clone(), rows_there(&there, &keys, &m.rows, false));
+    let bare = with_rows(there.clone(), rows_now(&v, &there, &keys, m, false));
     let without = vec![put_item(&v, m, &bare)?];
     let compiled = |v: &View, files: &[(String, Option<String>)]| crate::compose::on_branch(who.draft, || crate::edit::compile_many(&v.dir, &v.with(files))).map_err(|e| format!("{} does not load: {:#}", v.id, e));
     let at_home = compiled(&v, &without)?;
@@ -236,7 +329,7 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
     moves::finish(ws, who.draft)?;
     let Some((r, _)) = load(ws.records, who.draft)? else { return Err("your branch changes no space's structure".into()) };
     let mut out = Updated::default();
-    let mut bases: Vec<(String, String, String)> = Vec::new(); // (move id, name, new base)
+    let mut bases: Vec<(Move, String, String)> = Vec::new(); // (move, new base, the file it is in there)
     let mut same_again: Vec<(String, String, String)> = Vec::new(); // (kind, name, from) of a choice nobody needs to make
     // 1. a change on main to a moved definition follows it to its new home, unless the branch changed it there too
     for m in &r.moves {
@@ -245,23 +338,21 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
         if m.base.is_empty() || head == m.base {
             continue;
         }
-        let item = |rev: &str| text_at(&repo, rev, &m.file).and_then(|t| item_in(&t, &m.kind, &m.name)).map(|i| strip_stub(i, &m.to));
-        let (was, theirs) = (item(&m.base), item(&head));
-        bases.push((m.id.clone(), m.name.clone(), head.clone()));
-        if was == theirs {
+        let (was, now) = (at_rev(&repo, &m.base, m), item_on(&repo, &head, m, &m.base));
+        bases.push((m.clone(), head.clone(), now.as_ref().map(|(f, _)| f.clone()).unwrap_or_else(|| m.file.clone())));
+        let theirs = now.map(|(_, i)| i);
+        // what a publish that got that far took out there is no change of anybody else's
+        if was == theirs || !takes_out(&repo, who.draft, m) {
             continue;
         }
         if m.joined {
-            if !takes_out(&repo, who.draft, m) {
-                continue;
-            }
             // its rows are in the new home's own entity: what main changed can't follow them there by itself, and the
             // branch takes the old one away, so it waits for a choice and is never lost
             let v = View::of(ws, &m.to, who.draft)?;
             let (there, keys) = its_home(&v, m).unwrap_or_default();
             // as the branch took it, whatever main did in between
             let took = r.clashes.iter().find(|c| c.kind == m.kind && c.name == m.name && c.from == m.from).and_then(|c| serde_yaml::from_str::<Mapping>(&c.mine).ok()).or(was).unwrap_or_default();
-            let c = Clash { kind: m.kind.clone(), name: m.name.clone(), from: m.from.clone(), to: m.to.clone(), main: theirs.map(|t| yaml_of(&t)).unwrap_or_default(), mine: yaml_of(&with_rows(took, rows_there(&there, &keys, &m.rows, true))) };
+            let c = Clash { kind: m.kind.clone(), name: m.name.clone(), from: m.from.clone(), to: m.to.clone(), main: theirs.map(|t| yaml_of(&t)).unwrap_or_default(), mine: yaml_of(&with_rows(took, rows_now(&v, &there, &keys, m, true))) };
             if !c.main.is_empty() && main_against_mine(&c).is_empty() {
                 // main came back to what the branch took: a choice that waited is about nothing now
                 same_again.push((c.kind, c.name, c.from));
@@ -342,9 +433,9 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
     // the record: where each move and merge is measured from now, and the clashes waiting
     let clashes = out.clashes.clone();
     ws.record(who.draft, who.person, |r| {
-        for (id, name, b) in &bases {
-            if let Some(x) = r.moves.iter_mut().find(|x| x.id == *id && x.name == *name) {
-                x.base = b.clone();
+        for (m, b, f) in &bases {
+            if let Some(x) = r.moves.iter_mut().find(|x| x.id == m.id && x.kind == m.kind && x.name == m.name) {
+                (x.base, x.file) = (b.clone(), f.clone());
             }
         }
         for (from, b) in &merge_bases {
@@ -365,6 +456,12 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
         let Ok((_, repo)) = ws.repo_of(&id) else { continue };
         let Some(d) = branch::draft(&repo, who.draft)? else { continue };
         if !d.behind() {
+            continue;
+        }
+        // lined up, that space would hold two rows of one key: it waits, as Publish does, and the move can be undone
+        let both: Vec<String> = r.moves.iter().filter(|m| m.to == id).filter_map(|m| both_have(ws, who.draft, m)).collect();
+        if !both.is_empty() {
+            out.said.extend(both.into_iter().map(|w| format!("{}.", w)));
             continue;
         }
         let outs: Vec<&Move> = r.moves.iter().filter(|m| m.from == id && !m.merge).collect();
@@ -404,20 +501,10 @@ fn added_since(ws: &Ws, id: &str, base: &str) -> Result<Vec<(String, String)>, S
     if head == base {
         return Ok(Vec::new());
     }
-    let mut out = Vec::new();
-    for (file, gone) in repo.changed(base, &head)? {
-        if gone || !(file.ends_with(".yaml") || file.ends_with(".yml")) || crate::private::under_private(&file) {
-            continue;
-        }
-        let now = text_at(&repo, &head, &file).unwrap_or_default();
-        let then = text_at(&repo, base, &file).unwrap_or_default();
-        for (k, n) in names_in(&now) {
-            if !names_in(&then).contains(&(k.clone(), n.clone())) {
-                out.push((k, n));
-            }
-        }
-    }
-    Ok(out)
+    // by name in all the files that changed: one main put in another file is nothing new
+    let files: Vec<(String, bool)> = repo.changed(base, &head)?.into_iter().filter(|(f, _)| (f.ends_with(".yaml") || f.ends_with(".yml")) && !crate::private::under_private(f)).collect();
+    let had: Vec<(String, String)> = files.iter().flat_map(|(f, _)| names_in(&text_at(&repo, base, f).unwrap_or_default())).collect();
+    Ok(files.iter().filter(|(_, gone)| !gone).flat_map(|(f, _)| names_in(&text_at(&repo, &head, f).unwrap_or_default())).filter(|n| !had.contains(n)).collect())
 }
 
 /// The definitions a file's text holds, of the kinds a move takes.
@@ -440,33 +527,27 @@ fn names_in(text: &str) -> Vec<(String, String)> {
 /// Update my branch in a space things moved out of: every file lined up with main as usual, except a file the
 /// branch only took moved definitions out of, which is main's text now with them taken out again (or a stub).
 fn line_up_source(repo: &Repo, d: &branch::Draft, outs: &[&Move], by: &str) -> Result<String, String> {
-    let mut handled: Vec<(String, Option<String>)> = Vec::new();
-    let mut files: Vec<String> = Vec::new();
-    for m in outs {
-        if !files.contains(&m.file) {
-            files.push(m.file.clone());
+    // each in the file it was in when the branch was lined up last, and in the one main has it in now
+    let holds = |rev: &str, f: &str, m: &Move| text_at(repo, rev, f).is_some_and(|t| item_in(&t, &m.kind, &m.name).is_some());
+    let then: Vec<Move> = outs.iter().map(|m| Move { file: std::iter::once(&m.file).chain(d.files.iter().map(|(f, _)| f)).find(|f| holds(&d.base, f, m)).unwrap_or(&m.file).clone(), ..(*m).clone() }).collect();
+    let now: Vec<Move> = then.iter().map(|m| Move { file: item_on(repo, &d.head, m, &d.base).map(|(f, _)| f).unwrap_or_else(|| m.file.clone()), ..m.clone() }).collect();
+    let (then, now): (Vec<&Move>, Vec<&Move>) = (then.iter().collect(), now.iter().collect());
+    let mut files: Vec<&String> = Vec::new();
+    for m in then.iter().chain(&now) {
+        if !files.contains(&&m.file) {
+            files.push(&m.file);
         }
     }
-    for f in &files {
-        let Some((_, mine)) = d.files.iter().find(|(g, _)| g == f) else { continue };
-        let here: Vec<&&Move> = outs.iter().filter(|m| m.file == *f).collect();
-        let items: Vec<(String, String)> = here.iter().map(|m| (m.kind.clone(), m.name.clone())).collect();
-        let to = here[0].to.clone();
-        let stub = |k: &str, n: &str| here.iter().any(|m| m.kind == k && m.name == n && m.stub);
-        let (base, head) = (text_at(repo, &d.base, f), text_at(repo, &d.head, f));
-        let expect = match &base {
-            Some(b) => moves::take_out_of(b, f, &items, &to, &stub).ok().flatten(),
-            None => None,
-        };
+    let mut handled: Vec<(String, Option<String>)> = Vec::new();
+    for f in files {
+        let base = text_at(repo, &d.base, f);
+        let mine = d.files.iter().find(|(g, _)| g == f).map(|(_, t)| t.clone()).unwrap_or_else(|| base.clone());
         // only a file the branch changed in no other way: else the usual line-up, which names a clash
-        if expect.as_deref().map(normal) != mine.as_deref().map(normal) {
+        if taken(base.as_deref(), f, &then).ok().flatten().as_deref().map(normal) != mine.as_deref().map(normal) {
             continue;
         }
-        let now = match &head {
-            Some(h) => moves::take_out_of(h, f, &items, &to, &stub).unwrap_or_else(|_| Some(h.clone())),
-            None => None,
-        };
-        handled.push((f.clone(), now));
+        let head = text_at(repo, &d.head, f);
+        handled.push((f.clone(), taken(head.as_deref(), f, &now).unwrap_or(head)));
     }
     let mut rest = d.clone();
     rest.files.retain(|(f, _)| !handled.iter().any(|(h, _)| h == f));
@@ -491,23 +572,38 @@ fn normal(t: &str) -> String {
 /// A clash, settled (Part 8): `mine` keeps the branch's text, `main` takes main's at the new home. Where the branch put
 /// the rows into an entity that was there, `mine` says what of main's is left behind, and `main` puts main's rows in
 /// place of the ones it brought.
-pub fn settle(ws: &Ws, who: &Who, name: &str, take: &str) -> Result<String, String> {
+/// The same name may wait twice (two customers' Contact, each moved into one): `kind` and `from` say which, and without
+/// them a name that waits more than once is refused.
+pub fn settle(ws: &Ws, who: &Who, name: &str, kind: &str, from: &str, take: &str) -> Result<String, String> {
     super::shape::busy(ws, who.draft)?;
     let Some((r, _)) = load(ws.records, who.draft)? else { return Err("your branch changes no space's structure".into()) };
-    let Some(c) = r.clashes.iter().find(|c| c.name == name).cloned() else { return Err(format!("nothing about {} waits for a choice", name)) };
+    let which: Vec<&Clash> = r.clashes.iter().filter(|c| c.name == name && (kind.is_empty() || c.kind == kind) && (from.is_empty() || c.from == from)).collect();
+    let c = match which.as_slice() {
+        [] => return Err(format!("nothing about {}{} waits for a choice", name, if from.is_empty() { String::new() } else { format!(" from {}", from) })),
+        [c] => (*c).clone(),
+        many => return Err(format!("{} waits for {} choices ({}): say which with `kind` and `from`", name, many.len(), many.iter().map(|c| format!("the {} from {}", kind_words(&c.kind), c.from)).collect::<Vec<_>>().join(", "))),
+    };
     let joined = joined_of(&r, &c).cloned();
     let mut now: Option<(Vec<String>, String)> = None;
+    // it may have moved on, or been renamed or taken out there, on the branch since
+    let gone = r.moves.iter().find(|m| m.name == c.name && m.kind == c.kind && m.from == c.from).is_some_and(|m| View::of(ws, &m.to, who.draft).is_ok_and(|v| its_home(&v, m).is_err()));
     let words = match (take, &joined) {
         ("mine", Some(m)) => {
             let what = main_against_mine(&c);
             let left = if c.main.is_empty() { format!("; main took {} out of {}", name, c.from) } else if what.is_empty() { String::new() } else { format!("; what main has in {} is left behind, and goes from there when you publish: {}", c.from, what.join("; ")) };
-            format!("Kept the rows of {} your branch put into {}{}", name, m.to, left)
+            if gone {
+                format!("Kept your branch as it is: {} isn't in {} any more{}", name, m.to, left)
+            } else {
+                format!("Kept the rows of {} your branch put into {}{}", name, m.to, left)
+            }
         }
+        ("main", _) if gone => return Err(format!("{} isn't in {} any more: undo your move of it, or keep yours (nothing was written)", name, c.to)),
         ("main", Some(m)) => {
             let (said, rows, kept) = take_mains_rows(ws, who, m, &c)?;
             now = Some((rows, kept));
             said
         }
+        ("mine", None) if gone => format!("Kept your branch as it is: {} isn't in {} any more, and what {} has of it on main goes when you publish", name, c.to, c.from),
         ("mine", None) => format!("Kept your {} in {}; main's change in {} stays behind", name, c.to, c.from),
         ("main", None) => {
             let m = r.moves.iter().find(|m| m.name == c.name && m.kind == c.kind && m.from == c.from).ok_or("that move is no longer on your branch")?;
@@ -523,7 +619,7 @@ pub fn settle(ws: &Ws, who: &Who, name: &str, take: &str) -> Result<String, Stri
         (other, _) => return Err(format!("take mine or main, not `{}`", other)),
     };
     ws.record(who.draft, who.person, |r| {
-        r.clashes.retain(|x| x.name != name);
+        r.clashes.retain(|x| !(x.kind == c.kind && x.name == c.name && x.from == c.from));
         if let (Some((rows, kept)), Some(j)) = (&now, &joined) {
             if let Some(m) = r.moves.iter_mut().find(|m| m.id == j.id && m.kind == j.kind && m.name == j.name) {
                 m.rows = rows.clone();

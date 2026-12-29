@@ -1,8 +1,8 @@
 //! Whether the rows of one space's entity may go into the entity of the same name in another space (0.4.38). A move
 //! that finds the entity at its new home adds the rows to that one and keeps nothing else of the old one, so it goes
 //! only when nothing of the old one is lost or changes its meaning on the way: the same key, the same fields with the
-//! same type, unit and values, and no question, decision, link, guardrail or metric of its own that the other lacks.
-//! Otherwise each thing to settle first is said (`differ`), in one sentence whoever asks (`refusal`): the page, an AI,
+//! same type, unit and values, no question, decision, link, guardrail or metric of its own that the other lacks, and every
+//! row of another entity its rows name there too, the same one (`rows_named`; so for a plain move). Otherwise each thing to settle first is said (`differ`), in one sentence whoever asks (`refusal`): the page, an AI,
 //! the preview. Only descriptions and the area may differ; the new home's are kept, and that is said too (`kept`).
 //!
 //! A field of the other space that a caller may not see sounds the same as one that isn't there, and nothing about it
@@ -31,17 +31,19 @@ pub struct Differ {
     pub why: String,
 }
 
-/// Whether the rows of `here`'s entity can go into the one of the same name `there`: nothing of them is lost, changes
-/// its meaning or is shown to more people, and no row there is written over. Otherwise why not. `sees_private`: whether
-/// the caller may read private definitions, in either space.
-pub fn rows_may_join(here: &Ontology, there: &Ontology, name: &str, sees_private: bool) -> Result<(), String> {
-    if let Some(why) = stops(here, there, name, sees_private) {
+/// Whether `here`'s entity may go to where `there` is: into the one of its name, when nothing of its rows is lost, changes
+/// its meaning or is shown to more people and no row there is written over; or as it is, when no row of it names another
+/// thing there. Otherwise why not. `sees_private`: whether the caller may read private definitions, in either space.
+/// `going`: as in `differ`.
+pub fn may_go(here: &Ontology, there: &Ontology, name: &str, sees_private: bool, going: &[(String, String)]) -> Result<(), String> {
+    let list = if entity(there, name).is_none() {
+        rows_named(here, there, name, sees_private, going)
+    } else if let Some(why) = stops(here, there, name, sees_private) {
         return Err(why);
-    }
-    match differ(here, there, name, sees_private, &[]) {
-        list if list.is_empty() => Ok(()),
-        list => Err(words(&list)),
-    }
+    } else {
+        differ(here, there, name, sees_private, going)
+    };
+    if list.is_empty() { Ok(()) } else { Err(words(&list)) }
 }
 
 /// What no settling helps with: there is nothing to join, or that one takes no rows.
@@ -53,13 +55,12 @@ pub fn stops(here: &Ontology, there: &Ontology, name: &str, sees_private: bool) 
     if a.instances.is_empty() {
         return Some("it has no rows here".into());
     }
-    let elsewhere = |t: &TypeDef| t.source.is_some() || t.sample.is_some() || t.rows_of.is_some() || t.rows.is_some() || !t.copies.is_empty();
-    [a, b].into_iter().any(elsewhere).then(|| "one of them reads its rows from a table".into())
+    [a, b].into_iter().any(from_table).then(|| "one of them reads its rows from a table".into())
 }
 
 /// The fields the entity has here and the other hasn't, or has where this caller can't see it (the two are told the
 /// same way). A field private here is left out for a caller who may not see it.
-pub fn missing_there(here: &Ontology, there: &Ontology, name: &str, sees_private: bool) -> Vec<String> {
+fn missing_there(here: &Ontology, there: &Ontology, name: &str, sees_private: bool) -> Vec<String> {
     let (Some(a), Some(b)) = (entity(here, name), entity(there, name)) else { return Vec::new() };
     let (mine, theirs) = (Seen::of(here, sees_private), Seen::of(there, sees_private));
     let filled: Vec<&String> = a.instances.iter().flat_map(|r| r.keys()).filter(|k| k.as_str() != "decided" && !a.properties.contains_key(k.as_str())).collect();
@@ -91,12 +92,13 @@ pub fn differ(here: &Ontology, there: &Ontology, name: &str, sees_private: bool,
             let told = |k: &[String]| if k.is_empty() { "nothing".to_string() } else { ticks(k) };
             out.add("", if kb.iter().all(|k| theirs.field(b, k)) { format!("its rows are told apart by {} here and by {} there", told(&ka), told(&kb)) } else { format!("its rows are told apart by {} here and not there", told(&ka)) });
         }
-    } else {
+    } else if ka.iter().all(|k| theirs.field(b, k)) {
+        // a key this caller may not see there is a field that isn't there: whether a row has it is never said
         let have: std::collections::HashSet<Vec<String>> = b.instances.iter().map(|r| row_key(&ka, r)).collect();
         let both: Vec<String> = a.instances.iter().filter(|r| have.contains(&row_key(&ka, r))).map(|r| row_name(&ka, r)).collect();
         if !both.is_empty() {
             let one = both.len() == 1;
-            out.add("", if hidden_key(a) || hidden_key(b) { format!("{} row{} {} the same key as one there", both.len(), if one { "" } else { "s" }, if one { "has" } else { "have" }) } else { format!("both have {} {}", if one { "a row" } else { "rows" }, listed(&both)) });
+            out.add("", if hidden_key(a) || hidden_key(b) { "a row here has the same key as one there".into() } else { format!("both have {} {}", if one { "a row" } else { "rows" }, listed(&both)) });
         }
     }
 
@@ -126,10 +128,18 @@ pub fn differ(here: &Ontology, there: &Ontology, name: &str, sees_private: bool,
 
     // 4. what is about it: links, guardrails, metrics, actions, functions, known questions, words, the policy
     about(&mut out, (here, a, &mine), (there, b, &theirs), going);
-    if out.private {
-        out.add("", "it has something private here: a person moves it on the page".into());
-    }
-    out.all
+    // 5. the rows of others that its rows name
+    named(&mut out, (here, a, &mine), (there, &theirs), going);
+    out.said()
+}
+
+/// The things to settle before an entity with no namesake there goes as it is: a row of it that would name another thing
+/// there, or nothing, than it does here. Told apart as in `differ`.
+pub fn rows_named(here: &Ontology, there: &Ontology, name: &str, sees_private: bool, going: &[(String, String)]) -> Vec<Differ> {
+    let Some(a) = entity(here, name) else { return Vec::new() };
+    let mut out = List { all: Vec::new(), private: false };
+    named(&mut out, (here, a, &Seen::of(here, sees_private)), (there, &Seen::of(there, sees_private)), going);
+    out.said()
 }
 
 /// The things to settle, in one sentence: the first few, then how many more.
@@ -266,6 +276,12 @@ impl List {
     fn add(&mut self, field: &str, why: String) {
         self.all.push(Differ { field: field.to_string(), why });
     }
+    fn said(mut self) -> Vec<Differ> {
+        if self.private {
+            self.add("", "it has something private here: a person moves it on the page".into());
+        }
+        self.all
+    }
 }
 
 /// A type as a person says it.
@@ -330,6 +346,13 @@ fn field(out: &mut List, a: &TypeDef, f: &str, p: &Property, q: &Property, priva
             let said = |x: &Property| x.extra.get(k).map(|v| short(&yaml_words(v))).unwrap_or_else(|| "not said".into());
             out.add(f, format!("the `{}` of `{}` is {} here and {} there", k, f, said(p), said(q)));
         }
+    }
+    // what a number, a date or a word of a list counts or says is told by its description alone: a text says it itself
+    let (was, now) = (p.description.trim(), q.description.trim());
+    let same = |t: &str| t.trim_end_matches('.').split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if filled && !p.key && (kind(p) != "string" || !p.values.is_empty()) && kind(p) == kind(q) && same(was) != same(now) {
+        let said = |t: &str| if t.is_empty() { "nothing".to_string() } else { format!("\u{201c}{}\u{201d}", short(t)) };
+        out.add(f, format!("`{}` is described as {} here and {} there", f, said(was), said(now)));
     }
     if p.iri.is_some() && p.iri != q.iri {
         out.add(f, format!("`{}` stands for {} here and not there", f, p.iri.as_deref().unwrap_or_default()));
@@ -497,6 +520,154 @@ fn about(out: &mut List, (here, a, mine): (&Ontology, &TypeDef, &Seen), (there, 
     }
 }
 
+/// Whether an entity's rows are read from somewhere else than its own file.
+fn from_table(t: &TypeDef) -> bool {
+    t.source.is_some() || t.sample.is_some() || t.rows_of.is_some() || t.rows.is_some() || !t.copies.is_empty()
+}
+
+/// How an entity's rows and another's name each other: by fields of its own that hold the other's key (`own`), or by fields
+/// of the other that hold its key.
+struct Meets {
+    other: String,
+    own: bool,
+    fields: Vec<String>,
+}
+
+/// Every way the rows of `a` and of another entity name each other: a link (by its `via:`, on either end, or by a field
+/// named as the other end's key), a field whose type is an entity, and a field that goes by the key of an entity it is
+/// called after (`project_id`) with no link said. A link with a table of its own, or resolved elsewhere, is in no row; a
+/// row that stays and names one of these goes on naming it, by the stub it leaves.
+fn meets(ont: &Ontology, a: &TypeDef) -> Vec<Meets> {
+    let written = |t: &TypeDef, f: &str| t.properties.keys().find(|p| p.eq_ignore_ascii_case(f.trim())).cloned();
+    let lower = |k: &[String]| k.iter().map(|x| x.to_lowercase()).collect::<std::collections::BTreeSet<_>>();
+    // the fields of `t` that go by the whole key of `o`, when that isn't its own key too
+    let by_key = |t: &TypeDef, o: &TypeDef| -> Option<Vec<String>> {
+        let keys = o.key_properties();
+        (!keys.is_empty() && lower(&keys) != lower(&t.key_properties())).then(|| keys.iter().map(|k| written(t, k)).collect::<Option<Vec<_>>>()).flatten()
+    };
+    let mut out: Vec<Meets> = Vec::new();
+    let links = ont.outgoing(&a.name).into_iter().map(|r| (r, true)).chain(ont.incoming(&a.name).into_iter().filter(|r| !ont.is_a(&a.name, &r.from)).map(|r| (r, false)));
+    for (r, starts) in links.filter(|(r, _)| r.source.is_none() && r.resolved.is_none()) {
+        let Some(o) = entity(ont, if starts { &r.to } else { &r.from }) else { continue };
+        let (own, fields) = match r.via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => match crate::rules::via_holder(ont, r, v) {
+                Some(on_from) if on_from == starts => (true, written(a, v).map(|f| vec![f])),
+                Some(_) => (false, written(o, v).map(|f| vec![f])),
+                None => continue,
+            },
+            None => match by_key(a, o) {
+                Some(f) => (true, Some(f)),
+                None => (false, by_key(o, a)),
+            },
+        };
+        if let Some(fields) = fields.filter(|_| own || starts) {
+            out.push(Meets { other: o.name.clone(), own, fields });
+        }
+    }
+    for (f, p) in &a.properties {
+        if let Some(o) = entity(ont, p.normalize().kind.trim()) {
+            out.push(Meets { other: o.name.clone(), own: true, fields: vec![f.clone()] });
+        }
+    }
+    let of = crate::source_notes::words;
+    for o in ont.types.values().filter(|o| o.name != a.name && !out.iter().any(|m| m.other == o.name)).collect::<Vec<_>>() {
+        if let Some(fields) = by_key(a, o).filter(|k| of(&o.name).last().is_some_and(|w| k.iter().any(|f| of(f).contains(w)))) {
+            out.push(Meets { other: o.name.clone(), own: true, fields });
+        }
+    }
+    out
+}
+
+type Row = IndexMap<String, Yaml>;
+
+fn cell(v: &Yaml) -> String {
+    yaml_words(v).trim().to_lowercase()
+}
+
+/// The keys one row holds in these fields, for a key of `parts` fields: a single field may hold a list, or `a|b`.
+fn keys_in(r: &Row, fields: &[String], parts: usize) -> Vec<Vec<String>> {
+    let one = |v: &Yaml| if parts > 1 { cell(v).split('|').map(|p| p.trim().to_string()).collect() } else { vec![cell(v)] };
+    let filled = |f: &String| r.get(f).filter(|v| !v.is_null());
+    let keys: Vec<Vec<String>> = match fields {
+        [f] => match filled(f) {
+            Some(Yaml::Sequence(l)) => l.iter().map(one).collect(),
+            v => v.map(one).into_iter().collect(),
+        },
+        _ => vec![fields.iter().map(|f| filled(f).map(cell).unwrap_or_default()).collect()],
+    };
+    keys.into_iter().filter(|k| k.iter().all(|p| !p.is_empty())).collect()
+}
+
+/// The rows an entity and its kinds have in their own files, by key, and whether some are read from a table. What this
+/// caller may not see is as if it weren't there.
+fn rows_by_key<'o>(ont: &'o Ontology, seen: &Seen, name: &str) -> (std::collections::BTreeMap<Vec<String>, (&'o TypeDef, &'o Row)>, bool) {
+    let (mut all, mut table) = (std::collections::BTreeMap::new(), false);
+    for t in ont.types.values().filter(|t| ont.is_a(&t.name, name) && seen.sees(Kind::Entity, &t.name) && t.key_properties().iter().all(|k| seen.field(t, k))) {
+        table |= from_table(t);
+        for r in &t.instances {
+            all.entry(row_key(&t.key_properties(), r)).or_insert((t, r));
+        }
+    }
+    (all, table)
+}
+
+/// The rows of other entities that these rows name, or that name them where a link of these says so: each has to be there
+/// and be the same one (the same key, and no value that says otherwise), or go in the same change. A key means something
+/// only among its own rows.
+fn named(out: &mut List, (here, a, mine): (&Ontology, &TypeDef, &Seen), (there, theirs): (&Ontology, &Seen), going: &[(String, String)]) {
+    for m in meets(here, a) {
+        let (Some(o), Some(p)) = (entity(here, &m.other), entity(there, &m.other)) else { continue };
+        let goes = o.name == a.name || going.iter().any(|(k, n)| k == "entity" && n.eq_ignore_ascii_case(&o.name));
+        let ((ours, table), (others, their_table)) = (rows_by_key(here, &Seen { set: PrivateSet::of(here), all: true }, &o.name), rows_by_key(there, theirs, &p.name));
+        // the same table read on both sides: the same rows
+        let source = |ont: &Ontology, t: &TypeDef| t.source.as_ref().and_then(|s| Some((ont.sources.get(&s.connection)?.clone(), s.clone())));
+        let shared = matches!((source(here, o), source(there, p)), (Some((c, s)), Some((d, q))) if same(&c, &d, &[]) && same(&s, &q, &[]));
+        let called = |k: &Vec<String>| ours.get(k).or_else(|| others.get(k)).map(|(t, r)| row_name(&t.key_properties(), r)).unwrap_or_else(|| k.join(", "));
+        let (parts, own_keys) = (o.key_properties().len(), a.key_properties());
+        let wanted: std::collections::BTreeSet<Vec<String>> = if m.own {
+            a.instances.iter().flat_map(|r| keys_in(r, &m.fields, parts)).collect()
+        } else {
+            let these: std::collections::HashSet<Vec<String>> = a.instances.iter().map(|r| row_key(&own_keys, r)).collect();
+            ours.iter().chain(others.iter()).filter(|(_, (_, r))| keys_in(r, &m.fields, own_keys.len()).iter().any(|k| these.contains(k))).map(|(k, _)| k.clone()).collect()
+        };
+        let (mut not, mut another, mut unknown): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
+        for k in &wanted {
+            let list = match (ours.get(k), others.get(k)) {
+                (Some(_), _) if goes => continue,
+                (Some((t, r)), Some((u, q))) => {
+                    // what both rows say and differs, as far as this caller sees there
+                    let differs: Vec<&String> = r.iter().filter(|(f, v)| f.as_str() != "decided" && !v.is_null() && theirs.field(u, f) && q.get(*f).is_some_and(|w| !w.is_null() && cell(w) != cell(v))).map(|(f, _)| f).collect();
+                    if !differs.is_empty() && differs.iter().all(|f| !mine.field(t, f)) {
+                        out.private = true;
+                        continue;
+                    }
+                    if differs.is_empty() {
+                        continue;
+                    }
+                    &mut another
+                }
+                (None, Some(_)) if !table => &mut another,
+                (None, None) if shared || !(table || their_table) => continue,
+                (Some(_), None) if !their_table => &mut not,
+                _ => &mut unknown,
+            };
+            list.push(called(k));
+        }
+        let hidden = hidden_key(o) || hidden_key(p);
+        for (list, one, many) in [(another, "is another one there", "are others there"), (not, "isn't there", "aren't there"), (unknown, "nobody can look up: its rows are read from a table", "nobody can look up: their rows are read from a table")] {
+            if list.is_empty() {
+                continue;
+            }
+            if !mine.sees(Kind::Entity, &o.name) {
+                out.private = true;
+                continue;
+            }
+            let (what, says) = if hidden { (crate::ontology::a_an(&o.name), one) } else { (format!("{} {}", o.name, listed(&list)), if list.len() == 1 { one } else { many }) };
+            out.add("", format!("its rows {} {}, which {}", if m.own { "name" } else { "are linked to" }, what, says));
+        }
+    }
+}
+
 /// The same link, its description and its decisions aside (those are looked at on their own).
 fn same_link(r: &Relationship, l: &Relationship) -> bool {
     same(r, l, &["description", "decided", "from", "private"]) && (!r.private || l.private)
@@ -546,7 +717,7 @@ mod tests {
         let areas = |a: &str| format!("name: acme\nformat: 5\nareas:\n  - {{ name: {}, entities: [CallNote] }}\n", a);
         let (ours, theirs) = (note("  mood: { type: string, description: How they felt. }\n", ", mood: good", ""), there("  mood: string\n", "").replace("What was said on a call", "One call, in our words"));
         let (here, other) = (ontology_of(&[("ontology.yaml", &areas("Calls")), ("types/note.yaml", &ours)]), ontology_of(&[("ontology.yaml", &areas("Clients")), ("types/note.yaml", &theirs)]));
-        assert_eq!(rows_may_join(&here, &other, "CallNote", false), Ok(()));
+        assert_eq!(may_go(&here, &other, "CallNote", false, &[]), Ok(()));
         assert_eq!(kept(&here, &other, "CallNote", "acme-internal"), "acme-internal keeps its own words for CallNote, has none for mood and keeps its own area for CallNote (the old words are left behind)");
         let same = ontology_of(&[TOP, ("types/note.yaml", &ours.replace("g1", "a1"))]);
         assert_eq!(kept(&ontology_of(&[TOP, ("types/note.yaml", &ours)]), &same, "CallNote", "acme-internal"), "", "nothing is left behind, nothing is said");
@@ -580,7 +751,7 @@ mod tests {
         assert_eq!(of(&note("", "", "").replace("note_id", "call_id"), &there("", "")), vec!["`call_id` has no field there you can fill".to_string()]);
         assert_eq!(of(&note("", "", "").replace("text: { type: string,", "text: { type: string, key: true,"), &there("", ""))[0], "its rows are told apart by `note_id` and `text` here and by `note_id` there");
         assert_eq!(of(&note("", "", ""), &there("", "").replace("a1", "G1")), vec!["both have a row g1".to_string()]);
-        assert_eq!(of(&note("", "", "").replace("key: true", "key: true, sensitivity: personal"), &there("", "").replace("a1", "G1").replace("key: true", "key: true, sensitivity: personal")), vec!["1 row has the same key as one there".to_string()], "a personal key is not quoted");
+        assert_eq!(of(&note("", "", "").replace("key: true", "key: true, sensitivity: personal"), &there("", "").replace("a1", "G1").replace("key: true", "key: true, sensitivity: personal")), vec!["a row here has the same key as one there".to_string()], "a personal key is not quoted");
     }
 
     #[test]
@@ -625,6 +796,80 @@ mod tests {
         assert_eq!(say(&a, &b, true), ["`score` is a whole number here and one of a list there", "`score` is in points here and grades there"]);
         // and what is private here is never named to who may not see it
         assert_eq!(say(&b.map(|(f, t)| (f, t)), &a, false), ["it has something private here: a person moves it on the page"]);
+    }
+
+    /// A row's key means something only among its own rows (0.4.38 re-check: Globex's note about its Project p1 landed on
+    /// the business's own p1): the row it names has to be there, and be the same one, however the two are linked.
+    #[test]
+    fn a_row_that_would_name_another_thing_there_stays() {
+        let project = |rows: &str| format!("entity: Project\ndescription: One project.\nproperties:\n  project_id: {{ type: string, key: true }}\n  title: string\n  note_id: string\n{}", rows);
+        let one = |title: &str| project(&format!("instances:\n  - {{ project_id: p1, title: {} }}\n", title));
+        let link = "relationships:\n  about_project: { to: Project, cardinality: many_to_one }\n";
+        let via = "relationships:\n  about_project: { to: Project, cardinality: many_to_one, via: about }\n";
+        let (by_name, by_via, typed) = (note("  project_id: string\n", ", project_id: P1", link), note("  about: string\n", ", about: p1", via), note("  about: { type: Project }\n", ", about: p1", ""));
+        let unsaid = note("  project_id: string\n", ", project_id: p1", "");
+        for text in [&by_name, &by_via, &typed, &unsaid] {
+            let bare = text.replace(", project_id: P1", "").replace(", project_id: p1", "").replace(", about: p1", "").replace("g1", "a1");
+            let left = |here: &str, other: &str| say(&[TOP, ("types/note.yaml", text), ("types/project.yaml", here)], &[TOP, ("types/note.yaml", &bare), ("types/project.yaml", other)], true);
+            assert_eq!(left(&one("Spring promo"), &one("Office move")), ["its rows name Project p1, which is another one there"], "{}", text);
+            assert_eq!(left(&one("Spring promo"), &project("")), ["its rows name Project p1, which isn't there"]);
+            assert_eq!(left(&project(""), &one("Office move")).len(), 1, "a name that says nothing here may not come to say something there");
+            assert_eq!(left(&one("Spring promo"), &one("spring promo")), Vec::<String>::new());
+            assert_eq!(left(&project(""), &project("")), Vec::<String>::new());
+            // the entity it names goes along, or has no namesake there: said of a plain move too
+            let (here, other) = (ontology_of(&[TOP, ("types/note.yaml", text), ("types/project.yaml", &one("Spring promo"))]), ontology_of(&[TOP, ("types/project.yaml", &one("Office move"))]));
+            assert_eq!(may_go(&here, &other, "CallNote", true, &[]), Err("its rows name Project p1, which is another one there".into()));
+            assert_eq!(may_go(&here, &other, "CallNote", true, &[("entity".into(), "Project".into())]), Ok(()));
+        }
+        // the other end holds the key
+        let held = "relationships:\n  has_projects: { to: Project, cardinality: one_to_many, via: note_id }\n";
+        let holds = project("instances:\n  - { project_id: p1, title: Spring promo, note_id: g1 }\n");
+        assert_eq!(say(&[TOP, ("types/note.yaml", &note("", "", held)), ("types/project.yaml", &holds)], &[TOP, ("types/note.yaml", &there("", held)), ("types/project.yaml", &project(""))], true), ["its rows are linked to Project p1, which isn't there"]);
+        assert_eq!(say(&[TOP, ("types/note.yaml", &note("", "", held)), ("types/project.yaml", &project(""))], &[TOP, ("types/note.yaml", &there("", held)), ("types/project.yaml", &holds)], true), ["its rows are linked to Project p1, which is another one there"]);
+        // read from a table there: nobody can look it up
+        let table = project("source: { connection: crm, table: projects }\n");
+        let crm = ("sources/crm.yaml", "connection: crm\nkind: postgres\ndescription: Where projects are.\n");
+        assert_eq!(say(&[TOP, crm, ("types/note.yaml", &by_name), ("types/project.yaml", &one("Spring promo"))], &[TOP, crm, ("types/note.yaml", &there("  project_id: string\n", link)), ("types/project.yaml", &table)], true), ["its rows name Project p1, which nobody can look up: its rows are read from a table"]);
+        assert_eq!(say(&[TOP, crm, ("types/note.yaml", &by_name), ("types/project.yaml", &table)], &[TOP, crm, ("types/note.yaml", &there("  project_id: string\n", link)), ("types/project.yaml", &table)], true), Vec::<String>::new());
+        // to who may not see it there, a project that is private there isn't there
+        let private = format!("{}private: true\n", one("Office move"));
+        assert_eq!(say(&[TOP, ("types/note.yaml", &unsaid), ("types/project.yaml", &one("Spring promo"))], &[TOP, ("types/note.yaml", &there("  project_id: string\n", "")), ("types/project.yaml", &private)], false), ["its rows name Project p1, which isn't there"]);
+    }
+
+    /// Two customers' days: told apart by the whole key, never by its first field.
+    #[test]
+    fn a_key_of_several_fields_is_one_key() {
+        let day = |rows: &str| format!("entity: CallNote\ndescription: One day of one campaign.\nproperties:\n  day: {{ type: string, key: true }}\n  campaign: {{ type: string, key: true }}\n  spend: number\ninstances:\n{}", rows);
+        let ours = day("  - { day: 2026-12-01, campaign: brand, spend: 5 }\n");
+        assert_eq!(of(&ours, &day("  - { day: 2026-12-01, campaign: shop, spend: 7 }\n")), Vec::<String>::new());
+        assert_eq!(of(&ours, &day("  - { day: 2026-12-01, campaign: Brand, spend: 7 }\n")), ["both have a row 2026-12-01, brand"]);
+    }
+
+    /// A key only some may see there: a guess at one is never told right or wrong (security re-check, R2).
+    #[test]
+    fn a_private_key_there_answers_no_guess() {
+        let hidden = |id: &str| there("", "").replace("key: true }", "key: true, private: true }").replace("a1", id);
+        let ask = |id: &str| say(&[TOP, ("types/note.yaml", &note("", "", ""))], &[TOP, ("types/note.yaml", &hidden(id))], false);
+        assert_eq!(ask("g1"), ask("z9"));
+        assert_eq!(ask("g1"), ["`note_id` has no field there you can fill"]);
+        let personal = |rows: &str| there("", "").replace("key: true }", "key: true, sensitivity: personal }").replace("  - { note_id: a1, text: Weekly numbers please }\n", rows);
+        let two = "  - { note_id: x1, text: a }\n  - { note_id: x2, text: b }\n";
+        assert_eq!(of(&personal(two), &personal(two)), ["a row here has the same key as one there"], "and never how many");
+    }
+
+    /// What a number or a date counts is said by its description alone (ontology re-check, Should 5).
+    #[test]
+    fn a_number_described_another_way_is_another_number() {
+        let fee = |says: &str| format!("  fee: {{ type: number, description: {} }}\n", says);
+        for (here, other, why) in [
+            (fee("Monthly fee in US dollars"), fee("Yearly fee in thousands of euros"), Some("`fee` is described as \u{201c}Monthly fee in US dollars\u{201d} here and \u{201c}Yearly fee in thousands of euros\u{201d} there")),
+            (fee("Monthly fee"), "  fee: number\n".into(), Some("`fee` is described as \u{201c}Monthly fee\u{201d} here and nothing there")),
+            ("  fee: number\n".into(), fee("Yearly fee"), Some("`fee` is described as nothing here and \u{201c}Yearly fee\u{201d} there")),
+            (fee("Monthly fee"), fee("monthly  fee."), None),
+        ] {
+            assert_eq!(of(&note(&here, ", fee: 5", ""), &there(&other, "")), why.map(String::from).into_iter().collect::<Vec<_>>());
+        }
+        assert_eq!(of(&note("  tone: { type: string, description: How they sound. }\n", ", tone: glad", ""), &there("  tone: { type: string, description: Their mood. }\n", "")), Vec::<String>::new(), "a text says it itself");
     }
 
     #[test]

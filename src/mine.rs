@@ -380,7 +380,7 @@ pub(crate) fn lay(now: Option<&str>, from: Option<&str>, to: Option<&str>, file:
     if now == from {
         return Ok(to.map(str::to_string));
     }
-    if now == to {
+    if now == to || from == to {
         return Ok(now.map(str::to_string));
     }
     match (now, from, to) {
@@ -461,8 +461,12 @@ pub fn take_out(repo: &Repo, d: &Draft, id: &str, by: &str) -> Result<String, St
             many => format!("Saves {} need save {} ({}): take them out first, or leave it.", many.iter().map(|x| x.n.to_string()).collect::<Vec<_>>().join(" and "), s.n, why),
         });
     }
-    let message = format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, std::slice::from_ref(&s.id)));
-    commit_on(repo, d, &files, by, &message)
+    commit_on(repo, d, &files, by, &taken_out(s))
+}
+
+/// The message of the commit that takes a save out.
+pub(crate) fn taken_out(s: &Save) -> String {
+    format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, std::slice::from_ref(&s.id)))
 }
 
 /// Bring back a save that was taken out: the revert of its revert.
