@@ -1023,3 +1023,30 @@ fn what_main_added_since_leaves_only_after_an_update() {
     assert_eq!((a.holds("client-globex", "ad-1").as_str(), a.holds("acme-internal", "ad-1").lines().count(), a.holds("client-globex", "One order of theirs").lines().count()), ("", 1, 1));
     a.server.stop().unwrap();
 }
+
+/// A space starts with an empty glossary. Sam adds its first word after Priya's branch began there, and Priya moves the
+/// word away: no file and an empty one are the same nothing, so Update my branch has nothing to ask. A word both
+/// of them added there, each in their own way, is still named.
+#[test]
+fn the_first_word_of_a_glossary_leaves_after_an_update() {
+    if !has_git() {
+        return;
+    }
+    for own in [true, false] {
+        let a = acme(&format!("first-word-{}", own), &[MEETING], &[("glossary.yaml", "# Business words\nterms: []\n")]);
+        a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Order", "text": "One order of theirs." }));
+        a.sam_publishes("client-globex", json!({ "op": "add_term", "term": "MRR", "means": "Order", "description": "What comes in each month." }));
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-internal", "names": [{ "kind": "term", "name": "MRR" }] }));
+        if own {
+            a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_term", "term": "churn", "means": "Order", "description": "Who left." }));
+            a.sam_publishes("client-globex", json!({ "op": "add_term", "term": "churn", "means": "Order", "description": "Orders that stopped." }));
+            let no = a.priya.no("/api/structure/update", json!({}));
+            assert_eq!(no, "In glossary.yaml, the word \"churn\" was changed on main and in your branch, each in its own way. Make it what main has, press Update my branch, then change it. Or discard your branch.");
+        } else {
+            a.update();
+            a.publishes();
+            assert_eq!((a.holds("client-globex", "MRR").as_str(), a.holds("acme-internal", "term: MRR").as_str(), a.holds("client-globex", "One order of theirs").lines().count()), ("", "main:glossary.yaml", 1));
+        }
+        a.server.stop().unwrap();
+    }
+}

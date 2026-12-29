@@ -315,8 +315,10 @@ fn line_up_source(repo: &Repo, d: &branch::Draft, outs: &[&Move], by: &str) -> R
     for f in files {
         let base = text_at(repo, &d.base, f);
         let mine = d.files.iter().find(|(g, _)| g == f).map(|(_, t)| t.clone()).unwrap_or_else(|| base.clone());
-        // only a file the branch changed in no other way: else the usual line-up, which names a clash
-        if taken(base.as_deref(), f, &then).ok().flatten().as_deref().map(normal) != mine.as_deref().map(normal) {
+        // only a file the branch changed in no other way: else the usual line-up, which names a clash. A file with nothing
+        // left in it (the `terms: []` a space starts with) is as good as none
+        let has = |t: Option<&str>| t.filter(|t| moves::take_out_of(t, f, &[], "", &|_, _| false) != Ok(None)).map(normal);
+        if has(taken(base.as_deref(), f, &then).ok().flatten().as_deref()) != has(mine.as_deref()) {
             continue;
         }
         let head = text_at(repo, &d.head, f);
