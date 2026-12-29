@@ -1238,7 +1238,7 @@ const clFoot = (key, hid, left, kinds) => (hid > 0 ? `<li class="cl-foot"><butto
 // `o`: `key` (what its folds are kept under), `title` and `line` (each said unless false), `far` (somebody else's branch)
 function changesHtml(list, o){
   o = Object.assign({ key: 'c' }, o);
-  const table = (t, hid) => `<li${hid}><span class="cl-t">${t.table ? breakName(t.table) : 'a table not named yet'}</span><span class="cl-to">${t.op === 'remove' ? '<span class="hint">no longer fills</span>' : '<span aria-hidden="true">→</span><span class="sr">fills</span>'}<span>${clName('entity', { name: t.entity }, t.op, o.far)}${t.op === 'change' ? ' <span class="hint">read another table before</span>' : ''}</span></span></li>`;
+  const table = (t, hid) => `<li${hid}><span class="cl-t">${t.table ? breakName(t.table) : 'a table not named yet'}</span><span class="cl-to">${t.op === 'remove' ? '<span class="hint">no longer fills</span>' : '<span aria-hidden="true">→</span><span class="sr">fills</span>'}<span>${clName('entity', { name: t.entity }, t.op, o.far)}${t.op === 'change' ? ` <span class="hint">${t.was ? 'read ' + breakName(t.was) + ' before' : 'read another table before'}</span>` : ''}</span></span></li>`;
   const source = (s, hid) => {
     const key = `${o.key}/source/${s.name}`, rows = s.tables || [], cut = clCut(rows.length);
     return `<li${hid}><div class="cl-h">${clName('source', s, s.op, o.far)}${s.kind ? `<span class="hint">${esc(s.kind)}</span>` : ''}${s.op === 'add' ? tag('new', 'plain', 'small') : ''}</div>${rows.length ? `<ul class="cl-tree">${rows.map((t, j) => table(t, clHid(key, j, cut))).join('')}${clFoot(key, rows.length - cut, (s.total || 0) - rows.length, 'tables')}</ul>` : '<div class="hint">No entity reads a table of it yet.</div>'}</li>`;
@@ -1281,7 +1281,7 @@ const saidCut = (x) => x.length > SAID_LONG ? x.slice(0, SAID_LONG - 1).trimEnd(
 function saidBrief(text, one){
   const p = saidParts(text); if (!saidLong(p)) return p.join('; ');
   const k = !one && (p[0] + p[1]).length < SAID_LONG ? 2 : 1;
-  return `${p.slice(0, k).map(saidCut).join('; ')} and ${fmtN(p.length - k)} more`;
+  return `${p.slice(0, k).map(saidCut).join('; ')}; and ${fmtN(p.length - k)} more`;
 }
 const saidList = (p, key) => { const cut = p.length > 40 ? 30 : p.length; return `<ul>${p.map((x, j) => `<li${clHid(key, j, cut)}>${esc(cap(x))}</li>`).join('')}${clFoot(key, p.length - cut, 0)}</ul>`; };
 // `under`: a heading above says it in brief already, so a sentence that needs no list says nothing more
@@ -2709,8 +2709,10 @@ function pageNotes(looks, about){
 // Home's drawing, on a phone and on Needs you folded in one line; nothing for a reader, a release or a shipped example
 let ADV = null, ADV_AT = '';
 const advSteps = () => ((ADV && ADV.steps) || []).filter(s => s.do).map(s => s.kind === 'ask_first' ? { ...s, title: 'Say what this space is for' } : s);
+// an answer that counts here: one everybody goes by, or your own; what somebody who can't edit this space said counts for them
+const suCounts = (x) => x.counts_for !== 'them';
 // a new space nobody has answered anything about is asked on Home itself; after that, or Not now, one quiet line leads there
-const suOnHome = () => !!(ADV && ADV.new && (ADV.questions || []).length && !(ADV.answered || []).length && advSteps().some(s => s.kind === 'ask_first') && tier() !== 'phone');
+const suOnHome = () => !!(ADV && ADV.new && (ADV.questions || []).length && !(ADV.answered || []).some(suCounts) && advSteps().some(s => s.kind === 'ask_first') && tier() !== 'phone');
 async function loadAdvice(again){
   const at = SPACE + '@' + LOADED_AT; if (!again && ADV_AT === at) return;
   ADV_AT = at; let r = null;
@@ -2734,8 +2736,9 @@ function advHtml(asked){
   if (!ADV) return '';
   const steps = advSteps().filter(s => !(asked && s.kind === 'ask_first')), show = ui.advAll ? steps : steps.slice(0, 3), left = steps.length - show.length + (ui.advAll ? 0 : ADV.more || 0);
   const out = ADV.set_aside || [], q = (ADV.questions || []).length, a = (ADV.answered || []).length;
-  // the questions are a step of their own while nobody has answered any; else one line that opens them
-  const ask = asked || steps.some(s => s.kind === 'ask_first') ? '' : q ? `<button type="button" class="lnk" onclick="go('setup')">Answer ${esc(plural(q, 'question'))} about this space</button>` : a ? `<button type="button" class="lnk" onclick="go('setup')">What this space is for</button>` : '';
+  // the questions are a step of their own while nobody has answered any; else one line that opens them, which asks nothing
+  // once somebody said Not now
+  const quiet = out.some(x => String(x.id).startsWith('ask_first')), ask = asked || steps.some(s => s.kind === 'ask_first') ? '' : q && !quiet ? `<button type="button" class="lnk" onclick="go('setup')">Answer ${esc(plural(q, 'question'))} about this space</button>` : a || q ? `<button type="button" class="lnk" onclick="go('setup')">What this space is for</button>` : '';
   const foot = [left > 0 && !ui.advAll ? `<button type="button" class="lnk" onclick="ui.advAll=true;advRedraw('.adv-list > li:nth-child(4) button')">${grouped(left)} more</button>` : '', ask].filter(Boolean).join('');
   if (!steps.length && !foot && !out.length) return '';
   return `<section class="adv" aria-label="Next steps">${steps.length ? `<ol class="adv-list">${show.map(advStepHtml).join('')}</ol>` : ''}${ui.advAll && ADV.more ? `<div class="hint">${esc(plural(ADV.more, 'more step', 'more steps'))} once these are done or set aside.</div>` : ''}${foot ? `<div class="adv-foot">${foot}</div>` : ''}${out.length ? `<details class="adv-out"${ui.advOut ? ' open' : ''} ontoggle="ui.advOut=this.open"><summary>Set aside (${grouped(out.length)})</summary><ul class="adv-list">${out.map(x => `<li><span>${esc(x.words)}</span><span class="hint">${esc([x.by, x.at && shortDate(x.at)].filter(Boolean).join(' · '))}</span><button type="button" class="lnk self-start" onclick="advNotNow(${jq(x.id)},true)" aria-label="${esc('Bring back: ' + x.words)}">Bring back</button></li>`).join('')}</ul></details>` : ''}</section>`;
@@ -2790,7 +2793,7 @@ function suPick(id, o, btn){
 }
 function setupHtml(){
   if (!ADV) return '';
-  const S = su(), left = ADV.questions || [], again = (ADV.answered || []).filter(x => S.change.includes(x.id)), qs = left.concat(again), n = qs.length;
+  const S = su(), left = ADV.questions || [], again = (ADV.answered || []).filter((x, i, all) => S.change.includes(x.id) && all.findIndex(y => y.id === x.id) === i), qs = left.concat(again), n = qs.length;
   if (!n) return '';
   const many = ['', 'One question', 'Two questions', 'Three questions', 'Four questions', 'Five questions'][n] || plural(n, 'question');
   return `<section class="card su" aria-labelledby="su-h"><div><h2 class="title-s" id="su-h" tabindex="-1">${esc(left.length ? many + ' about this space' : 'Change what you said')}</h2><div class="hint">What you say here decides which next steps you and your AIs are offered. Skip what you don’t know yet.</div></div>${qs.map(suQuestionHtml).join('')}<div class="row"><button type="button" class="primary small" onclick="suSave()">Save answers</button>${again.length ? `<button type="button" class="lnk" onclick="ui.su=null;render()">Cancel</button>` : route.screen !== 'setup' ? `<button type="button" class="lnk" onclick="advNotNow('ask_first:')">Not now</button>` : ''}</div></section>`;
@@ -2806,7 +2809,7 @@ async function suSave(){
 }
 // a kept answer opened again: the ready answers in it pressed, the rest in the box
 function suChange(id){
-  const x = ((ADV && ADV.answered) || []).find(y => y.id === id); if (!x) return;
+  const all = ((ADV && ADV.answered) || []).filter(y => y.id === id && suCounts(y)), x = all.find(y => y.yours) || all[0]; if (!x) return;
   const S = su(), parts = String(x.answer || '').split('; '); S.change = S.change.filter(y => y !== id).concat([id]);
   S.a[id] = { picks: (x.options || []).filter(o => parts.includes(o)), text: parts.filter(p => !(x.options || []).includes(p)).join(id === 'questions' ? '\n' : '; ') };
   render().then(() => { const el = $('su-t-' + id); if (el) el.focus(); });
@@ -2817,7 +2820,7 @@ async function renderSetup(v){
   const head = pageHead({ eyebrow: crumb('Home'), title: 'What this space is for', desc: 'Your own words for it, so you and your AIs are offered the right next steps.' });
   if (!ADV) { v.innerHTML = main(head + `<div class="empty-st"><p>${READING ? 'You are reading a release. These questions are about main now.' : 'You can read this space, and somebody who edits it answers these.'}</p><button type="button" class="small" onclick="go('home')">Back to Home</button></div>`, '', 'reading'); return; }
   const said = (ADV.answered || []).filter(x => !su().change.includes(x.id));
-  v.innerHTML = main(head + setupHtml() + (said.length ? `<section class="card"><h2 class="title-s" id="su-done" tabindex="-1">Answered</h2><dl class="su-said">${said.map(x => `<div><dt>${esc(x.ask)}</dt><dd>${esc(x.answer)}${x.by ? ` <span class="hint">${esc([x.by, x.at && shortDate(x.at)].filter(Boolean).join(' · '))}</span>` : ''}</dd><dd class="su-ch"><button type="button" class="lnk" onclick="suChange(${jq(x.id)})" aria-label="${esc('Change: ' + x.ask)}">Change</button></dd></div>`).join('')}</dl></section>` : '') + (said.length && advHtml(true) ? `<h3>Next steps</h3><div class="card" id="adv-setup">${advHtml(true)}</div>` : ''), '', 'reading');
+  v.innerHTML = main(head + setupHtml() + (said.length ? `<section class="card"><h2 class="title-s" id="su-done" tabindex="-1">Answered</h2><dl class="su-said">${said.map(x => `<div><dt>${esc(x.ask)}</dt><dd>${esc(x.answer)}${x.by ? ` <span class="hint">${esc([x.by, x.at && shortDate(x.at)].filter(Boolean).join(' · '))}</span>` : ''}${x.counts_for ? `<div class="hint">Counts for ${esc(x.counts_for === 'you' ? 'you and your AI' : (x.by || 'them') + ' and their AI')} only, until somebody who edits this space answers.</div>` : ''}</dd>${suCounts(x) ? `<dd class="su-ch"><button type="button" class="lnk" onclick="suChange(${jq(x.id)})" aria-label="${esc('Change: ' + x.ask)}">Change</button></dd>` : ''}</div>`).join('')}</dl></section>` : '') + (said.length && advHtml(true) ? `<h3>Next steps</h3><div class="card" id="adv-setup">${advHtml(true)}</div>` : ''), '', 'reading');
 }
 // "What to do next": the nudges both Home and Map show, in the page's words; `started`: the card for a first entity is there
 function nextSteps(started){
@@ -5789,7 +5792,7 @@ async function createSpace(){
   // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
   if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
-  try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}${r.not_marked_internal ? ' · not marked internal: ' + r.not_marked_internal : ''}`); } catch (e) {}
+  try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
 }
 
@@ -7441,7 +7444,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 const levelWords = (l) => l === 'direct' ? 'direct (writes straight in when the server allows edits)' : l === 'propose' ? 'propose (may suggest)' : 'read (read only)';
 function tokensCard(){
   const list = ((NAMED_TOKENS && NAMED_TOKENS.tokens) || []).filter(t => !t.kind);
-  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span><span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span>${t.level === 'direct' && !t.spaces && !t.person ? '<span class="hint">acts as the workspace’s owner</span>' : ''}<span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
   const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
@@ -9209,7 +9212,7 @@ function actHtml(a){
 async function reopenP(id){ if (!decideName()) return; const r = await post(B + '/api/proposals/reopen', { id }); if (r.error) { note(r.error, true); return; } note('Waiting for review again'); if (route.screen === 'review') renderReview($('view')); else render(); }
 
 // --- the review screen: one proposal, by meaning ---
-const SYM = { add: '+', change: '~', remove: '−', rename: '↷' };
+const SYM = { add: '+', change: '~', remove: '−', rename: '↷', retire: '−' };
 const KIND_WORD = { space: 'the space', private: 'private', policy: 'policy', people: 'people', field_set: 'field set', area: 'area', entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'also called', function: 'function', action: 'action' };
 const KIND_HINT = { entity: 'entity', metric: 'metric', source: 'source', link: 'link', rule: 'guardrail', word: 'word', function: 'function', action: 'action' };
 let RV = null;
@@ -10413,7 +10416,7 @@ function stCard(c, own){
   const moves = (c.moves || []).map(mv => `<li>${esc(mv.words)}${mv.merge ? ' (merge)' : ''}${own && !mv.merge ? ` <button type="button" class="lnk" onclick="stDo('undo',{move:${jq(mv.id)}})">Undo</button>` : ''}</li>`);
   const spaces = (c.spaces || []).map(s => `<li>New space ${esc(s.id)}${s.open.length ? ' · opens for ' + esc(s.open.map(o => o.name + ' (' + o.role + ')').join(', ')) : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{new_space:${jq(s.id)}})">Take it away</button>` : ''}</li>`);
   const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => { const pick = (c, label) => s.choice === c ? `<b>${esc(label)}</b>` : `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'${c}')">${esc(label)}</button>`; const now = s.choice ? (s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : 'waits for a choice'; return `<div>${esc(s.name)} is in both: ${esc(now)}${own ? ` · ${pick('keep', 'Keep ' + mg.into + '’s')} · ${pick('take', 'Take ' + mg.from + '’s')} · ${pick('both', 'Keep both…')}` : ''}</div>`; }).join('')} ${(mg.people_count || (mg.people || []).length) ? `<div>${esc((mg.people || []).length ? mg.people.join(', ') : plural(mg.people_count, 'person', 'people') + ' (who: its Owners see)')} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
-  const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main)}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'main'})">Take main’s</button>` : ''}</li>`);
+  const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main || 'taken out')}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{name:${jq(x.name)},take:'main'})">Take main’s</button>` : ''}</li>`);
   return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${li(merges)}${li(clashes)}${c.other_saves_words ? `<div class="hint">Other saves: ${esc(c.other_saves_words)}</div>` : ''}${(c.held || []).map(x => `<div class="banner warn">${esc(x.space)}’s policy holds “${esc(x.summary)}” (${esc(x.who || '')}): it would stop the publish half way.${own ? ` <button type="button" class="lnk" onclick="stDo('take_out',{space:${jq(x.space)},save:${jq(x.save)}})">Take it out</button>` : ''}</div>`).join('')}${c.after_words ? `<div class="hint">After this: ${esc(c.after_words)}</div>` : ''}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
 }
 async function stDo(what, body){
@@ -10438,7 +10441,8 @@ async function stPreview(to, names){
   const what = names.map(n => n.name).join(', ');
   let body = `<b>Move ${esc(what)} to ${esc(to)}</b><div class="hint">On your branch: your AIs read it there at once; everyone else reads main until you publish.</div>`;
   if (r.ok) {
-    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    body += `<div>Moves</div>${list((r.moves || []).map(m => m.name + (m.with ? ' (comes with ' + m.with + ')' : '') + (m.joined ? ` (${to} has it already: its rows go into that one)` : '') + (m.stub ? ' (a retired stub stays here: something still names it)' : '')))}`;
+    if ((r.kept || []).length) body += `<div class="hint">${esc(r.kept.join('. '))}.</div>`;
     if ((r.stays || []).length) body += `<div>Stays here (something here still names it)</div>${list(r.stays)}`;
     if ((r.copied || []).length) body += `<div>Copied there, and kept here too</div>${list(r.copied.map(c => 'the source ' + c))}`;
     if ((r.moved_sources || []).length) body += `<div>Moved there with them (nothing left here reads it), its open questions too</div>${list(r.moved_sources.map(c => 'the source ' + c))}`;

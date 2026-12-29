@@ -152,9 +152,10 @@ New space is always in view. At phone width it takes the width of the screen.
 ## 6. Sources written as notes (W199)
 
 An entity with no table of its own whose fields **and rows** list systems and tables is asked about at save time and
-listed on the page. It takes evidence, not one word: a row naming a data system (BigQuery, Snowflake, Google Sheets…) or
-a table path, beside fields such as `connection`, `dataset`, `system`, `destination`. A shipment's warehouse, a flight's
-connection and a restaurant's table stay quiet, and so does an entity bound to a real table.
+listed on the page. It takes evidence, not one word: a field named for where data lives (`connection`, `dataset`,
+`system`, `destination`) that holds a data store or a table, **and** a second sign that agrees (another such field, or an
+entity named as a list of sources). A shipment's warehouse, a flight's connection, a restaurant's table and a supplier who
+uses SAP stay quiet, and so does an entity bound to a real table. When only one sign is there, it says nothing.
 
 It says what to send instead, using only what the rows say:
 
@@ -162,23 +163,45 @@ It says what to send instead, using only what the rows say:
 > this space has no source. Record each system with `add_source {connection: <its name>, kind: bigquery}` … and connect
 > each entity to its table with `set_source`; ask for a table's name you don't have, never make one up.
 
+A table's name is read out of words only when it is quoted, or dotted or underscored after a word that says table ("our 3
+stores, from orders to returns" names none), and a person is asked before it is connected. The note is over once every
+system and every table in it is recorded. A dataset, a folder or an app that is still only in the note is named before
+anybody is asked to take the note out.
+
 A description that names a table is asked about too, when a word before the name says so ("from `globex_dw.orders`"). A
 list of an app's events in brackets (`invoice.paid`) is no table.
 
 ## 7. Which space something belongs in
 
-Worked out from the spaces the caller may open, never from another. Two directions:
+Worked out from the spaces the caller may open, never from another. **Wrong advice is worse than none**, so whose each
+space is comes first, from signs somebody put there:
 
-- **Into the business's own space.** The space isn't internal and there is one that is. An entity with no table behind it
-  is about working with the customer (contacts, emails, messages, call notes, approvals, onboarding, roadblocks,
-  renewals), or the internal space has an entity of that name already.
-- **Into a customer's space.** The space is internal, and an entity's table, source or name carries the name of another
-  space here (`globex_orders` beside `client-globex`).
+| A space is | when |
+| --- | --- |
+| the business's own | it is marked internal (told only to who may know the mark), or its `purpose` is the ready answer "Our own business, for our team only", or its id has the whole word `internal` |
+| a customer's | its `purpose` or `readers` is a ready answer that says so, or a customer key reads it, or its id has the whole word `client` or `customer` |
+| not known | nothing says, or two signs disagree |
+
+A description's words are no sign, and neither are words such as team, ops or agency in an id. An answer is a sign only
+when the owner, or somebody who edits every space, gave it. When the caller opens a space marked internal and may know it,
+only marked spaces are the business's own. Nothing is said about a space that isn't known. Two directions:
+
+- **Into the business's own space**, from a customer's. An entity with no table behind it is about working with the
+  customer (contacts, emails, messages, call notes, approvals, onboarding, roadblocks, renewals), or the business's own
+  space has an entity of that name already. Marked spaces come first, then how many of the names are there.
+- **Into a customer's space**, from the business's own or another customer's. An entity's table, source or name carries a
+  word that only that customer's space has (`globex_orders` beside `client-globex`). A word is counted over every space
+  the caller opens. Never into a space others build on, and never when the table carries this space's own word too.
 
 Said as a next step, with the entity that is there already ("Contact is in acme-internal already: add a row there"), the
 exact `move`, and one button on the page. An entity that is in the better space already takes the rows: the move adds them to it when
-both tell rows apart the same way and it has every field they fill; otherwise it says what to add first. Nothing moves
-without a person's yes. Which space is *marked* internal is told
+both tell rows apart the same way and nothing changes meaning. It is refused, saying what to settle first, when a field
+is missing there or differs in type, unit, format or allowed values, and when the entity they leave has decisions, open
+questions, links, guardrails, metrics or anything else of its own that the other lacks. Only descriptions and the area may
+differ: the new home keeps its own, and that is said before the move, in its answer and at Publish. A private field there
+sounds the same as a missing one. When main changes the entity after a branch put its rows elsewhere, Publish waits for a
+choice: main's (by the same rule), or the branch's, naming what is left behind. Nothing moves without a person's yes, and
+nothing is lost unsaid. Which space is *marked* internal is told
 only to somebody who owns every space, as on the page; others hear the space's name, which they open, and why it fits.
 
 ## 8. Ask first, then keep recommending
@@ -186,7 +209,14 @@ only to somebody who owns every space, as on the page; others hear the space's n
 **Five questions** for a space with next to nothing in it, each with ready answers: what it is for, who will read it, which
 systems hold the data, which three questions it must answer, what must stay internal. In `make_space`'s answer, in
 `summary` while the space is near empty, and on the page after New space. `propose_patch` op `setup_answers` keeps them,
-alone or among other ops. A space that says itself that it is the business's own is asked nothing.
+alone or among other ops. A space marked internal and a shared base are asked nothing, and Not now on the questions stops them in every answer and
+on the page.
+
+**Whose word counts.** An answer by the owner, or by somebody who edits the space, counts for everybody; one by somebody
+who may only suggest is shown with their name and counts for them and their AI. The same holds for Not now. Nobody's words
+are put inside another person's step: it says who answered and when, and where to read it. "What must stay with your
+team" is shown to whoever opens every space, and to who wrote it. Only a ready answer, or a whole "no", "none", "nothing"
+or "not sure", is acted on; other words are kept and shown.
 
 **At most three next steps** after each save, in `needs_you` (which counts the rest, `next_steps_more`), and on Home: each with `why`, `ask` (the question for the
 person, if there is one) and `call` (what to send). Ranked: what leaks or misleads first, then what stops an answer, then
@@ -212,7 +242,11 @@ The first step is also said in words in the save's own `note`, which an AI that 
 A step about many of the same writes four calls out and names the rest, so it never pushes what a save found out of its
 answer.
 
-`not_now` (the op, and the page's Not now) sets a step aside for good in that space; the page can bring it back.
+`not_now` (the op, and the page's Not now) sets a step aside in that space until it is brought back; a step about more
+than it can name is set aside whole. A person has a bounded number of them, and of `make_space` suggestions waiting.
+
+A blank in a call (`<the connection you use>`) is refused by every op that takes words, keys or names when it is sent as
+it is. A server that takes no edits keeps no answer, and leaves no suggestion nobody could accept.
 
 **Where it is kept.** `.lorefile/workspace-advice.json` at the workspace's top: the answers, and what was set aside, by space. Not in
 the ontology's files (format 5 is frozen), and not in `spaces.json`, which an older Lorefile would refuse to read.

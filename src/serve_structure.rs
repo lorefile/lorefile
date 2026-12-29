@@ -493,7 +493,7 @@ fn own_structure(req: &Asked, ctx: &Ctx, r: &structure::Record, draft: &str) -> 
 fn cleared(req: &Asked, ctx: &Ctx, ws: &Ws, id: &str, body: &Json) {
     if str_field(body, "listed") == "clear" {
         let _ = ws.save(|| {
-            open_new_space(req, ctx, id, body, &[]);
+            clear_listed(req, ctx, id, body);
             Ok(())
         });
     }

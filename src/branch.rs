@@ -361,6 +361,12 @@ impl Draft {
         self.files.iter().filter_map(|(f, t)| t.clone().map(|t| (f.clone(), t))).collect()
     }
 
+    /// `pending`, with every file the branch deleted as an empty text, so an edit planned on top of it doesn't find main's
+    /// again (0.4.38 reviews: a correction asked for an entity another save had moved away).
+    pub fn planned(&self) -> HashMap<String, String> {
+        self.files.iter().map(|(f, t)| (f.clone(), t.clone().unwrap_or_default())).collect()
+    }
+
     pub fn behind(&self) -> bool {
         self.base != self.head
     }

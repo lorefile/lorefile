@@ -200,6 +200,9 @@ fn token_add_list_revoke() {
     // `direct` writes only on a server with edits on, and says so (review ont S9)
     let out = run(&["add", "editor", "--level", "direct"]);
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("Made the token editor: direct (writes straight in when the server allows edits) · "), "{}", String::from_utf8_lossy(&out.stdout));
+    // and that it stands for the owner, unless it is kept to some spaces (0.4.38, security review N4)
+    let says = "It acts as the workspace's owner";
+    assert!(String::from_utf8_lossy(&out.stdout).contains(says) && !shown.contains(says), "{}", String::from_utf8_lossy(&out.stdout));
     assert!(String::from_utf8_lossy(&run(&["list"]).stdout).contains("direct (writes straight in when the server allows edits)"));
     assert!(run(&["revoke", "editor"]).status.success());
     let out = run(&["revoke", "nightly"]);

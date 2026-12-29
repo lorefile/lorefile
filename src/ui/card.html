@@ -289,7 +289,7 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
         var u = el('ul', 'tree');
         ts.forEach(function (t) {
           var gone = t.op === 'remove';
-          add(u, add(el('li'), el('span', 't', str(t.table) || 'no table named yet'), el('span', 'e', (gone ? 'no longer fills ' : '→ ') + str(t.entity))));
+          add(u, add(el('li'), el('span', 't', str(t.table) || 'no table named yet'), el('span', 'e', (gone ? 'no longer fills ' : '→ ') + str(t.entity) + (t.was ? ', read ' + str(t.was) + ' before' : ''))));
         });
         if (more > 0) add(u, add(el('li'), el('span', 'sub', more + ' more')));
         add(box, u);

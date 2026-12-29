@@ -392,6 +392,16 @@ pub(crate) fn tables_named(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether a name of `tables_named` is the spreadsheet itself and not a tab of it: `Google Sheet "Daily revenue", tab
+/// daily_revenue`. Said only of a text that names a tab after it.
+pub(crate) fn the_file_itself(text: &str, name: &str) -> bool {
+    static SHEET: OnceLock<regex::Regex> = OnceLock::new();
+    static TAB: OnceLock<regex::Regex> = OnceLock::new();
+    let sheet = SHEET.get_or_init(|| regex::Regex::new(r#"(?i)\b(sheets?|spreadsheets?|workbooks?|files?)\s*[:,]?\s*["“'‘`]?$"#).unwrap());
+    let tab = TAB.get_or_init(|| regex::Regex::new(r"(?i)\btabs?\b").unwrap());
+    text.find(name).is_some_and(|i| sheet.is_match(&text[..i]) && tab.is_match(&text[i + name.len()..]))
+}
+
 /// Whether only a list's own words stand between two names: ", ", " and ", or what one holds in brackets.
 fn only_lists(between: &str) -> bool {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
@@ -909,6 +919,9 @@ mod tests {
             ("The sheet 'Q3 Promo Plan', tabs \"July\" and \"August\"", &["Q3 Promo Plan", "July", "August"]),
         ] {
             assert_eq!(tables_named(text), tables, "{}", text);
+        }
+        for (text, name, file) in [("Google Sheet \"Daily revenue\", tab daily_revenue. Finance types it in.", "Daily revenue", true), ("The sheet 'Q3 Promo Plan', tabs \"July\" and \"August\"", "July", false), ("Google Sheet \"Daily revenue\"", "Daily revenue", false), ("The promo calendar sheet, tab \"promos\"", "promos", false)] {
+            assert_eq!(the_file_itself(text, name), file, "{}", text);
         }
     }
 

@@ -694,14 +694,22 @@ pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, n
     }
     ws.dir_of(from)?;
     let id = crate::spaces::slug(new_space);
-    {
-        let r = ws.reg.lock().unwrap_or_else(|e| e.into_inner());
-        if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
-            return Err(format!("`{}` can't be the new space's name: pick another (nothing was written)", id));
-        }
+    if no_name(ws, who, &id) {
+        return Err(format!("`{}` can't be the new space's name: pick another (nothing was written)", id));
     }
     let vf = View::of(ws, from, who.draft)?;
     into_blank(&vf, &id, as_base, |vt| plan_between(ws, who, items, from, &id, &vf, vt, &How { as_base, ..Default::default() }).map(|_| ()))
+}
+
+/// Whether a new space can't be called `id`, as far as this person can know (0.4.38): nothing of a name is left, or a
+/// space they can open has it. One they can't open sounds like a free name, as in `make_space`: whoever accepts the
+/// split hears that it is taken (`shape::split`).
+fn no_name(ws: &Ws, who: &Who, id: &str) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    let taken = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(id).is_some() || ws.root.join(id).exists();
+    taken && (who.role)(id).is_some()
 }
 
 /// `then` with a blank space called `id` that is never made: a scratch folder outside the workspace, taken away after.
@@ -816,8 +824,7 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
     let done = match op {
         "split_space" => {
             let id = crate::spaces::slug(new_space);
-            let taken = id.is_empty() || ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(&id).is_some() || ws.root.join(&id).exists();
-            if taken {
+            if no_name(ws, who, &id) {
                 return failed(format!("`{}` can't be the new space's name: pick another (nothing was written)", id), items);
             }
             into_blank(&vf, &id, as_base, |vt| {

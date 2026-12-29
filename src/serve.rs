@@ -1808,29 +1808,41 @@ const TOOLS_FROM_AI: &str = "An AI sends another MCP's tool list over MCP (learn
 /// The most steps the page is sent at once: the first three, and the rest behind "Show more".
 const PAGE_STEPS: usize = 12;
 
+/// Whose word it is on the page (`voice_of`): the same id their own AI has, so what they told it is theirs here too.
+fn page_voice(req: &Asked, ctx: &Ctx, space: &str) -> crate::advice::Voice {
+    let reach = req.reach(ctx);
+    let owner = matches!(req.me, Me::Owner | Me::Nobody) || reach.owns_every_space();
+    let named = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
+    let (id, name) = match &named {
+        Some(n) => (draft_key(req, &crate::trust::by_words(Some(n), "page")), crate::trust::who_said(n)),
+        None if owner => ("owner".to_string(), "the owner".to_string()),
+        None => (String::new(), "a person".to_string()),
+    };
+    voice_of(&reach, owner, true, id, name, space)
+}
+
 /// `GET /api/next-steps` (0.4.38, specs/2026-12-29-spaces-pr-view-and-advice.md, item 8): the setup questions, answered and
 /// not, the ranked steps an AI's save gets (`advice::steps`), each with what one press does, and what was set aside.
 /// Somebody who may only read is asked nothing; a space this person can't open is never named.
 fn next_steps(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, st: &Loaded, space: &Space, editable: bool) -> Resp {
     let may = editable && !space.builtin && req.here.is_none_or(|r| r >= Role::Suggester);
     let reach = req.reach(ctx);
-    let around = if may { crate::advice::around(reg, &space.id, &|id| reach.open_as(id).is_some()) } else { None };
+    let around = if may { crate::advice::around(reg, &space.id, &|id| reach.open_as(id).is_some(), page_voice(req, ctx, &space.id)) } else { None };
     let Some(mut a) = around else {
         return json_response_private(200, &json!({ "may_answer": false, "new": false, "questions": [], "answered": [], "steps": [], "more": 0, "set_aside": [] }));
     };
-    a.owner = matches!(req.me, Me::Owner | Me::Nobody) || reach.owns_every_space();
     a.may_make = reach.may_make_space() && !ctx.require_review;
     let person = header_name(req).map(|n| crate::trust::by_words(Some(&n), "page")).unwrap_or_default();
     a.draft = (!person.is_empty()).then(|| (reg.lock().unwrap_or_else(|e| e.into_inner()).root.clone(), draft_key(req, &person)));
-    let steps = crate::advice::steps(&st.ont, &st.report.diags, &a, &[]);
+    let steps = crate::advice::steps(&st.ont, &st.report.diags, &a, &Default::default());
     json_response_private(200, &json!({
         "may_answer": true,
         "new": crate::advice::asks(&st.ont, &a),
         "questions": crate::advice::unanswered_in(&a),
-        "answered": crate::advice::answered(&a.said),
+        "answered": crate::advice::answered(&a),
         "steps": steps.iter().take(PAGE_STEPS).map(crate::advice::Step::page).collect::<Vec<_>>(),
         "more": steps.len().saturating_sub(PAGE_STEPS),
-        "set_aside": crate::advice::set_aside(&st.ont, &a.said),
+        "set_aside": crate::advice::set_aside(&st.ont, &a),
     }))
 }
 
@@ -1850,17 +1862,17 @@ fn keep_advice(req: &Asked, ctx: &Ctx, space: &str, method: &Method, path: &str,
     if builtin || !editable {
         return json_response_private(403, &json!({ "error": if builtin { SHIPPED_READ_ONLY } else { "edit mode is off; start the server with --allow-edit" }, "editable": false }));
     }
-    let me = req.me.person().map(|p| p.name.clone()).or_else(|| header_name(req));
-    let by = crate::trust::who_said(&crate::trust::by_words(me.as_deref(), "page"));
+    let me = page_voice(req, ctx, space);
     let kept = if path.ends_with("/answers") {
-        crate::advice::read_answers(body.get("answers").unwrap_or(&Json::Null)).and_then(|a| crate::advice::answer(&ctx.root, space, &a, &by))
+        crate::advice::read_answers(body.get("answers").unwrap_or(&Json::Null)).and_then(|a| crate::advice::answer(&ctx.root, space, &a, &me))
     } else {
-        crate::advice::not_now(&ctx.root, space, str_field(body, "id"), body.get("back").and_then(Json::as_bool) == Some(true), &by)
+        crate::advice::not_now(&ctx.root, space, str_field(body, "id"), body.get("back").and_then(Json::as_bool) == Some(true), &me)
     };
     match kept {
         Ok(s) => {
             ctx.changes.other();
-            json_response_private(200, &json!({ "ok": true, "questions": crate::advice::unanswered(&s), "answered": crate::advice::answered(&s) }))
+            let a = crate::advice::Around { id: space.to_string(), said: s, me, ..Default::default() };
+            json_response_private(200, &json!({ "ok": true, "questions": crate::advice::unanswered(&a.said), "answered": crate::advice::answered(&a) }))
         }
         Err(e) => json_response_private(400, &json!({ "error": cap_first(&e) })),
     }
@@ -2516,7 +2528,7 @@ fn is_edit(method: &Method, path: &str) -> bool {
 #[allow(clippy::too_many_arguments)] // the request's parts and the person's branch; a struct would only rename them
 fn draft_write(ctx: &Ctx, space_id: &str, main: &Loaded, view: &Loaded, repo: &crate::branch::Repo, draft: Option<&crate::branch::Draft>, cfg: EditConfig, method: &Method, path: &str, params: &HashMap<String, String>, body: &Json, by: &str, id: &str) -> Resp {
     let id = id.to_string();
-    let pending = draft.map(|d| d.pending()).unwrap_or_default();
+    let pending = draft.map(|d| d.planned()).unwrap_or_default();
     let ws = patch::Workspace { ont: &view.ont, pending: &pending };
     let mut extra = json!({});
     let planned: Result<Planned, String> = if *method == Method::Delete {
@@ -5752,14 +5764,18 @@ fn still_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Option<Resp> {
     Some(json_response_private(409, &j))
 }
 
-/// Once a new space is made (access per space, Part 10): its id cleared from the lists that still named it when its
-/// maker said so, then each person added on the screen given their role in it. A line in the log and an
-/// `access_changed` event each. Who opens it now, for the answer.
-fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Person, Role)]) -> Json {
-    let by = match &req.me {
+/// Who makes a new space on the page, as its log names them.
+fn space_maker(req: &Asked, body: &Json) -> String {
+    match &req.me {
         Me::Person(p) => p.name.clone(),
         _ => usable_name(body, req).map(|n| crate::trust::who_said(&n)).filter(|n| !n.is_empty() && n != "a person").unwrap_or_else(|| "the owner".to_string()),
-    };
+    }
+}
+
+/// Before a new space is made (access per space, Part 10): its id cleared from the lists that still name it, when its maker
+/// said so. A line in the log and an `access_changed` event each; how many, for the answer.
+fn clear_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Json {
+    let by = space_maker(req, body);
     // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
     let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
     let mut cleared = json!(null);
@@ -5774,6 +5790,15 @@ fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Pers
         let connections = ctx.oauth.as_ref().and_then(|o| o.drop_space(id).ok()).unwrap_or(0);
         cleared = json!({ "people": gone.len(), "tokens": tokens, "connections": connections });
     }
+    cleared
+}
+
+/// Once a new space is made: each person added on the screen given their role in it, a line in the log and an
+/// `access_changed` event each. Who opens it now, for the answer.
+fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Person, Role)], cleared: Json) -> Json {
+    let by = space_maker(req, body);
+    // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
+    let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
     let mut opened: Vec<Json> = Vec::new();
     let mut not: Vec<String> = Vec::new();
     for (p, role) in people {
@@ -7106,20 +7131,38 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                 }
                 let plan = lock(reg).plan_space(str_field(&body, "name"), str_field(&body, "from")).map(|p| p.building_on(&bases).described(&about));
                 let by = usable_name(&body, req).unwrap_or_else(|| PAGE.to_string());
-                let made = plan.and_then(|plan| plan.make_by(&by));
+                // before anything can list it: its mark, nothing said of an older one of its name, and nobody an old list
+                // still let in (0.4.38 reviews)
+                let mut cleared = json!(null);
+                let made = plan.and_then(|plan| {
+                    let id = plan.id().to_string();
+                    if internal {
+                        if let Err(e) = crate::workspace::internal_from_the_start(&ctx.root, &id) {
+                            plan.give_up();
+                            return Err(format!("It can't be marked internal, so it was not made: {}", e));
+                        }
+                    }
+                    crate::advice::forget(&ctx.root, &id);
+                    cleared = clear_listed(req, ctx, &id, &body);
+                    let made = plan.make_by(&by);
+                    if made.is_err() && internal {
+                        crate::workspace::not_made(&ctx.root, &id);
+                    }
+                    made
+                });
                 match made {
                     Ok(space) => {
                         let space = lock(reg).add_space(space);
                         proposals::log(&space.dir, &by, &format!("created the space {}{}", space.id, if str_field(&body, "from").is_empty() { String::new() } else { format!(" from {}", str_field(&body, "from")) }), "ontology.yaml");
                         crate::events::emit(&space.dir, crate::events::saved(&by, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
-                        // who opens it (access per space, Part 10): an id still listed is cleared when its maker said
-                        // so, then the people added on the screen get their role in it
-                        let opened = open_new_space(req, ctx, &space.id, &body, &opens_new);
-                        crate::advice::forget(&ctx.root, &space.id);
-                        let marked = internal.then(|| crate::workspace::set_internal(&ctx.root, &space.id, true, &by).err()).flatten();
+                        if internal {
+                            team::log_line(&ctx.root, &by, "", std::slice::from_ref(&space.id), &format!("made {} internal: no customer key reads it, or a space built on it", space.id));
+                        }
+                        // who opens it (access per space, Part 10): the people added on the screen get their role in it
+                        let opened = open_new_space(req, ctx, &space.id, &body, &opens_new, cleared);
                         // the AI's suggestion it answers (0.4.38) leaves Needs you, for somebody who sees it
                         structure_routes::made_suggested(req, ctx, &by, str_field(&body, "suggested"), &space.id);
-                        json_response_private(200, &json!({ "ok": true, "written": true, "internal": internal && marked.is_none(), "not_marked_internal": marked, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me), "opened": opened }))
+                        json_response_private(200, &json!({ "ok": true, "written": true, "internal": internal, "space": space, "history": space.history, "summary": format!("Created the space {}", space.id), "spaces": reached_spaces(spaces_json(reg, ctx), &req.reach(ctx), &req.me), "opened": opened }))
                     }
                     Err(e) => json_response_private(400, &json!({ "error": e })),
                 }
@@ -8593,7 +8636,16 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     let customer = matches!(who, Caller::Token(g) if g.customer);
     let link_base = if customer { None } else { link_base };
     // a new space (0.4.38): whether this caller makes one now, and what the server knows of who would open it
-    let desk = SpaceDesk { ctx, owner: owns_the_workspace(who, &reached, ctx) };
+    let mine = person_branch(who, ctx);
+    let own = if mine.is_some() || matches!(who, Caller::Owner) { Reach { cap: None, ..reached.clone() } } else { reached.clone() };
+    let me = match (&mine, who) {
+        (Some(m), _) => m.id.clone(),
+        (None, Caller::Owner) => "owner".to_string(),
+        _ => format!("ai {}", via),
+    };
+    // an app's caller whose access the app didn't say decides nothing for the others
+    let known_as = !matches!(who, Caller::Host(g) if g.access.is_none());
+    let desk = SpaceDesk { ctx, owner: owns_the_workspace(who, &reached, ctx), own, me, known: known_as };
     let about = crate::mcp::AboutSpaces { may_make: may_make_by_ai(who, &reached, only.is_some(), ctx), owner: desk.owner, host: Some(&desk) };
     let mut hub = Hub {
         about,
@@ -8623,7 +8675,7 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // lane E: mcp
         max_bundle: ctx.uploads.bundle(),
         // lane D: host
-        mine: person_branch(who, ctx),
+        mine,
         cards: !customer,
         // access per space: its role in each space it reaches
         roles,
@@ -8699,7 +8751,7 @@ fn may_make_by_ai(who: &Caller, reached: &Reach, only: bool, ctx: &Ctx) -> crate
         return MayMake::No(crate::mcp::ONE_SPACE_ONLY.into());
     }
     if !ctx.edit.allow {
-        return MayMake::Suggest("this server doesn't take edits (--allow-edit)".into());
+        return MayMake::No(crate::mcp::NO_EDITS.into());
     }
     if ctx.require_review {
         return MayMake::No("This server requires a review, and AI apps read a new space at once, so it is made on the server's computer, in the folder of spaces (lorefile init <name>)".into());
@@ -8734,10 +8786,30 @@ fn owns_the_workspace(who: &Caller, reached: &Reach, ctx: &Ctx) -> bool {
     }
 }
 
+/// Whose word it is that a space is for this or that (0.4.38 reviews): the workspace's owner, or somebody who edits every
+/// space, says whose a space is; who edits this one says what counts for everybody here; who may only suggest here, what
+/// counts for them. `own`: what the person opens, by their own access.
+fn voice_of(own: &Reach, owner: bool, known: bool, id: String, name: String, space: &str) -> crate::advice::Voice {
+    crate::advice::Voice {
+        id,
+        name,
+        decides: owner || (known && own.may_make_space()),
+        edits: owner || (known && own.open_as(space).is_some_and(|r| r >= Role::Editor)),
+        opens_all: owner || (known && own.list.is_none() && own.access.every_role().is_some()),
+        owner,
+    }
+}
+
 /// What the server knows of a space an AI makes (0.4.38, `make_space`).
 struct SpaceDesk<'c> {
     ctx: &'c Ctx,
     owner: bool,
+    /// What the person this caller acts for opens, by their own access; its own, when it acts for nobody.
+    own: Reach,
+    /// Whose word it is (`advice::Voice::id`): the person's branch, as on the page.
+    me: String,
+    /// That access is known.
+    known: bool,
 }
 
 impl crate::mcp::SpaceHost for SpaceDesk<'_> {
@@ -8757,6 +8829,14 @@ impl crate::mcp::SpaceHost for SpaceDesk<'_> {
 
     fn made(&self, _id: &str) {
         self.ctx.changes.other();
+    }
+
+    fn voice(&self, space: &str) -> crate::advice::Voice {
+        voice_of(&self.own, self.owner, self.known, self.me.clone(), String::new(), space)
+    }
+
+    fn takes_edits(&self) -> bool {
+        self.ctx.edit.allow
     }
 }
 

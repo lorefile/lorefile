@@ -4716,7 +4716,8 @@ impl TokenSpec {
 
     /// \[experimental\] A token whose clean suggestions are written straight in, marked unverified,
     /// on a server started with [`ServeOptions::allow_edit`] (`--level direct`); on any other server
-    /// they wait for a person.
+    /// they wait for a person. Without [`TokenSpec::spaces`] it acts as the workspace's owner: it makes
+    /// spaces, marks them internal, and is told who opens each and which key-making keys there are.
     pub fn direct() -> TokenSpec {
         TokenSpec { level: TokenLevel::Direct, ..TokenSpec::read() }
     }

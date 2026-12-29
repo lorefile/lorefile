@@ -579,7 +579,8 @@ enum TokenCmd {
         #[arg(value_parser = token_name_arg)]
         name: String,
         /// read: it can't suggest. propose: what it suggests waits for a person. direct: written
-        /// when the server runs with --allow-edit, marked unverified.
+        /// when the server runs with --allow-edit, marked unverified. A direct token with no --space acts as the
+        /// workspace's owner: it makes spaces and marks them internal.
         #[arg(long, value_enum, default_value_t = tokens::Level::Read)]
         level: tokens::Level,
         /// The caller its checks carry (an action's may_be_called_by). Without it the token acts as no caller.
@@ -3254,6 +3255,9 @@ fn workspace_make(to: &Path, from: &Path, json_out: bool) -> Result<()> {
     Ok(())
 }
 
+/// What a direct token with no list of spaces may do, said where one is made.
+const DIRECT_IS_OWNER: &str = "It acts as the workspace's owner: on a server with --allow-edit it makes spaces, marks them internal, and is told who opens each. Give it --space to keep it to some.";
+
 /// `lorefile token add | list | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     if let Some(s) = tokens::why_new(dir) {
@@ -3322,6 +3326,7 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
             let who = acts_as.as_ref().map(|a| format!("acts as {}", a)).unwrap_or_else(|| "acts as no caller".into());
             let set = tools.as_ref().map(|t| format!(" · tools: {}", t.words())).unwrap_or_default();
+            let every = spaces.is_none();
             let reach = spaces.map(|s| format!(" · spaces: {}", s.join(", "))).unwrap_or_default();
             println!("Made the token {}: {} · {} · private definitions {}{}{}", name, level.words(), who, if *private { "on" } else { "off" }, set, reach);
             println!();
@@ -3329,6 +3334,10 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             println!();
             println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
             println!("Send it to the server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
+            // said where it is made (0.4.38 reviews): the AI behind it is told what only the owner is
+            if *level == tokens::Level::Direct && every {
+                println!("{}", DIRECT_IS_OWNER);
+            }
             println!("A server already running on this folder takes it from its next request.");
         }
         TokenCmd::List => {

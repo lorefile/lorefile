@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 /// What an operation plans against: the compiled ontology plus the files a
 /// batch has already changed but not written. A second op on the same file
-/// reads the first op's text, not the disk.
+/// reads the first op's text, not the disk. An empty text is a file that isn't there any more.
 pub struct Workspace<'a> {
     pub ont: &'a Ontology,
     pub pending: &'a HashMap<String, String>,
@@ -25,7 +25,7 @@ pub struct Workspace<'a> {
 
 impl Workspace<'_> {
     fn exists(&self, rel: &str) -> bool {
-        self.pending.contains_key(rel) || crate::store::is_file(&self.ont.root, rel)
+        self.pending.get(rel).map(|t| !t.is_empty()).unwrap_or_else(|| crate::store::is_file(&self.ont.root, rel))
     }
 
     /// A path made up here, as the space spells it (`onename::there`).
@@ -208,12 +208,9 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
     let mut summaries = Vec::new();
     let mut kinds = Vec::new();
     let mut op_files = Vec::new();
-    let mut current: Option<Ontology> = if start.is_empty() {
-        None
-    } else {
-        let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("{:#}", e))?)
-    };
+    // an empty text is a file that isn't there any more
+    let laid = |pending: &HashMap<String, String>| -> Overrides { pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()).filter(|v| !v.is_empty()))).collect() };
+    let mut current: Option<Ontology> = if start.is_empty() { None } else { Some(edit::compile_many(&ont.root, &laid(&pending)).map_err(|e| format!("{:#}", e))?) };
     // `make_parent` stands for several ops, planned one after another; an area op may write
     // several files at once. Both are worked out when their turn comes, against what came before.
     let mut queue: std::collections::VecDeque<(usize, Json)> = ops.iter().cloned().enumerate().collect();
@@ -247,8 +244,7 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
             op_files.push(p.file.clone());
         }
         // the next op sees the ontology with everything so far in place
-        let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        current = Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("op {}: {:#}", i + 1, e))?);
+        current = Some(edit::compile_many(&ont.root, &laid(&pending)).map_err(|e| format!("op {}: {:#}", i + 1, e))?);
     }
     let files = order.into_iter().map(|f| { let t = pending.remove(&f).unwrap_or_default(); (f, t) }).collect();
     Ok(BatchPlan { files, summaries, kinds, op_files })
@@ -887,6 +883,40 @@ fn check_descriptions(body: &Json) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A value that is still the blank a next step left for somebody to fill in (0.4.38 reviews): the whole of it is
+/// `<the connection you use>`. An address in angle brackets (`<https://…>`, `<dana@acme.example>`) is one.
+pub(crate) fn left_blank(s: &str) -> bool {
+    let Some(inner) = s.trim().strip_prefix('<').and_then(|s| s.strip_suffix('>')) else { return false };
+    let address = !inner.contains(char::is_whitespace) && (inner.contains("://") || inner.contains('@'));
+    !inner.trim().is_empty() && !inner.contains(['<', '>']) && !address
+}
+
+/// The first blank in what an op was sent, with where it is: `key`, `set.role`, a name in a list. Not read where a value
+/// is a pattern, or what a tool is called with, which may hold `<` and `>`.
+pub(crate) fn blank_in(v: &Json) -> Option<(String, String)> {
+    const OWN_LANGUAGE: [&str; 3] = ["pattern", "params", "args"];
+    fn walk(v: &Json, at: &str) -> Option<(String, String)> {
+        let under = |k: &str| if at.is_empty() { k.to_string() } else { format!("{}.{}", at, k) };
+        match v {
+            Json::String(s) => left_blank(s).then(|| (at.to_string(), s.trim().to_string())),
+            Json::Array(l) => l.iter().find_map(|x| walk(x, at)),
+            Json::Object(o) => o.iter().filter(|(k, _)| !OWN_LANGUAGE.contains(&k.as_str())).find_map(|(k, x)| if left_blank(k) { Some((if at.is_empty() { "a field".to_string() } else { at.to_string() }, k.trim().to_string())) } else { walk(x, &under(k)) }),
+            _ => None,
+        }
+    }
+    walk(v, "")
+}
+
+/// What a blank sent as it was is told: nothing is saved of a thing nobody named.
+pub(crate) fn blank_words(what: &str, at: &str, value: &str) -> String {
+    format!("{}'s `{}` is still the blank `{}`: ask the user what goes there, or leave the field out when nobody knows. Never send a blank as it is", what, at, value)
+}
+
+/// `blank_in` for one op, refused.
+fn check_blanks(body: &Json) -> Result<(), String> {
+    blank_in(body).map_or(Ok(()), |(at, value)| Err(blank_words(field(body, "op"), &at, &value)))
 }
 
 fn field<'a>(body: &'a Json, k: &str) -> &'a str {
@@ -2479,6 +2509,7 @@ pub fn plan(ont: &Ontology, body: &Json) -> Result<Patch, String> {
 /// what it made or changed (a field, a link or a binding for the ops about those).
 pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     check_fields(body)?;
+    check_blanks(body)?;
     check_descriptions(body)?;
     let decided = decided_of(body)?;
     let op = field(body, "op");
@@ -5448,6 +5479,35 @@ mod tests {
         assert_eq!(s.file, "sources/shop_warehouse.yaml");
         assert!(s.text.contains("kind: bigquery") && s.text.contains("dataset: shop"), "{}", s.text);
         assert!(plan(&ont, &json!({ "op": "add_source", "connection": "x", "kind": "mcp" })).is_err(), "mcp needs a server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value that is still the blank a next step left is refused in every op that takes words, keys or names, naming it
+    /// (0.4.38 reviews); text that only holds `<` and `>`, an address in brackets and a pattern are saved as they are.
+    #[test]
+    fn a_blank_nobody_filled_in_is_refused() {
+        let dir = std::env::temp_dir().join(format!("lorefile-blanks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: Its number. }\n  total: { type: number, unit: USD, description: What it came to. }\n").unwrap();
+        let ont = load_ontology(&dir).unwrap().0;
+        for (op, at) in [
+            (json!({ "op": "set_type_description", "type": "Order", "text": "<what it is>" }), "`text`"),
+            (json!({ "op": "add_term", "term": " <word> ", "means": "Order" }), "`term`"),
+            (json!({ "op": "set_row", "type": "Order", "key": "<order_id>", "set": { "total": 3 } }), "`key`"),
+            (json!({ "op": "set_row", "type": "Order", "key": "o-1", "set": { "total": "<what it came to>" } }), "`set.total`"),
+            (json!({ "op": "add_type", "name": "Shop", "description": "A shop.", "properties": { "<field>": { "type": "string" } } }), "`properties`"),
+            (json!({ "op": "add_source", "connection": "<name>", "kind": "bigquery" }), "`connection`"),
+            (json!({ "op": "add_decision", "kind": "entity", "name": "Order", "decided": { "statement": "Gift cards count", "by": "<who decided it>", "at": "2026-12-29" } }), "`decided.by`"),
+        ] {
+            let e = plan_many(&ont, std::slice::from_ref(&op)).err().unwrap_or_else(|| panic!("saved: {}", op));
+            assert!(e.contains(at) && e.contains("blank") && e.contains('<'), "{}: {}", op, e);
+        }
+        for text in ["Orders with a total < 5 or > 10", "Ask at <https://acme.example/orders>", "<b>Loud</b>", "Written <by hand> as they come"] {
+            assert!(!left_blank(text), "{}", text);
+        }
+        assert!(left_blank("<dana>") && !left_blank("<dana@acme.example>") && !left_blank("<>"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

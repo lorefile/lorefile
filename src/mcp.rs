@@ -30,7 +30,7 @@ mod structure_ops;
 // `make_space` (0.4.38): a new space, made now or suggested
 #[path = "mcp_space.rs"]
 mod space_ops;
-pub use space_ops::{AboutSpaces, MayMake, SpaceHost, ONE_SPACE_ONLY, SPACE_ABOUT_MAX};
+pub use space_ops::{AboutSpaces, MayMake, SpaceHost, NO_EDITS, ONE_SPACE_ONLY, SPACE_ABOUT_MAX};
 pub(crate) use space_ops::make_space_tool;
 
 const PROTOCOL: &str = "2025-06-18";
@@ -1124,6 +1124,9 @@ struct Instead {
     lost: Vec<String>,
 }
 
+/// The most parts `lost` names in an answer.
+const LOST_MAX: usize = 60;
+
 /// Names in a sentence: the first `n`, and how many more.
 fn a_few(names: &[String], n: usize) -> String {
     let shown = names.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
@@ -1663,8 +1666,8 @@ impl<'a> Server<'a> {
     pub(crate) fn list_and_steps(ont: &Ontology, after: &Ontology, changes: &[Json], diags: &[crate::validate::Diag], held: Option<&crate::private::PrivateSet>, around: Option<&crate::clash::Around>) -> (Json, Vec<Json>) {
         let list = crate::changelist::of(ont, after, changes, None, held, crate::changelist::ANSWER);
         let steps = around.and_then(|a| a.advice.as_ref()).map(|a| {
-            let touched: Vec<String> = changes.iter().filter(|c| c["kind"] == "entity").filter_map(|c| c["name"].as_str().map(String::from)).collect();
-            crate::advice::steps(after, diags, a, &touched).iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect()
+            let wrote = crate::advice::Wrote { entities: changes.iter().filter(|c| c["kind"] == "entity").filter_map(|c| c["name"].as_str().map(String::from)).collect(), more: changes.iter().any(|c| c["kind"] != "entity") };
+            crate::advice::steps(after, diags, a, &wrote).iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect()
         });
         (list, steps.unwrap_or_default())
     }
@@ -1978,9 +1981,10 @@ impl<'a> Server<'a> {
         Self::text(Self::pretty(&j), false)
     }
 
-    /// The files a person's branch writes, for planning the next save on top of it; empty for every other caller.
+    /// The files a person's branch writes (an empty text: one it deleted), for planning the next save on top of it; empty
+    /// for every other caller.
     fn pending(&self) -> HashMap<String, String> {
-        self.mine.as_ref().and_then(|m| m.draft.as_ref()).map(|d| d.pending()).unwrap_or_default()
+        self.mine.as_ref().and_then(|m| m.draft.as_ref()).map(|d| d.planned()).unwrap_or_default()
     }
 
     /// `list(kind="question")`: every known question the filters let through, one row each, with its
@@ -2152,7 +2156,7 @@ impl<'a> Server<'a> {
         }
         // what to do next (0.4.38), and what nobody said yet of a new space
         if let Some(a) = self.around.as_ref().and_then(|a| a.advice.as_ref()) {
-            let steps = crate::advice::steps(ont, &diags, a, &[]);
+            let steps = crate::advice::steps(ont, &diags, a, &Default::default());
             if !steps.is_empty() {
                 j["next_steps"] = Json::Array(steps.iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect());
                 if steps.len() > crate::advice::STEPS {
@@ -2161,6 +2165,12 @@ impl<'a> Server<'a> {
             }
             if crate::advice::asks(ont, a) {
                 j["ask_first"] = crate::advice::unanswered_in(a);
+            }
+            // what people said this space is for: their words, as data, with who said it and when. What somebody who may
+            // only suggest said is on the page, never in another person's AI
+            let said: Vec<Json> = crate::advice::answered(a).as_array().into_iter().flatten().filter(|x| x["counts_for"] != "them").cloned().collect();
+            if !said.is_empty() {
+                j["answered"] = Json::Array(said);
             }
         }
         j
@@ -2339,33 +2349,28 @@ impl<'a> Server<'a> {
         };
         // the branch as if that save weren't there
         let mut base: std::collections::BTreeMap<String, String> = start.into_iter().collect();
-        for (f, t) in &files {
-            match t {
-                Some(t) => base.insert(f.clone(), t.clone()),
-                None => base.remove(f),
-            };
-        }
-        let over: crate::loader::Overrides = base.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect();
+        base.extend(files.iter().map(|(f, t)| (f.clone(), t.clone().unwrap_or_default())));
+        // an empty text is a file that isn't there: one this save made, or one another save took away
+        let laid = |l: &mut dyn Iterator<Item = (&String, &String)>| -> crate::loader::Overrides { l.map(|(f, t)| (f.clone(), Some(t.clone()).filter(|t| !t.is_empty()))).collect() };
+        let over = laid(&mut base.iter());
         let base: Vec<(String, String)> = base.into_iter().collect();
         let compile = |ov: &crate::loader::Overrides| crate::compose::on_branch(&m.id, || edit::compile_many(&ont.root, ov));
         let Ok(was) = compile(&over) else { return (first, None) };
-        let plan = match patch::plan_many_over(&was, &base, ops) {
+        let mut plan = match patch::plan_many_over(&was, &base, ops) {
             Ok(p) => p,
             Err(e) => return (Err(e), None),
         };
-        let Ok(after) = compile(&plan.files.iter().map(|(f, t)| (f.clone(), Some(t.clone()))).collect()) else { return (first, None) };
-        // what the first save held and this one doesn't
-        let named = |c: &Json| c["name"].as_str().unwrap_or("").to_string();
-        let sent: std::collections::HashSet<(String, String)> = crate::review::compare_whole(&was, &after).iter().map(|c| (c["kind"].as_str().unwrap_or("").to_string(), named(c))).collect();
-        let left: Vec<String> = crate::review::compare_whole(&was, ont).iter().filter(|c| c["kind"] != "space" && !named(c).is_empty() && !sent.contains(&(c["kind"].as_str().unwrap_or("").to_string(), named(c)))).map(named).collect();
+        let Ok(after) = compile(&laid(&mut plan.files.iter().map(|(f, t)| (f, t)))) else { return (first, None) };
+        // what the first save held and this one doesn't: every part of it, a row and a field as much as an entity
+        let left = crate::review::left_out(&was, ont, &after);
         if !left.is_empty() && !whole {
             return (Err(format!("{}: {} holds it already. Send only the ops that change something, or the whole save again: what you sent leaves out {}. Send {} too, or add `whole: true` when {} should go", why, id, a_few(&left, 8), if left.len() == 1 { "it" } else { "them" }, if left.len() == 1 { "it" } else { "they" })), None);
         }
-        let written: std::collections::HashSet<&String> = plan.files.iter().map(|(f, _)| f).collect();
+        let written: std::collections::HashSet<String> = plan.files.iter().filter(|(_, t)| !t.is_empty()).map(|(f, _)| f.clone()).collect();
         let gone: Vec<String> = files.iter().filter(|(f, t)| t.is_none() && !written.contains(f)).map(|(f, _)| f.clone()).collect();
-        // said in the answer: what is not there any more, and what an entity it still holds lost
-        let lost: Vec<String> = crate::review::compare_whole(ont, &after).iter().filter(|c| c["op"] == "remove" && !named(c).is_empty()).map(named).collect();
-        (Ok(plan), Some(Instead { was, base: over, gone, lost }))
+        plan.files.retain(|(f, _)| !gone.contains(f));
+        // the same list, said in the answer: nothing goes without a word
+        (Ok(plan), Some(Instead { was, base: over, gone, lost: left }))
     }
 
     /// `save_mine`, checked against `instead` when the save takes the whole place of an earlier one.
@@ -2427,6 +2432,13 @@ impl<'a> Server<'a> {
             if let Some(mut j) = answer["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Json>(t).ok()) {
                 if let Some(n) = j["note"].as_str() {
                     j["note"] = json!(format!("{}; {}", n, asks.join("; ")));
+                    // every part of the first save that this one doesn't hold, for the user to hear (0.4.38 reviews)
+                    if let Some(i) = instead.filter(|i| !i.lost.is_empty()) {
+                        j["lost"] = json!(i.lost.iter().take(LOST_MAX).collect::<Vec<_>>());
+                        if i.lost.len() > LOST_MAX {
+                            j["lost_more"] = json!(i.lost.len() - LOST_MAX);
+                        }
+                    }
                     answer = Self::text(Self::pretty(&j), false);
                 }
             }
@@ -6585,6 +6597,12 @@ impl Hub<'_> {
                 }
                 if name == "spaces" {
                     return ok(Server::text(self.spaces_text(), false));
+                }
+                // a blank a next step left, sent as it was (0.4.38 reviews): refused here for what no planner of files sees
+                let made_elsewhere = name == "make_space" || name == "propose_patch" && matches!(args.get("op").and_then(|o| o.as_str()), Some("suggest_house_rule" | "promote" | "move" | "merge_space" | "split_space"));
+                if let Some((at, v)) = made_elsewhere.then(|| crate::patch::blank_in(&args)).flatten() {
+                    let what = if name == "make_space" { name } else { args["op"].as_str().unwrap_or(name) };
+                    return ok(Server::text(format!("{} (nothing was made)", crate::patch::blank_words(what, &at, &v)), true));
                 }
                 // a new space (0.4.38) belongs to no space yet: made now, or kept as a suggestion
                 if name == "make_space" {

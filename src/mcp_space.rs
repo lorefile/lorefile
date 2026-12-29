@@ -23,6 +23,11 @@ pub trait SpaceHost {
     fn opens(&self, id: &str) -> String;
     /// It is made: the open pages read the list of spaces again.
     fn made(&self, id: &str);
+    /// Whose word this caller's is in a space, for what is kept beside it (`advice`): the person it acts for, by their own
+    /// access, whatever its connection was given.
+    fn voice(&self, space: &str) -> crate::advice::Voice;
+    /// The server takes edits (`--allow-edit`): what is said about a space is kept as the page keeps it, or not at all.
+    fn takes_edits(&self) -> bool;
 }
 
 /// What a caller may do about the workspace itself (0.4.38).
@@ -36,7 +41,7 @@ pub struct AboutSpaces<'r> {
 impl AboutSpaces<'_> {
     /// Over stdio and in tests: a person's own folder. It makes a space where it may write (`--allow-edit`).
     pub fn local(edit: EditConfig) -> AboutSpaces<'static> {
-        AboutSpaces { may_make: if edit.allow { MayMake::Now } else { MayMake::Suggest("this server was started without --allow-edit".into()) }, owner: true, host: None }
+        AboutSpaces { may_make: if edit.allow { MayMake::Now } else { MayMake::No(NO_EDITS.into()) }, owner: true, host: None }
     }
 
     /// One space only (`--space`, a customer key, a library session): none is made here.
@@ -47,6 +52,13 @@ impl AboutSpaces<'_> {
 
 /// What a connection that serves one space is told.
 pub const ONE_SPACE_ONLY: &str = "This connection serves one space, so no other is made here. A person makes one on the page (New space)";
+
+/// What a server without `--allow-edit` says: it can't make a space, and nobody could accept a suggestion to.
+pub const NO_EDITS: &str = "This server takes no edits, so no space is made here, by a person either. Start it with --allow-edit, or make one on its computer: lorefile init <name>";
+
+/// The most new spaces one person's AIs may have waiting for somebody to make (0.4.38 reviews).
+#[cfg(feature = "serve")]
+const WAITING_MAX: usize = 10;
 
 /// The `make_space` tool as a client sees it.
 pub fn make_space_tool(may: &MayMake) -> Json {
@@ -63,7 +75,7 @@ pub fn make_space_tool(may: &MayMake) -> Json {
             "properties": {
                 "name": { "type": "string", "maxLength": 60, "description": "The new space's name, as the others here are named: \"client-globex\" beside \"client-initech\". Letters, digits and dashes; it becomes the id you send as `space`" },
                 "description": { "type": "string", "maxLength": 400, "description": "One or two sentences: whose business this is and what the space is for, in the user's words. Everybody who opens the space reads it, a customer too: no names of people, and nothing from the user's own notes" },
-                "builds_on": { "type": "array", "items": { "type": "string" }, "description": "The spaces here it builds on, by id: a shared base whose entities, words and rules it should have. `spaces` says what the others build on; a customer's space builds on the same base as the other customers' do, whatever business each is in. [] for none" },
+                "builds_on": { "type": "array", "items": { "type": "string" }, "description": "The spaces here it builds on, by id: a shared base whose entities, words and rules it should have. `spaces` says what the others build on; a new space usually builds on what the others like it do (one more customer, on what the other customers' spaces build on, whatever business each is in). [] for none" },
                 "template": { "type": "string", "description": "A business template to start from (`list_templates`), only when the user picked one. Leave it out for a blank space" },
                 "internal": { "type": "boolean", "description": "true for the business's own notes and work (contacts, call notes, approvals), which no customer key may ever read. Only the workspace's owner, or their own AI, may set it" },
                 "reason": { "type": "string", "description": "Why, for the person who sees it" }
@@ -99,7 +111,7 @@ impl Hub<'_> {
         if !self.can_propose {
             return Server::text(self.read_only, true);
         }
-        let asked = match self.asked_space(args) {
+        let asked = match self.asked_space(args, may == MayMake::Now) {
             Ok(a) => a,
             Err(e) => return no(&e),
         };
@@ -109,7 +121,9 @@ impl Hub<'_> {
         }
     }
 
-    fn asked_space(&self, args: &Json) -> Result<Asked, String> {
+    /// `now`: it is made at once; else it is left as a suggestion, and whether the name is taken by a space this caller
+    /// can't open is said to the person who makes it, never here.
+    fn asked_space(&self, args: &Json, now: bool) -> Result<Asked, String> {
         let get = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).unwrap_or("").to_string();
         let name = get("name");
         let id = crate::spaces::slug(&name);
@@ -137,21 +151,30 @@ impl Hub<'_> {
             }
         }
         if r.spaces.contains_key(&id) || r.root.join(&id).exists() {
-            let whose = if r.info(&id).is_some_and(|s| !s.builtin) && self.may_open(&id) { format!("send space: \"{}\" to work in it, or give the new one another name", id) } else { "give the new one another name".into() };
-            return Err(format!("a space called '{}' already exists: {}", id, whose));
+            // one it can't open is one that isn't there, to it (0.4.38 reviews: an agency's customers could be tried by name)
+            if r.info(&id).is_some_and(|s| !s.builtin) && self.may_open(&id) {
+                return Err(format!("a space called '{}' already exists: send space: \"{}\" to work in it, or give the new one another name", id, id));
+            }
+            if now {
+                return Err(format!("'{}' can't be the new space's name: give it another one", id));
+            }
         }
         let template = get("template").trim_start_matches("template:").to_string();
         if !template.is_empty() && template != "blank" {
             crate::templates::parse_text(&format!("template:{}", template))?;
         }
-        let internal = args.get("internal").is_some_and(|v| v.as_bool() == Some(true) || v.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case("true")));
+        let internal = match args.get("internal") {
+            None | Some(Json::Null) => false,
+            Some(Json::Bool(b)) => *b,
+            Some(v) => return Err(format!("`internal` is true or false, not {}", v)),
+        };
         if internal && !self.about.owner {
             return Err("only the workspace's owner marks a space internal: leave `internal` out, and ask the owner to mark it (Settings › Workspace › Spaces)".into());
         }
         // nothing said about a base the others share: asked before it is made, as nobody adds one by accident later
         if bases.is_empty() && !internal && template.is_empty() && args.get("builds_on").is_none_or(Json::is_null) {
             if let Some((base, by)) = self.shared_base(&r) {
-                return Err(format!("say what it builds on. {by} here builds on {base}, which holds what your customers' spaces share, whatever business each is in: send builds_on: [\"{base}\"] for one more customer, or builds_on: [] when it shares nothing with them"));
+                return Err(format!("say what it builds on. {by} here builds on {base}, which holds what the other spaces share: send builds_on: [\"{base}\"] for one more like them, or builds_on: [] when it shares nothing with them"));
             }
         }
         Ok(Asked { name, id, description, bases, template: if template == "blank" { String::new() } else { template }, internal, reason: get("reason") })
@@ -171,15 +194,41 @@ impl Hub<'_> {
         let by = self.author();
         let from = if a.template.is_empty() { String::new() } else { format!("template:{}", a.template) };
         // the folder is taken under the lock; writing it and starting its history happen without it
-        let plan = self.reg().plan_space(&a.name, &from).map(|p| p.building_on(&a.bases).described(&a.description));
-        let space = match plan.and_then(|p| p.make_by(&by)) {
-            Ok(s) => s,
+        let (plan, root) = {
+            let mut r = self.reg();
+            (r.plan_space(&a.name, &from).map(|p| p.building_on(&a.bases).described(&a.description)), r.root.clone())
+        };
+        let plan = match plan {
+            Ok(p) => p,
             Err(e) => return no(&e),
         };
-        let (space, root) = {
-            let mut r = self.reg();
-            (r.add_space(space), r.root.clone())
+        // its mark, and nothing said of an older one of its name, before anything can list it
+        #[cfg(feature = "serve")]
+        let marked = if a.internal { crate::workspace::internal_from_the_start(&root, plan.id()).err() } else { None };
+        #[cfg(not(feature = "serve"))]
+        let marked: Option<String> = a.internal.then(|| "this build has no internal mark".to_string());
+        // asked to be internal and it can't be: not made, rather than open to a customer key
+        if let Some(why) = marked {
+            plan.give_up();
+            return no(&format!("it can't be marked internal ({})", why.trim_end_matches('.')));
+        }
+        crate::advice::forget(&root, plan.id());
+        let made = plan.make_by(&by);
+        let space = match made {
+            Ok(s) => s,
+            Err(e) => {
+                #[cfg(feature = "serve")]
+                if a.internal {
+                    crate::workspace::not_made(&root, &a.id);
+                }
+                return no(&e);
+            }
         };
+        let space = self.reg().add_space(space);
+        #[cfg(feature = "serve")]
+        if a.internal {
+            crate::team::log_line(&root, &by, "", std::slice::from_ref(&space.id), &format!("made {} internal: no customer key reads it, or a space built on it", space.id));
+        }
         crate::proposals::log(&space.dir, &by, &format!("created the space {}{}", space.id, if from.is_empty() { String::new() } else { format!(" from {}", from) }), "ontology.yaml");
         crate::events::emit(&space.dir, crate::events::saved(&by, &[("ontology.yaml".to_string(), None)], &format!("Created the space {}", space.id), None, &[]));
         // this session reads it from now on, whatever list it began with
@@ -190,32 +239,27 @@ impl Hub<'_> {
             let role = if self.mine.is_some() { crate::api::Role::Suggester } else { crate::api::Role::Owner };
             r.of.insert(space.id.clone(), role);
         }
-        #[cfg(feature = "serve")]
-        let marked = if a.internal { crate::workspace::set_internal(&root, &space.id, true, &by).err() } else { None };
-        #[cfg(not(feature = "serve"))]
-        let marked: Option<String> = a.internal.then(|| "this build has no internal mark".to_string());
-        crate::advice::forget(&root, &space.id);
         if let Some(h) = self.about.host {
             h.made(&space.id);
         }
-        let internal = a.internal && marked.is_none();
+        let internal = a.internal;
         let mut j = json!({ "made": space.id, "ok": true });
         if !a.bases.is_empty() {
             j["builds_on"] = json!(a.bases);
         }
         j["who_opens_it"] = json!(self.about.host.map(|h| h.opens(&space.id)).unwrap_or_else(|| "whoever reads this folder".into()));
         j["internal"] = json!(internal);
-        if let Some(why) = marked {
-            j["not_marked_internal"] = json!(why);
-        }
         j["customer_keys"] = json!(self.keys_on(&root, &space.id, internal, &a.bases));
         let mut next = vec![format!("send space: \"{}\" in every call about it, from now on", space.id)];
         if let Some(m) = &self.mine {
             next.push(format!("what you save there goes to {}'s branch, as anywhere else", m.person));
         }
-        next.push("ask the user the questions in `ask_first` in one message, with their ready answers, before you save anything there (say what they told you already as your answer to it, and let them correct it); keep what they say with propose_patch {op: \"setup_answers\", answers: {…}}".into());
+        // what the business keeps for itself has one purpose and one reader, both known
+        if !internal {
+            next.push("ask the user the questions in `ask_first` in one message, with their ready answers, before you save anything there (say what they told you already as your answer to it, and let them correct it); keep what they say with propose_patch {op: \"setup_answers\", answers: {…}}".into());
+            j["ask_first"] = self.first_questions(&space.id);
+        }
         j["next"] = json!(next.join("; "));
-        j["ask_first"] = self.first_questions(&space.id);
         if let Some(b) = &self.link_base {
             j["open_at"] = json!(format!("{}/s/{}/", b.trim_end_matches('/'), space.id));
         }
@@ -226,15 +270,24 @@ impl Hub<'_> {
     /// caller opens one.
     fn first_questions(&self, id: &str) -> Json {
         let one = self.only.is_some();
-        let other = self.reg().user_spaces().iter().map(|s| s.id.clone()).find(|x| x != id && self.may_open(x));
-        let near = other.and_then(|x| {
-            // what is around any space it opens is around this one; that space itself is one of them
-            let mut a = crate::advice::around(self.reg, if self.reg().info(id).is_some() { id } else { &x }, &|i| !one && self.may_open(i))?;
-            a.owner = self.about.owner && !one;
-            a.said = Default::default();
-            Some(a)
-        });
-        near.map(|a| crate::advice::unanswered_in(&a)).unwrap_or_else(crate::advice::questions)
+        let near = crate::advice::around(self.reg, id, &|i| !one && self.may_open(i), self.voice(id));
+        // one that isn't made yet, maybe under a name that is taken: nothing said of that one
+        near.map(|a| crate::advice::unanswered_in(&crate::advice::Around { said: Default::default(), marked: false, customer_key: false, is_base: false, ..a })).unwrap_or_else(crate::advice::questions)
+    }
+
+    /// Whose word this caller's is in `space`: a person's by their own access, for a space an app or token was given; an
+    /// AI on somebody's own computer has its owner's.
+    fn voice(&self, space: &str) -> crate::advice::Voice {
+        let name = self.mine.as_ref().map(|m| m.person.clone()).unwrap_or_else(|| crate::trust::who_said(&self.author()));
+        let mut v = match self.about.host {
+            Some(h) => h.voice(space),
+            None if self.about.owner => crate::advice::Voice::owner(""),
+            // a server of one space, or a library session: it says what it says of that one
+            None => crate::advice::Voice { id: "one".into(), edits: self.can_propose, ..Default::default() },
+        };
+        v.name = name;
+        v.owner = v.owner && self.only.is_none();
+        v
     }
 
     /// The base the caller's other spaces build on, and one of those: what a new customer's space usually shares too.
@@ -259,11 +312,16 @@ impl Hub<'_> {
         }
         let open = |id: &str| self.may_open(id);
         let one = self.only.is_some();
-        let mut a = crate::advice::around(self.reg, space, &|id| !one && open(id))?;
-        a.owner = self.about.owner && !one;
+        let mut a = crate::advice::around(self.reg, space, &|id| !one && open(id), self.voice(space))?;
+        a.keeps_none = !self.keeps_answers();
         a.may_make = self.about.may_make == MayMake::Now;
         a.draft = self.mine.as_ref().map(|m| (self.reg().root.clone(), m.id.clone()));
         Some(a)
+    }
+
+    /// Whether answers and Not nows are kept here: where the server takes edits, as on the page.
+    fn keeps_answers(&self) -> bool {
+        self.about.host.map(|h| h.takes_edits()).unwrap_or(self.edit.allow || self.edit.reviewed)
     }
 
     /// `setup_answers` and `not_now` (0.4.38, experimental): what a person said a space is for, and a next step they
@@ -276,13 +334,16 @@ impl Hub<'_> {
         if self.customer || !self.can_propose {
             return no(self.read_only);
         }
+        if !self.keeps_answers() {
+            return no("this server takes no edits (it was started without --allow-edit), so what the user says about a space isn't kept here, on the page either");
+        }
         let root = self.reg().root.clone();
-        let by = self.mine.as_ref().map(|m| m.person.clone()).unwrap_or_else(|| self.author());
+        let me = self.voice(space);
         let kept = if op == "setup_answers" {
-            crate::advice::read_answers(a.get("answers").unwrap_or(&Json::Null)).and_then(|v| crate::advice::answer(&root, space, &v, &by).map(|_| ()))
+            crate::advice::read_answers(a.get("answers").unwrap_or(&Json::Null)).and_then(|v| crate::advice::answer(&root, space, &v, &me).map(|_| ()))
         } else {
             let id = a.get("id").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-            crate::advice::not_now(&root, space, id, a.get("back").and_then(|b| b.as_bool()) == Some(true), &by).map(|_| ())
+            crate::advice::not_now(&root, space, id, a.get("back").and_then(|b| b.as_bool()) == Some(true), &me).map(|_| ())
         };
         if let Err(e) = kept {
             return no(&e);
@@ -299,7 +360,7 @@ impl Hub<'_> {
                 if left.as_array().is_some_and(|l| !l.is_empty()) && crate::advice::asks(srv.ont, a) {
                     j["ask_first"] = left;
                 }
-                j["next_steps"] = Json::Array(crate::advice::steps(srv.ont, &diags, a, &[]).iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect());
+                j["next_steps"] = Json::Array(crate::advice::steps(srv.ont, &diags, a, &Default::default()).iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect());
             }
             Server::text(Server::pretty(&j), false)
         });
@@ -359,7 +420,13 @@ impl Hub<'_> {
             let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.roles.as_ref().and_then(|r| r.person.clone()));
             let records = crate::structure::records::Folder::new(&root);
             // asked twice, it waits once
-            let same = crate::structure::suggest::all(&records).into_iter().find(|s| s.op == "make_space" && crate::spaces::slug(&s.new_space) == a.id && s.person == person);
+            let by = self.author();
+            let theirs: Vec<_> = crate::structure::suggest::all(&records).into_iter().filter(|s| s.op == "make_space" && s.person == person && (person.is_some() || s.by == by)).collect();
+            let many = theirs.len();
+            let same = theirs.into_iter().find(|s| crate::spaces::slug(&s.new_space) == a.id);
+            if same.is_none() && many >= WAITING_MAX {
+                return Server::text(format!("{} new spaces wait already for a person who may make them (Needs you on the page): ask the user to have those looked at first (nothing was made)", many), true);
+            }
             let new = same.is_none();
             let s = same.unwrap_or_else(|| crate::structure::suggest::Suggestion {
                 id: crate::structure::new_id("ai"),
@@ -388,7 +455,7 @@ impl Hub<'_> {
                 "suggested": s.id,
                 "name": a.name,
                 "waits_for": "a person who may make spaces, in Needs you on the page",
-                "note": format!("Not made yet: {}. It waits for a person, who presses Make it on the page (Needs you). Don't save this customer's facts in another space meanwhile: ask the user to make it, then send space: \"{}\".", why, a.id),
+                "note": format!("Not made yet: {}. It waits for a person, who presses Make it on the page (Needs you). Don't save what belongs in it in another space meanwhile: ask the user to make it, then send space: \"{}\".", why, a.id),
                 "ask_first": self.first_questions(&a.id),
             });
             if let Some(b) = &self.link_base {

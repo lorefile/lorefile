@@ -370,3 +370,10 @@ Three independent reviews of the 0.3.0 candidate (engineering, security, ontolog
 22. **`domains:` against "areas" in the names.**
 23. **Skips carry no who or when.**
 24. **W133 covers an entity's fields only.** A link's edge-table fields with no column aren't named by it, nor, for a parquet or duckdb table, a `columns:` entry naming a column the table lacks (DuckDB's rename passes over it and the field reads its own column, if there is one).
+
+### Left for later by the reviews of 0.4.38 (2026-12-29, `specs/2026-12-29-spaces-pr-view-and-advice.md`)
+
+1. **"Keep" on an old list is not the owner's alone everywhere.** Making a space on the page under an id that an old key, token or person still names asks "clear or keep", and an Editor of every space may answer keep, which opens the new space for that old key. The same answer on a branch-made space is the owner's only. One rule for both: the owner's. (Older than 0.4.38. An AI that makes a space is refused instead, so it never opens one that way.)
+2. **A branch sent for review is read whole by any Reader of that space** (`/api/draft/all`, as `/api/draft/saves` before it), not only by those who may review it. Decide whether a Reader should.
+3. **No button carries a definition's decisions, notes and links along when its rows join the same entity in another space.** The move is refused and says what to settle first.
+4. **Whose a space is, said once.** Lorefile goes by the internal mark, the ready answers, a customer key and the id's own words, and stays silent when they don't say or disagree. A field on the space would settle it, with the next file format.

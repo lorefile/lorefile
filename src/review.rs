@@ -22,8 +22,10 @@ use std::path::Path;
 
 pub mod big;
 pub mod picture;
+mod parts;
 mod whole;
 
+pub(crate) use parts::left_out;
 pub use whole::{compare_whole, lets_through, save_words, stops_more, StopsFor, Takes};
 
 // ---------------------------------------------------------------------------

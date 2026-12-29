@@ -719,7 +719,7 @@ pub fn describe_more(ont: &Ontology, data: &crate::data::DataLayer, proposals: &
 /// The kinds of system Lorefile knows by name: those it reads here (csv, parquet, duckdb,
 /// postgres, s3 …), those agents query with their own access, and the other places rows are
 /// commonly kept. Another word is kept as written and warned about (W138): it is declared only.
-pub const KNOWN_KINDS: [&str; 64] = [
+pub const KNOWN_KINDS: [&str; 73] = [
     "csv", "parquet", "duckdb", "json", "jsonl", "postgres", "postgresql", "mysql", "mariadb", "sqlite", "s3", "gcs", "azure_blob", "iceberg", "delta",
     "snowflake", "bigquery", "redshift", "databricks", "sqlserver", "mssql", "oracle", "clickhouse", "trino", "presto", "athena", "synapse", "sql",
     "mongodb", "mongo", "firestore", "dynamodb", "elasticsearch", "bigtable", "kafka",
@@ -731,6 +731,8 @@ pub const KNOWN_KINDS: [&str; 64] = [
     "markdown",
     // places people keep files (0.4.17): a source that says `holds: references` keeps only links to them
     "github", "google_drive", "dropbox", "onedrive",
+    // systems people name when they are asked where their data is (0.4.38): an advice call names these too
+    "sap", "sharepoint", "google_analytics", "google_ads", "meta_ads", "tiktok_ads", "klaviyo", "netsuite", "quickbooks",
 ];
 
 /// A placeholder written where a real name is not known yet: `TODO`, `TBD`, `FIXME`, `XXX` or

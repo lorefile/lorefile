@@ -2780,9 +2780,9 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
             let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made("constraints")))?;
             let full = resolve_in_root(root, &rel)?;
             let items = constraint_items(content)?;
-            let text = if let Some(existing) = pending.get(&rel) {
+            let text = if let Some(existing) = pending.get(&rel).filter(|t| !t.is_empty()) {
                 append_constraints(existing, &items)?
-            } else if crate::store::is_file_at(&full) {
+            } else if !pending.contains_key(&rel) && crate::store::is_file_at(&full) {
                 let existing = crate::store::read_at(&full).map_err(|e| format!("reading {}: {}", rel, e))?;
                 append_constraints(&existing, &items)?
             } else {
@@ -2796,7 +2796,8 @@ pub fn plan_create_over(root: &Path, pending: &std::collections::HashMap<String,
     expect_key(&v, keys, kind)?;
     let rel = safe_rel_path(&file.map(str::to_string).unwrap_or_else(|| made(folder)))?;
     let full = resolve_in_root(root, &rel)?;
-    if (full.exists() || crate::store::is_file_at(&full)) || pending.contains_key(&rel) {
+    // one the branch deleted (an empty text) is not there
+    if pending.get(&rel).map(|t| !t.is_empty()).unwrap_or_else(|| full.exists() || crate::store::is_file_at(&full)) {
         return Err(format!("{} already exists; edit it instead", rel));
     }
     Ok((rel, content.to_string()))
