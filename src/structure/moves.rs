@@ -962,7 +962,7 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         if !how.replaces.contains(&(kind.to_string(), name.clone())) {
             if let Some((there, f)) = find(&vt.ont, kind, &at_home) {
                 let whose = vt.ont.layer_of(&f).map(|b| format!(" (from {})", b)).unwrap_or_default();
-                let rows = if kind == "entity" && !how.merge { "; or write its rows there as a normal save" } else { "" };
+                let rows = if kind == "entity" && !how.merge { "; or add its rows there as a normal save, each under a key nobody uses there" } else { "" };
                 return Err(format!("{} has {} {} already{}: rename one first, or merge the spaces and choose{} (nothing was written)", to, a_kind(kind), there, whose, rows));
             }
         }

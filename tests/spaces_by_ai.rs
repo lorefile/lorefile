@@ -374,22 +374,29 @@ fn a_contact_in_a_clients_space_is_added_to_the_internal_ones_by_the_ai() {
     let st = step(&s, "belongs_elsewhere:Contact");
     assert_eq!((st["title"].as_str(), st["ask"].as_str()), (Some("Add the rows of Contact to acme-internal"), Some("Contact looks like your team's own notes. acme-internal has Contact already. Shall I add these there?")), "{:#}", st);
     let why = st["why"].as_str().unwrap();
-    for words in ["keys nobody uses there (never write over a row)", "two projects both keyed `website`, one Globex's and one Initech's", "add that thing under a key of its own (`globex-website`)", "say what stays in this space, and offer to take it out of use here"] {
+    for words in ["keys nobody uses there (never write over a row)", "two projects both keyed `website`, one Globex's and one Initech's", "add that thing under a key of its own (`globex-website`)", "Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space)"] {
         assert!(why.contains(words), "{}: {}", words, why);
     }
     // the owner decides who hears a space is internal: Priya's AI is not told that word; nor any row of either space
     assert!(["is internal", "in-1", "Maya", "Peter"].iter().all(|x| !why.contains(x)), "{:#}", st);
-    // the call reads the one there, and `instances` the keys in use; the row goes in under another, and the old one is
-    // taken out of use
+    // the call reads the one there, and `instances` the keys in use; the row goes in under another, and out of here
     assert_eq!(st["call"], json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } }), "{:#}", st);
     assert!(!call(addr, &gpt, "describe", st["call"]["args"].clone()).1);
     assert!(why.contains("`instances` for the keys in use") && call(addr, &gpt, "instances", json!({ "space": "acme-internal", "type": "Contact" })).0.contains("in-1"));
     let no = call(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "op": "move", "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal", "reason": "Ours" }));
-    assert!(no.1 && no.0.contains("or write its rows there as a normal save") && !no.0.contains("in-1"), "{}", no.0);
+    assert!(no.1 && no.0.contains("or add its rows there as a normal save, each under a key nobody uses there") && !no.0.contains("in-1"), "{}", no.0);
     save(addr, &gpt, "propose_patch", json!({ "space": "acme-internal", "reason": "Who we talk to at Globex", "op": "set_row", "type": "Contact", "key": "globex-in-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } }));
     let there = git(&a.dir.join("acme-internal"), &["show", "drafts/priya:types/contact.yaml"]);
     assert!(there.contains("Peter G") && there.contains("globex-in-1"), "{}", there);
-    save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "Kept in our own space", "op": "set_retired", "kind": "entity", "name": "Contact", "since": "2026-12-29", "why": "Kept in acme-internal" }));
+    let here = || git(&a.dir.join("client-globex"), &["show", "drafts/priya:types/contact.yaml"]);
+    let text = here();
+    assert!(text.contains("Maya Ortiz"), "{}", text);
+    let s = save(addr, &gpt, "propose_change", json!({ "space": "client-globex", "reason": "Kept with our own notes", "file": "types/contact.yaml", "content": text.split("instances:").next().unwrap() }));
+    assert!(!here().contains("Maya Ortiz"), "{}", here());
+    // what is left without a row goes out of use, in words that don't say where they are
+    let st = step(&s, "belongs_elsewhere:Contact");
+    assert!(st["call"]["args"]["op"] == "set_retired" && !st["call"]["args"].to_string().contains("acme-internal"), "{:#}", st);
+    save(addr, &gpt, "propose_patch", st["call"]["args"].clone());
     assert!(!a.priya.get("/s/client-globex/api/next-steps").to_string().contains("belongs_elsewhere:Contact"));
     // nothing like it there: a move
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "What they said yes to", "ops": [

@@ -94,7 +94,7 @@ fn our_own_notes_belong_in_the_internal_space() {
     let x = s.iter().find(|x| x.id == "belongs_elsewhere:Contact").unwrap();
     assert_eq!((x.title.as_str(), &x.call), ("Add the rows of Contact to acme-internal", &json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } })), "{:#?}", x);
     assert_eq!(x.ask.as_deref(), Some("Contact looks like your team's own notes. Will the customer read client-globex? If so, acme-internal has Contact already. Shall I add these there?"));
-    for words in ["After a yes, read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use)", "with keys nobody uses there (never write over a row)", "two projects both keyed `website`", "under a key of its own (`globex-website`) and point the row at it", "say what stays in this space, and offer to take it out of use here"] {
+    for words in ["After a yes, read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use)", "with keys nobody uses there (never write over a row)", "two projects both keyed `website`", "under a key of its own (`globex-website`) and point the row at it", "Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space): taken out of use is not enough"] {
         assert!(x.why.contains(words), "{}: {}", words, x.why);
     }
     assert!(!format!("{:?}", x).contains("Ana") && !format!("{:?}", x).contains("ana@"), "{:#?}", x);
@@ -110,6 +110,8 @@ fn our_own_notes_belong_in_the_internal_space() {
     let s = run(&[GLOBEX, bare], &a);
     assert_eq!((s[0].title.as_str(), &s[0].call["args"]["op"]), ("Take Contact out of use here", &json!("set_retired")), "{:#?}", s);
     assert!(s[0].ask.as_deref().unwrap().ends_with("shall I take Contact out of use here, and keep such notes in acme-internal?"));
+    // what it writes stays in this space, where the customer reads it: the other one's name isn't in it
+    assert!(!s[0].call["args"].to_string().contains("acme-internal"), "{:#}", s[0].call);
 }
 
 /// A note about the project `website`, where the team's space has a project of its own: nobody compares the two, so the
@@ -127,7 +129,7 @@ fn rows_that_name_something_both_have_are_asked_about() {
     assert_eq!(x.ask.as_deref(), Some("CallNote looks like your team's own notes. Will the customer read client-globex? If so, shall I move it to acme-internal? CallNote names Project, and acme-internal has a Project of its own: these rows will name the ones there. Are they the same ones?"));
     assert_eq!(x.call, json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Project" } }));
     assert_eq!(x.page()["why"], "Once a customer reads this space, they read these too. CallNote names Project, and acme-internal has a Project of its own: these rows will name the ones there");
-    assert!(x.page()["do"].get("post").is_none() && x.why.contains("If they are the same ones, propose_patch `move` takes it there. If not, add this space's own ones there first, each under a key nobody uses (`globex-website`, where both have a `website`), then move it and point the rows at those keys"), "{:#?}", x);
+    assert!(x.page()["do"].get("post").is_none() && x.why.contains("If they are the same ones, propose_patch `move` takes it there. If not, add this space's own ones there first, each under a key nobody uses (`globex-website`, where both have a `website`), point the rows here at those keys, then move it: a move waits for a person"), "{:#?}", x);
     assert!(!format!("{:?}", x).contains("Zebra") && !format!("{:?}", x).contains("Quokka"), "{:#?}", x);
     let x = ask(&hidden);
     assert!(x.call["args"]["op"] == "move" && !format!("{:?}", x).contains("Project"), "{:#?}", x);

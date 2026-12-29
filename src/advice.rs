@@ -38,7 +38,7 @@ const IN_CALL: usize = 40;
 /// How many ops with something left to fill in a call writes out.
 const TO_FILL: usize = 4;
 /// What an AI does once a person says yes to rows going where such an entity is already: a normal save, never a move.
-const ADD_THERE: &str = "read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use). Add the rows there with keys nobody uses there (never write over a row). When a row names something whose key means another thing there (two projects both keyed `website`, one Globex's and one Initech's), add that thing under a key of its own (`globex-website`) and point the row at it. Then say what stays in this space, and offer to take it out of use here";
+const ADD_THERE: &str = "read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use). Add the rows there with keys nobody uses there (never write over a row). When a row names something whose key means another thing there (two projects both keyed `website`, one Globex's and one Initech's), add that thing under a key of its own (`globex-website`) and point the row at it. Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space): taken out of use is not enough, whoever reads this space still reads its rows";
 
 /// The most a person's own list sets aside in one space, the longest name in it, and how many people's own words a space keeps.
 const ASIDE_OWN_MAX: usize = 80;
@@ -1244,7 +1244,7 @@ impl<'a> Steps<'a> {
             if let Some((first, _)) = cautions.first() {
                 // what they name may be another one there: a person says, and nothing is offered to press
                 let said: Vec<&str> = cautions.iter().map(|(_, c)| c.as_str()).collect();
-                self.add("belongs_elsewhere", &going, rank + 2, title, format!("{}. {}. If they are the same ones, propose_patch `move` takes {} there. If not, add this space's own ones there first, each under a key nobody uses (`globex-website`, where both have a `website`), then move {} and point the rows at those keys", readers, is, them, them), Some(format!("{} {}. Are they the same ones?", shall, said.join(". "))), read(first), look(going[0], said.join(". ")));
+                self.add("belongs_elsewhere", &going, rank + 2, title, format!("{}. {}. If they are the same ones, propose_patch `move` takes {} there. If not, add this space's own ones there first, each under a key nobody uses (`globex-website`, where both have a `website`), point the rows here at those keys, then move {}: a move waits for a person, so nothing can be pointed after it", readers, is, them, them), Some(format!("{} {}. Are they the same ones?", shall, said.join(". "))), read(first), look(going[0], said.join(". ")));
             } else {
                 let list: Vec<Json> = going.iter().take(IN_CALL).map(|n| json!({ "kind": "entity", "name": n })).collect();
                 self.add("belongs_elsewhere", &going, rank + 2, title, format!("{}. {}", readers, is), Some(shall), patch(self.space(), vec![json!({ "op": "move", "names": list, "to": id, "reason": "Our own notes, kept in our own space" })]), json!({ "label": "Move", "post": { "path": "/api/structure/move", "body": { "names": list, "to": id } } }));
@@ -1254,7 +1254,7 @@ impl<'a> Steps<'a> {
             self.add("belongs_elsewhere", &have, rank, format!("Add the rows of {} to {}", ticked(&have), id), format!("{}. {}. After a yes, {}", readers, is, ADD_THERE), Some(format!("{}. {}{} has {} already. Shall I add these there?", looks(&have), crate::changelist::capital(&if_so), id, ticked(&have))), read(have[0]), look(have[0], format!("{} has {} already: your AI can add these rows there", id, ticked(&have))));
         }
         if !empty.is_empty() {
-            let ops = empty.iter().take(IN_CALL).map(|n| json!({ "op": "set_retired", "kind": "entity", "name": n, "since": today(), "why": format!("Kept in {}", id) })).collect();
+            let ops = empty.iter().take(IN_CALL).map(|n| json!({ "op": "set_retired", "kind": "entity", "name": n, "since": today(), "why": "Kept in another space" })).collect();
             self.add("belongs_elsewhere", &empty, rank - 2, format!("Take {} out of use here", ticked(&empty)), format!("{} has {} already, and no row is written here. {}", id, ticked(&empty), readers), Some(ask(format!("shall I take {} out of use here, and keep such notes in {}?", ticked(&empty), id))), patch(self.space(), ops), go("Look at it", entity_page(empty[0])));
         }
     }

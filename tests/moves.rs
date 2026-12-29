@@ -270,7 +270,7 @@ fn an_entity_that_is_there_already_is_never_moved_into() {
     let one = |row: &str| entity("Contact", "Somebody we talk to.", NAMED, row, "");
     for there in ["in-1, name: Zebra", "gx-1, name: Quokka"] {
         let a = acme("there", &[("types/contact.yaml", &one(there))], &[("types/contact.yaml", &one("gx-1, name: Quokka"))]);
-        assert_eq!(a.refused("Contact"), "acme-internal has an entity Contact already: rename one first, or merge the spaces and choose; or write its rows there as a normal save (nothing was written)");
+        assert_eq!(a.refused("Contact"), "acme-internal has an entity Contact already: rename one first, or merge the spaces and choose; or add its rows there as a normal save, each under a key nobody uses there (nothing was written)");
         assert!(a.branch("acme-internal", "types/contact.yaml").is_empty() && a.mine().is_null(), "{:#}", a.mine());
         a.server.stop().unwrap();
     }
