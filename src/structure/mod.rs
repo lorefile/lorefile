@@ -142,6 +142,9 @@ pub struct Move {
     /// It was checked against `from`'s data: at the new home it is graded again at Publish, and checked there again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
+    /// The new home had an entity of this name, and this one's rows were added to it (0.4.38).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 impl Move {

@@ -57,6 +57,7 @@ body { font: 13.5px/1.45 var(--lf-font); color: var(--lf-text); -webkit-font-smo
 .desc { color: var(--lf-text2); margin: 2px 0 0; }
 .sec { margin-top: 12px; }
 .sec-h { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--lf-text2); font-weight: 600; margin: 0 0 4px; }
+.sec > * + .sec-h { margin-top: 12px; }
 .line { display: flex; gap: 8px; align-items: baseline; margin: 3px 0; }
 .line .mark { width: 14px; flex: none; text-align: center; font-weight: 700; }
 .line .mark.ok { color: var(--lf-ok); }
@@ -65,6 +66,23 @@ body { font: 13.5px/1.45 var(--lf-font); color: var(--lf-text); -webkit-font-smo
 .line .grow { flex: 1; min-width: 0; }
 .code { font-family: var(--lf-mono); font-size: 12px; color: var(--lf-text2); margin-right: 6px; }
 .sub { color: var(--lf-text2); font-size: 12.5px; }
+.counts { margin: 3px 0 0; color: var(--lf-text2); overflow-wrap: anywhere; }
+.src { margin-top: 10px; }
+.src-h { font-weight: 600; overflow-wrap: anywhere; }
+.src-h .sub { font-weight: 400; }
+.tree { list-style: none; margin: 3px 0 0 4px; padding: 0; }
+.tree li { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; padding: 2px 0 2px 18px; }
+.tree li::before { content: ""; position: absolute; left: 0; top: 0; height: 12px; width: 11px; border-left: 1px solid var(--lf-border); border-bottom: 1px solid var(--lf-border); }
+.tree li:not(:last-child)::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--lf-border); }
+.tree .t { font-family: var(--lf-mono); font-size: 12px; color: var(--lf-text2); overflow-wrap: anywhere; min-width: 0; }
+.tree .e { overflow-wrap: anywhere; min-width: 0; }
+@supports (grid-template-columns: subgrid) {
+  .tree { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); column-gap: 10px; }
+  .tree li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .tree li > .sub { grid-column: 1 / -1; }
+}
+.names { list-style: none; margin: 0; padding: 0; }
+.names li { padding: 1px 0; overflow-wrap: anywhere; }
 .chip { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; background: var(--lf-chip); color: var(--lf-text); margin: 6px 0 0; }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; margin-top: 10px; }
 .kv .k { font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--lf-text2); font-weight: 600; padding-top: 1px; white-space: nowrap; }
@@ -260,6 +278,46 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
       add(parent, line('?', 'warn', [el('div', 'clamp', str(q.question)), who ? el('div', 'sub', who) : null]));
     });
   }
+  // what it changes, as the list the server made (0.4.38): the counts, each source with its tables and the entity each
+  // fills, then short groups
+  function changes(l, c) {
+    arr(l.sources).forEach(function (s) {
+      var box = el('div', 'src'), h = el('div', 'src-h', str(s.name)), ts = arr(s.tables), more = num(s.total) - ts.length;
+      if (s.kind) add(h, el('span', 'sub', ' ' + str(s.kind)));
+      add(box, h);
+      if (ts.length) {
+        var u = el('ul', 'tree');
+        ts.forEach(function (t) {
+          var gone = t.op === 'remove';
+          add(u, add(el('li'), el('span', 't', str(t.table) || 'no table named yet'), el('span', 'e', (gone ? 'no longer fills ' : '→ ') + str(t.entity))));
+        });
+        if (more > 0) add(u, add(el('li'), el('span', 'sub', more + ' more')));
+        add(box, u);
+      }
+      add(c, box);
+    });
+    var left = num(l.sources_total) - arr(l.sources).length;
+    if (left > 0) add(c, el('div', 'sub', '+ ' + plural(left, 'more source')));
+    arr(l.groups).forEach(function (g) {
+      var s = section(str(g.words)), items = arr(g.items), more = num(g.total) - items.length;
+      // names alone read as one line; what was changed of each is a line of its own
+      if (items.some(function (i) { return i.says; })) {
+        var u = el('ul', 'names');
+        items.forEach(function (i) { add(u, add(el('li'), el('span', null, str(i.label || i.name)), i.says ? el('span', 'sub', ' · ' + str(i.says)) : null)); });
+        if (more > 0) add(u, el('li', 'sub', more + ' more'));
+        add(s, u);
+      } else {
+        add(s, el('div', null, items.map(function (i) { return str(i.label || i.name); }).join(', ') + (more > 0 ? ' and ' + more + ' more' : '')));
+      }
+      add(c, s);
+    });
+  }
+  function nextSteps(steps, c) {
+    if (!steps.length) return;
+    var s = section('Next');
+    steps.slice(0, 3).forEach(function (n) { add(s, line('·', '', [el('div', null, str(n.title)), n.ask || n.why ? el('div', 'sub clamp', str(n.ask || n.why)) : null])); });
+    add(c, s);
+  }
   function saveCard(d, c) {
     var space = spaceOf(d), errors = num(d.errors), warnings = num(d.warnings), diags = arr(d.diagnostics);
     var foot = el('div', 'foot');
@@ -288,11 +346,18 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
     }
     if (warnings > 0 && !d.written) extra.push(plural(warnings, 'warning').toUpperCase() + ' TO FIX');
     add(c, eyebrow(space, state.concat(extra), warnTone));
-    if (d.summary) add(c, el('div', 'title', d.summary));
+    var list = d.changelist && typeof d.changelist === 'object' ? d.changelist : null, fix = list && list.to_fix ? arr(list.to_fix.words) : [];
+    if (list) {
+      add(c, el('div', 'title', str(list.title || list.line)));
+      if (list.title) add(c, el('div', 'counts', str(list.line)));
+      changes(list, c);
+    } else if (d.summary) add(c, el('div', 'title', d.summary));
     var body = el('div', 'sec');
-    if (d.fixes) add(body, line('✓', 'ok', [el('span', null, str(d.fixes).replace(/\.$/, '') + (d.warnings_after !== undefined ? '. After this: ' + plural(num(d.warnings_after), 'warning') : '.'))]));
+    if (d.fixes) add(body, line('✓', 'ok', [el('span', null, str(d.fixes).replace(/ \([W\d, ]+\)/g, '').replace(/\.$/, '') + (d.warnings_after !== undefined ? '. After this: ' + plural(num(d.warnings_after), 'warning') : '.'))]));
     else if (d.warnings_after !== undefined && warnings === 0) add(body, line('✓', 'ok', [el('span', null, num(d.warnings_after) ? 'Adds no warnings. The space still has ' + plural(num(d.warnings_after), 'warning') + ' from before.' : 'No warnings after this.')]));
-    diags.filter(function (x) { return x && x.level === 'warning'; }).slice(0, 3).forEach(function (x) { add(body, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', x.code), el('span', null, x.message))])); });
+    if (fix.length) add(body, el('div', 'sec-h', 'To fix · ' + warnings));
+    if (fix.length) fix.forEach(function (w) { add(body, line('!', 'warn', [el('span', null, str(w))])); });
+    else diags.filter(function (x) { return x && x.level === 'warning'; }).slice(0, 3).forEach(function (x) { add(body, line('!', 'warn', [add(el('div', 'clamp'), el('span', 'code', x.code), el('span', null, x.message))])); });
     if (warnings > 0 && !d.written) add(body, el('div', 'sub', 'Your AI has the fix and is sending a corrected one.'));
     if (d.held && d.queued && !d.saved_to) add(body, line('·', '', [el('span', 'quote clamp', '“' + str(d.held) + '”')]));
     if (d.held && d.saved_to) add(body, line('!', 'warn', [el('span', 'clamp', 'The space’s policy holds it: it needs a person’s own edit, or another person’s Accept.')]));
@@ -307,6 +372,7 @@ button:focus-visible { outline: 2px solid var(--lf-accent); outline-offset: 2px;
     }
     var qs = arr(d.open_questions);
     if (qs.length) { var q = section(plural(qs.length, 'Open question').toUpperCase()); questions(qs, q); add(c, q); }
+    nextSteps(arr(d.next_steps), c);
     if (d.saved_to) {
       add(c, add(el('div', 'sec'), el('div', 'sub', 'Your AI can use it now. Everyone else’s AIs read main until you publish.')));
       var n = num(d.unpublished);

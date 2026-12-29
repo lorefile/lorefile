@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.4.38 (2026-12-29)
+
+**Setting up a customer with your AI goes right the first time.** An AI can now make a space, is told what to ask first, is told when it saved sources as notes or a call note where a customer could read it, and gets at most three next steps after every save, each with the exact call. On the page, Publish shows the whole branch as one change, saves read as short lists instead of paragraphs, spaces have a switcher of their own, and lists are indented as they are nested ([the spec](specs/2026-12-29-spaces-pr-view-and-advice.md)). Lorefile still never calls a model, another MCP or a warehouse, and never holds a credential.
+
+```
+"Set up our customer Globex. Their data is in BigQuery and two sheets. Here are my call notes: …"
+
+BEFORE (0.4.37)                                    AFTER (tests/spaces_by_ai.rs)
+AI   can't make a space: "publish your draft       AI   make_space(client-globex, builds_on acme-base)
+     first, then make it on the page"                   made now; nothing else of yours is touched
+AI   saves an entity "SourceAudit" with a row       AI   asks five short questions, keeps the answers
+     listing the connections as text                AI   add_source globex_bigquery, globex_sheets
+     Publish: "After this: 0 warnings", 0 sources   AI   saves the call notes in acme-internal, as rows
+AI   saves the call notes in client-globex,              of CallNote, which is there already
+     which Globex's own key can read               Lorefile  next: connect ads.meta_insights (the ops),
+You  move them by hand                                        a key for Order, the three numbers they asked for
+```
+
+```
+GLOBEX · SAVED TO YOUR BRANCH
+Globex's ad and revenue tables
+2 sources · 11 entities · 11 tables connected
+globex_warehouse (BigQuery)
+  ├ ads_insights         → MetaAdsInsights
+  └ 7 more
+globex_sheets (Google Sheets)
+  └ daily_revenue        → ShopifyRevenue
+To fix · 3   2 entities have no key · 1 thing may already be here
+```
+
+- **An AI can make a space** (`make_space`, experimental, beside `spaces`): name, description, the spaces it builds on, an optional template, `internal`. It is made at once when the AI acts for a person who may make spaces on the page, also when its connection is set to Suggest: an empty space changes nothing anybody agreed on. It needs no publish and touches no draft. An AI kept to some spaces, or acting for somebody who may not, leaves a suggestion in Needs you with a Make it button; a reader, a customer key and a one-space key are refused. The answer says who can open it, whether it is internal, which customer keys or key-making keys would read it, and what to ask first.
+- **A new space works in the next call.** Every tool's `space` was a fixed list of names, so a strict AI app refused a new one until it connected again. It is a plain word now, with the names in its description.
+- **First questions.** A new space asks five, each with ready answers: what it is for, who will read it, which systems hold the data, which three questions it must answer, what must stay with your team. The AI asks them in one message (they are in `make_space`'s answer and in `summary` while the space is nearly empty), or you answer them on the page after New space. The answers are kept beside the space, not in its files, and later advice uses them (`propose_patch` op `setup_answers`).
+- **At most three next steps** after every save, in `needs_you` and on Home: why, what to ask you if anything, and the exact call. Not now sets one aside for good, for your AI too. A step that needs no answer from you is said in the answer's `note` as well, as small models read that and skip the list. Sixteen kinds, from "this belongs in acme-internal" down to "leave Globex out of every name in Globex's own space".
+- **Which space something belongs in.** Contacts, call notes, emails and approvals saved in a customer's space are caught at save time and in spaces you already have: "Contact already exists in acme-internal: add the rows there." One step moves them (the `move` op, or a button on the page, after your yes), and rows join the entity that is there. A customer's own table in your internal space is caught too. And what you said must stay with your team, kept out of the customer's space and written nowhere, gets a step of its own: rows in acme-internal, ready to fill. A space the reader can't open is never named, and the internal mark is told to the workspace's owner only.
+- **Sources saved as notes** (W199): an entity whose rows list connections, datasets or table names while the space has no such source, or whose description says which table it is. The answer says what to send instead (`add_source`, `set_source`) and never makes up a table's name.
+- **Publish opens on All changes**: your whole branch against `main`, once per definition, as it ends up. Something made in the first save and corrected in the third shows once. Changes and Files, for you and for whoever reviews your branch; By save is beside it, as before. Above both, which warnings your branch brings and where the fix is; "After this: 2 warnings" alone never said which.
+- **Lists, not a paragraph**, on the chat card, Publish, History and Needs you: the save's title, the counts, sources drawn as source → table → entity, short groups with a count of the rest, and To fix. The answer to an AI carries it as `changelist`, and as a short Markdown list in `show_user` for AI apps that draw no card.
+- **A space switcher of our own** instead of the browser's list: search, spaces under the base they build on, the one you are in, `main`, internal and your role, what waits in each, and New space always in view. Arrow keys, Enter, Escape, screen readers and phone width.
+- **Indents**: an entity sits one step right of its sub-area, and a kind of an entity one step right of that, in every list with those headings.
+- **A correction can be the whole save again.** Before, an AI that sent its save a second time with one thing fixed was refused ("a source named globex_sheets already exists"), and gave up with the mistakes left in. Now a `replaces` save that holds everything the first one held takes its whole place, one that leaves something out is told what, and `whole: true` says the missing things should go. A question asked again with its `by` put right is there once.
+- **From trying it with AIs that were told nothing:** one more customer beside others that share a base is asked for once ("send builds_on: ["acme-base"], or [] when it shares nothing"); an entity in an area nobody listed brings its area with it; a customer's notes made an entity of their own beside `CallNote` get a step that says to write rows; a source named `globex-bigquery` is saved as `globex_bigquery` instead of refused; `google_sheets` is named among the kinds, and a Google Sheet sent as `csv` is told so; tables an AI wrote into a source's description come back as the calls that connect them; a file's text (`yaml`) is no longer offered to a connection that may not read it; the systems you name in the answers come back as the sources to add; a new entity takes a key of several fields in one go (`key: ["date", "campaign_id"]`, which was dropped without a word); an entity the base already has is said to be there, with how to add this space's own table as a kind of it, also when the AI connects a table to it; and an AI that would hide a field from itself in the middle of its work, and lose your branch with it, is told to mark the field `sensitivity: personal` instead, which masks its values and leaves it readable.
+
+### Upgrading from 0.4.37
+
+- The file format is unchanged (5), and so is every space's folder. The answers and what was set aside are in `.lorefile/workspace-advice.json`, beside `team.json` (in a bucket, with the workspace's lists).
+- A client that read the `space` list (`enum`) out of `tools/list` finds the names in its description, or calls `spaces`.
+- Whoever owns every space may put the internal mark on a space (an app's own sign-in passes its workspace's owner so); taking it off stays with the workspace's owner on the login token.
+- New experimental tool `make_space`, `propose_patch` field `whole`, ops `setup_answers` and `not_now`; new experimental answer keys on every save: `changelist`, `show_user`, `next_steps`; on `needs_you`: `ask_first`, `next_steps`, `next_steps_more`.
+- New page routes: `GET /api/draft/all` and `/api/draft/all/files` (`?draft=` for a reviewer), `GET /api/git/changes?hash=` and `/api/proposals/<id>/changelist` (one change in History, or a suggestion, as the same list), `GET /api/next-steps`, `POST /api/next-steps/answers`, `POST /api/next-steps/not-now`. `POST /api/spaces` also takes `description`, `internal` (the workspace's owner) and `suggested`.
+- A move of an entity whose name is in the other space already, refused before, adds its rows to that one when both tell rows apart by the same key and it has every field they fill.
+
+### Checks
+
+- **W199** (new): where data lives, kept as a note. An existing space may get it once for such an entity, or for one whose description names its table and has no binding.
+- **W116** ("probably one entity") no longer asks about two kinds of one parent that each read a table of their own (`GoogleAdDay` and `MetaAdDay`, both an `AdDay`).
+- `warnings_after` in the answer to a correction counted what it had just changed as changed since it was proposed (W113, W114). It is the page's own count now.
+- No other check's verdict changes.
+
+### Known issues
+
+- An AI still can't rename, archive or delete a space, or change who opens one: a person does, on the page.
+- With `--require-review`, no AI makes a space, as the page's own New space is refused there.
+- Nothing takes one row out of an entity by an op yet. In a save not published yet, sending it again with `whole: true` leaves the row out.
+- No op or button renames an entity: the step about a customer's name in every entity name offers a house rule for the names to come, and the old ones are changed in the YAML.
+- What belongs in your own space is worked out from names and from what is there, never by reading a model: something named in an unusual way is not caught.
+
 ## 0.4.37 (2026-12-24)
 
 **Other MCPs as sources: how to reach them, recipes in steps, and when they change.** A business's answers often live behind another system's MCP (a platform's runs, a CRM's deals). Lorefile already said "this lives on that MCP; call this tool". Now it says how a person connects that MCP, gives a known question as numbered calls a small model can follow, and notices when the other MCP changes. It still never calls another MCP and never keeps a login ([the spec](specs/2026-12-24-mcp-sources.md); every recommended answer accepted).

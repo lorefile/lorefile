@@ -401,6 +401,12 @@ fn moved(repo: &Repo, tip: &str, s: &Save, forward: bool) -> Result<Vec<(String,
     Ok(s.files.iter().map(|f| (f.clone(), texts.get(f).cloned().flatten())).collect())
 }
 
+/// The texts of a save's files with that save taken off the branch, for a correction that sends the whole of it again
+/// (0.4.38). `Err` names the files a later save changed in the same lines.
+pub fn without(repo: &Repo, d: &Draft, s: &Save) -> Result<Vec<(String, Option<String>)>, String> {
+    moved(repo, &d.tip, s, false)
+}
+
 /// One commit's change laid on these texts (`forward`), or taken off them. `Err` names the files that clash.
 fn lay_step(repo: &Repo, st: &Step, forward: bool, texts: &mut HashMap<String, Option<String>>) -> Result<(), String> {
     let (before, after) = (repo.read(&st.parent, &st.files)?, repo.read(&st.commit, &st.files)?);
@@ -940,10 +946,50 @@ const SAVE_CHANGES: usize = 50;
 pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str, bases: bool) -> Result<Json, String> {
     let s = all.iter().find(|s| s.id == id).ok_or_else(|| format!("There is no save {} on this branch.", id))?;
     let ((b, _), (a, report)) = save_pair(main, repo, d, s, bases)?;
+    let mut j = changes_between(&b, &a, &report, if s.title.is_empty() { None } else { Some(&s.title) });
+    j["id"] = json!(s.id);
+    j["n"] = json!(s.n);
+    Ok(j)
+}
+
+/// The whole branch as one change (0.4.38, "All changes"): main against main with every save that is live on it, once per
+/// definition, as it ends up. A save taken out or published already is no part of it. `bases` as in `save_changes`.
+pub fn all_changes(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, all: &[Save], bases: bool) -> Result<Json, String> {
+    let (v, _) = view_with(main, d, all, bases)?;
+    let mut j = changes_between(&main.ont, &v.ont, &v.report, None);
+    j["saves"] = json!(unpublished(all));
+    j["corrected"] = json!(all.iter().filter(|s| s.live()).map(|s| s.corrected.len()).sum::<usize>());
+    j["warnings_after"] = json!(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count());
+    Ok(j)
+}
+
+/// The files of the whole branch, each once (0.4.38): every live save laid on main in order, as Publish writes them, its
+/// first `max` by path. When main changed the same lines since, the branch as it stands against where it began.
+pub fn all_files(repo: &Repo, d: &Draft, all: &[Save], max: usize) -> Result<(Vec<FileChange>, FilesOn, usize), String> {
+    let live: Vec<&Save> = all.iter().filter(|s| s.live()).collect();
+    let mut files: Vec<String> = live.iter().flat_map(|s| s.files.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let head = repo.head()?;
+    let (mut before, mut after, on) = match laid_on_main(repo, &live) {
+        Ok(texts) => (repo.read(&head, &files)?, texts.into_iter().collect::<HashMap<_, _>>(), FilesOn::Main),
+        Err(e) if crate::edit::is_silent(&e) => return Err(e),
+        Err(_) => (repo.read(&d.base, &files)?, repo.read(&d.tip, &files)?, FilesOn::MainMoved),
+    };
+    // a file two saves changed and changed back is no change
+    files.retain(|f| before.get(f) != after.get(f));
+    let more = files.len().saturating_sub(max);
+    files.truncate(max);
+    Ok((files.into_iter().map(|file| FileChange { before: before.remove(&file).flatten(), after: after.remove(&file).flatten(), file }).collect(), on, more))
+}
+
+/// What changes between two states of a space, for the page: what changes a shared shape first and whole, the rest as one
+/// line each, and all of it as the list a person reads (`changelist`).
+fn changes_between(b: &crate::ontology::Ontology, a: &crate::ontology::Ontology, report: &crate::validate::Report, title: Option<&str>) -> Json {
+    let changes = crate::review::compare_whole(b, a);
+    let list = crate::changelist::of(b, a, &changes, title, None, crate::changelist::PAGE);
     let (shared_a, shared_b) = (a.shared_all(), b.shared_all());
     let w197: HashMap<String, String> = report.diags.iter().filter(|x| x.code == "W197").filter_map(|x| x.subject.as_ref().map(|s| (s.name.clone(), x.message.clone()))).collect();
     let (mut shared, mut rest) = (Vec::new(), Vec::new());
-    for mut c in crate::review::compare_whole(&b, &a) {
+    for mut c in changes {
         let name = c["name"].as_str().unwrap_or("").to_string();
         if c["kind"] == "entity" && (shared_a.contains_key(&name) || shared_b.contains_key(&name)) {
             if let Some(m) = w197.get(&name) {
@@ -959,7 +1005,7 @@ pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &
     let (ns, nr) = (shared.len(), rest.len());
     shared.truncate(SAVE_CHANGES);
     rest.truncate(SAVE_CHANGES);
-    Ok(json!({ "id": s.id, "n": s.n, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) }))
+    json!({ "changelist": list, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) })
 }
 
 /// A space compiled, and its check.

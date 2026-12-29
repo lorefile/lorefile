@@ -725,11 +725,11 @@ fn term_for(term: &str, means: &str, space: Option<&str>) -> Json {
     j
 }
 
-/// `tools/list` on `path`: each tool's name and its `space` argument's enum, if it has one.
+/// `tools/list` on `path`: each tool's name and the spaces its `space` argument names, if it has one.
 fn space_enums(port: u16, path: &str, bearer: &str) -> Vec<(String, Option<Vec<String>>)> {
     let r = rpc_at(port, path, bearer, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }));
     assert_eq!(r.status, 200, "{}", r.body);
-    r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_string(), t["inputSchema"]["properties"]["space"]["enum"].as_array().map(|e| e.iter().map(|v| v.as_str().unwrap().to_string()).collect()))).collect()
+    r.json()["result"]["tools"].as_array().unwrap().iter().map(|t| (t["name"].as_str().unwrap().to_string(), t["inputSchema"]["properties"]["space"]["description"].as_str().map(|d| d.split("one of ").nth(1).and_then(|r| r.split(". ").next()).unwrap_or("").trim_end_matches('.').split(", ").map(str::to_string).collect()))).collect()
 }
 
 #[test]

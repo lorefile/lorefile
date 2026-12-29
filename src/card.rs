@@ -103,6 +103,27 @@ pub fn of(tool: &str, args: &Json, answer: &Json, page: Option<&str>) -> Option<
     Some(fit(card))
 }
 
+/// Take one line off the longest list inside a change list (its tables, a group's items, its sources), or `false` when
+/// every list there holds one line at most.
+fn shorten(list: &mut Json) -> bool {
+    let len = |v: &Json| v.as_array().map_or(0, Vec::len);
+    let mut best: (usize, Option<(&str, usize)>) = (1, None);
+    for (key, inner) in [("sources", "tables"), ("groups", "items")] {
+        for (i, x) in list[key].as_array().into_iter().flatten().enumerate() {
+            if len(&x[inner]) > best.0 {
+                best = (len(&x[inner]), Some((key, i)));
+            }
+        }
+    }
+    let at = match best.1 {
+        Some(("sources", i)) => list["sources"][i]["tables"].as_array_mut(),
+        Some((_, i)) => list["groups"][i]["items"].as_array_mut(),
+        None if len(&list["sources"]) > 1 => list["sources"].as_array_mut(),
+        None => None,
+    };
+    at.is_some_and(|a| a.pop().is_some())
+}
+
 /// Past `MAX`, the longest lists lose rows from their end until it fits; words are never cut.
 fn fit(mut card: Json) -> Json {
     for _ in 0..64 {
@@ -110,6 +131,10 @@ fn fit(mut card: Json) -> Json {
             break;
         }
         let Some(o) = card.as_object_mut() else { break };
+        // the longest list inside the change list goes first: its totals still say how many there are (0.4.38)
+        if o.get_mut("changelist").is_some_and(shorten) {
+            continue;
+        }
         let longest = o.iter().filter_map(|(k, v)| v.as_array().filter(|a| !a.is_empty()).map(|a| (k.clone(), a.len()))).max_by_key(|(_, n)| *n).map(|(k, _)| k);
         match longest {
             Some(k) => {
@@ -136,6 +161,13 @@ fn save(j: &Json) -> Json {
     }
     if let Some(q) = first(&j["open_questions"], 3, Some(&["question", "on", "by"])) {
         c.insert("open_questions".into(), q);
+    }
+    // what it changes, as the list the answer has (0.4.38), and what to do next: each in its words, never the call
+    if let Some(l) = j.get("changelist").filter(|l| l.is_object()) {
+        c.insert("changelist".into(), l.clone());
+    }
+    if let Some(n) = first(&j["next_steps"], 3, Some(&["id", "title", "why", "ask"])) {
+        c.insert("next_steps".into(), n);
     }
     Json::Object(c)
 }

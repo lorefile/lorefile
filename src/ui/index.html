@@ -59,6 +59,7 @@
   --serif:ui-serif,"New York","Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif;
   --mono:ui-monospace,SFMono-Regular,"JetBrains Mono",Menlo,Consolas,monospace;
+  --level:0; --lead:0px;          /* a grouped list's row: how many steps right it sits, and the room of a heading's chevron */
   --section:var(--rule-strong);   /* one section's colour on the review's Picture, set on each from its area */
   --fs-micro:11px;   /* small capitals: panel names, group labels, stamps */
   --fs-small:12px;   /* hints, tags, captions */
@@ -168,7 +169,7 @@ nav > .resizer,.list > .resizer{right:0}.aside > .resizer{left:0}
   :root{--page-pad:16px}
   #app{grid-template-columns:minmax(0,1fr);grid-template-rows:var(--h-header) 1fr var(--h-footer);height:auto;min-height:100vh}
   #app.navrail{grid-template-columns:minmax(0,1fr)}
-  header{grid-column:1;padding:0 var(--sp-2)}
+  header{grid-column:1;padding:0 var(--sp-2);gap:var(--sp-2)}
   nav{display:none}
   #app.drawer-nav nav{display:flex;position:fixed;inset:var(--h-header) 0 0 0;width:auto;z-index:var(--z-drawer)}
   #view{grid-column:1;flex-direction:column}
@@ -213,8 +214,8 @@ textarea.yaml.autogrow{max-height:none}
 .step-label{font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
 nav h4,.aside h4,.main h4,.list h4,.pl-wrap h4{margin:var(--sp-4) 0 var(--sp-2);font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2);padding:0}
 nav h4{padding:0 var(--sp-3)}
-.form{display:grid;grid-template-columns:150px 1fr;gap:var(--sp-3) var(--sp-4);align-items:center;max-width:var(--measure)}
-.form label{font-size:var(--fs-small);font-weight:var(--fw-strong);color:var(--ink-2)}
+.form{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--sp-3) var(--sp-4);align-items:center;max-width:var(--measure)}
+.form label{font-size:var(--fs-small);font-weight:var(--fw-strong);color:var(--ink-2)}.form label.row{flex-wrap:nowrap;font-weight:var(--fw-normal);color:var(--ink)}
 .cmd{display:flex;gap:var(--sp-3);align-items:flex-start}.cmd code.block{flex:1 1 auto;min-width:0}.cmd button{flex:0 0 auto}
 .sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* the panel pattern (Part 6): one head, one fold button facing the reading column, one rail that is one button */
@@ -349,10 +350,21 @@ button.lnk.g-name{font:var(--fw-strong) var(--fs-read)/1.4 var(--serif);color:va
 .nt-top{border-top:none;padding-top:0}.nt-look > button{flex:none;white-space:nowrap}.nt-look > .row{flex:none;flex-wrap:nowrap}.nt-look > .row button{white-space:nowrap}.pn-fold{margin-top:var(--sp-3)}.pn-fold > summary{cursor:pointer;color:var(--warn);font-weight:var(--fw-strong)}
 .info{position:relative;display:inline-flex;align-items:center;vertical-align:middle;margin-left:var(--sp-1)}.info-btn{display:inline-flex;align-items:center;justify-content:center;min-height:0;padding:var(--sp-1);border:none;background:none;color:var(--ink-2);cursor:pointer;border-radius:var(--r-round);line-height:1}.info-btn:hover,.info-btn[aria-expanded="true"]{color:var(--accent);background:none}.info-btn:focus-visible{outline:var(--hair) solid var(--accent);outline-offset:1px}.info-pop{position:absolute;top:calc(100% + var(--sp-1));left:0;z-index:var(--z-pop);width:max-content;max-width:min(22rem,calc(100vw - 2 * var(--sp-4)));background:var(--card);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-card);box-shadow:var(--shadow-pop);padding:var(--sp-3) var(--sp-4);font:var(--fw-normal) var(--fs-ui)/var(--lh-ui) var(--sans);color:var(--ink);text-transform:none;letter-spacing:0;white-space:normal;text-align:left;cursor:auto}.info-pop[hidden]{display:none}.info-pop p{margin:0 0 var(--sp-2)}.lead{margin:var(--sp-1) 0}
 .refs{display:flex;flex-direction:column}.ref{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-2) 0;border-bottom:var(--hair) solid var(--rule)}.ref:first-child{border-top:var(--hair) solid var(--rule)}.ref-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.ref-name{font-weight:var(--fw-strong);overflow-wrap:anywhere;min-width:0}.ref-open{flex:0 0 auto;font-weight:var(--fw-strong)}.ref-says{font-size:var(--fs-ui)}.ref-uses{margin:0;padding-left:var(--sp-5);font-size:var(--fs-ui);display:flex;flex-direction:column;gap:var(--sp-1)}.ref-kept{font-size:var(--fs-small);color:var(--ink-2)}
-.pub-sum{margin-top:var(--sp-3)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
+.pub-sum{margin-top:var(--sp-3)}.pub-fix{margin-top:var(--sp-1)}.pub-card{gap:var(--sp-1)}.pub-card .row{gap:var(--sp-2);align-items:baseline;flex-wrap:wrap}.pub-card.left{opacity:.72}.pub-card.found{outline:2px solid var(--accent)}.pub-n{font-variant-numeric:tabular-nums}.pub-what{min-width:12em}.pub-lines{padding-left:2.4em}.pub-more{padding-left:2.4em;display:flex;flex-direction:column;gap:2px}.pub-lets.warned{border-left:3px solid var(--warn)}.pub-go{margin-top:var(--sp-5);gap:var(--sp-3)}
+/* a change as a list (0.4.38): its counts, each source as a small tree of its tables and the entity each one fills, then
+   short groups by kind. The tree's lines are borders, so nothing of them is read aloud */
+.cl{display:flex;flex-direction:column;gap:var(--sp-3);min-width:0}.cl ul,.cl-said ul{list-style:none;margin:0;padding:0}.cl [hidden]{display:none}.cl-srcs{display:flex;flex-direction:column;gap:var(--sp-3)}
+.cl-h{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 var(--sp-2);font-weight:var(--fw-strong)}.cl-h .hint{font-weight:var(--fw-normal)}.cl-name,.cl-t{overflow-wrap:anywhere;min-width:0}button.lnk.cl-name{font-weight:inherit}
+.cl-tree{display:grid;grid-template-columns:fit-content(46%) minmax(0,1fr);column-gap:var(--sp-3)}.cl-tree > li{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:baseline;position:relative;padding:var(--sp-1) 0 0 var(--sp-5)}
+.cl-tree > li::before{content:"";position:absolute;left:var(--sp-1);top:0;bottom:0;border-left:var(--hair) solid var(--rule-strong)}.cl-tree > li:last-child::before{bottom:auto;height:calc(var(--sp-1) + .7em)}
+.cl-tree > li::after{content:"";position:absolute;left:var(--sp-1);top:calc(var(--sp-1) + .7em);width:var(--sp-3);border-top:var(--hair) solid var(--rule-strong)}
+.cl-t{font-family:var(--mono);font-size:var(--fs-small)}.cl-to{display:flex;align-items:baseline;gap:0 var(--sp-2);min-width:0}.cl-to > [aria-hidden]{color:var(--ink-2)}.cl-tree > .cl-foot > *{grid-column:1/-1;justify-self:start}
+.cl-sign{font-family:var(--mono);color:var(--ink-2)}.cl-sign.add{color:var(--ok)}.cl-sign.remove{color:var(--stop)}.cl-sign.change{color:var(--warn)}
+.cl-items{padding-left:var(--sp-5)!important}.cl-items li{padding-top:var(--sp-1)}.cl-items ul{padding-left:var(--sp-4)}.cl-area{font-size:var(--fs-small);color:var(--ink-2)}
+.pub-whole .cl-line{font-size:var(--fs-read)}.cl-said > summary{cursor:pointer;width:max-content;font-size:var(--fs-small);color:var(--ink-2)}.cl-said > .cl-in > ul{display:flex;flex-direction:column;gap:var(--sp-1);margin:var(--sp-1) 0 var(--sp-1) var(--sp-1);padding-left:var(--sp-4);border-left:var(--hair) solid var(--rule-strong);font-size:var(--fs-ui)}.cl-said li{overflow-wrap:anywhere}
 /* the save card as a pull request (0.4.36): the maker's title and description, Lorefile's count, two tabs, its Files */
 .pub-words{padding-left:2.4em;display:flex;flex-direction:column;gap:var(--sp-1)}.pub-title{font-weight:var(--fw-strong);font-size:var(--fs-read)}.pub-desc{display:flex;flex-direction:column}.pub-ul{margin:var(--sp-1) 0;padding-left:var(--sp-5)}.pub-gap{height:var(--sp-2)}.pub-counted{font-size:var(--fs-small)}
-.pub-tabs{margin-top:var(--sp-2)}.pub-count{color:var(--ink-2);font-weight:var(--fw-normal)}.pub-panel{padding-top:var(--sp-2);display:flex;flex-direction:column;gap:var(--sp-2)}
+.pub-views{margin:var(--sp-4) 0 var(--sp-3)}.pub-whole{gap:var(--sp-2)}.pub-acts{display:inline-flex;flex-wrap:wrap;gap:var(--sp-2)}.pub-tabs{margin-top:var(--sp-2)}.pub-count{color:var(--ink-2);font-weight:var(--fw-normal)}.pub-panel{padding-top:var(--sp-2);display:flex;flex-direction:column;gap:var(--sp-2)}
 .pub-edit{display:flex;flex-direction:column;gap:var(--sp-2);max-width:48rem}.pub-field{display:flex;flex-direction:column;gap:var(--sp-1)}.pub-field textarea{width:100%;font:inherit}
 .fd-files{display:flex;flex-direction:column;gap:var(--sp-2)}.fd{border:var(--hair) solid var(--rule);border-radius:var(--r-control);background:var(--card)}.card .fd>summary.fd-head{display:flex;flex-wrap:wrap;gap:var(--sp-2);align-items:baseline;width:auto;padding:var(--sp-2) var(--sp-3);background:var(--tint);color:var(--ink);font-size:var(--fs-small)}.fd[open]>summary.fd-head{border-bottom:var(--hair) solid var(--rule)}.fd-path{overflow-wrap:anywhere;font-weight:var(--fw-strong)}.fd-plus{color:var(--ok)}.fd-minus{color:var(--stop)}
 .fd-body{font-family:var(--mono);font-size:var(--fs-small);overflow-x:auto}.fd-hunk{padding:var(--sp-1) var(--sp-3);color:var(--ink-2);background:var(--paper)}.fd-l{display:grid;grid-template-columns:3.5em 3.5em minmax(0,1fr)}.fd-l.add{background:var(--ok-soft)}.fd-l.del{background:var(--stop-soft)}.fd-no{color:var(--ink-2);text-align:right;padding-right:var(--sp-2);user-select:none}.fd-t{white-space:pre-wrap;word-break:break-word;padding-right:var(--sp-3)}.fd-big{padding:var(--sp-2) var(--sp-3)}
@@ -416,6 +428,11 @@ button.card{min-height:0;font-weight:var(--fw-normal)}button.card:hover:not(:dis
 .sev.block{background:var(--stop);color:var(--on-accent)}.sev.warn{background:var(--warn-soft);color:var(--warn)}.sev.info{background:var(--tint);color:var(--ink-2)}
 .chip{display:inline-block;background:var(--tint);border-radius:var(--r-control);padding:0 var(--sp-3);font-size:var(--fs-small);line-height:1.8;margin:0 var(--sp-2) var(--sp-2) 0}
 .chip.pick{cursor:pointer;border:var(--hair) solid var(--rule-strong);background:var(--card);min-height:var(--h-compact);display:inline-flex;align-items:center}.chip.pick:hover{background:var(--tint)}.chip.pick.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+/* next steps, and the five questions a new space is asked (0.4.38) */
+.adv{display:flex;flex-direction:column;gap:var(--sp-3)}.adv-list{list-style:none;margin:0;padding:0}.adv-list > li{display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-4) 0;border-bottom:var(--hair) solid var(--rule);overflow-wrap:anywhere}.adv-list > li:first-child{padding-top:0}.adv-list > li:last-child{border-bottom:none;padding-bottom:0}
+.adv-foot{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4);align-items:baseline}.adv-out > summary,.adv-fold > summary{cursor:pointer}.adv-fold{padding:0;gap:0}.adv-fold > summary{padding:var(--sp-4)}.adv-fold > .adv{padding:0 var(--sp-4) var(--sp-4)}.adv-out > summary{color:var(--ink-2);font-size:var(--fs-small)}.adv-out li{padding:var(--sp-3) 0}
+.su{gap:var(--sp-5)}.su-q{border:none;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:var(--sp-2)}.su-q > legend{padding:0;margin-bottom:var(--sp-2);font-weight:var(--fw-strong)}.su-q > legend .hint{font-weight:var(--fw-normal)}.su-q .chip{margin:0;text-align:left;line-height:1.4}.su-chips{display:flex;flex-wrap:wrap;gap:var(--sp-2)}.su-q :is(input,textarea){width:100%}
+.su-said{margin:0;display:flex;flex-direction:column}.su-said > div{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--sp-1) var(--sp-4);padding:var(--sp-3) 0;border-bottom:var(--hair) solid var(--rule)}.su-said > div:last-child{border-bottom:none}.su-said dt{color:var(--ink-2);font-size:var(--fs-small);grid-column:1}.su-said dd{margin:0;grid-column:1;overflow-wrap:anywhere}.su-said dd.su-ch{grid-column:2;grid-row:1/3;align-self:center}
 .chip.agent{background:var(--warn-soft);color:var(--warn);font-weight:var(--fw-strong)}.chip.person{background:var(--tint);color:var(--ok);font-weight:var(--fw-strong)}.chip.bad{background:var(--stop-soft);color:var(--stop)}
 .grade{display:inline-block;font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;padding:0 var(--sp-3);line-height:1.6;border-radius:var(--r-stamp);white-space:nowrap;border:var(--stamp-line) dashed var(--rule-strong);color:var(--ink-2)}
 .grade.proposed{border-style:solid;border-color:var(--agent);color:var(--agent)}.grade.changed{border-style:solid;border-color:var(--warn);color:var(--warn)}.grade.accepted{border-style:double;border-width:3px;border-color:var(--accepted);color:var(--accepted)}.grade.checked{border-style:double;border-width:3px;border-color:var(--ok);color:var(--ok)}
@@ -470,10 +487,19 @@ textarea.yaml{width:100%;min-height:420px;font-family:var(--mono);font-size:var(
 header .brand{display:inline-flex;align-items:center;gap:var(--sp-3);color:var(--ink);text-decoration:none;flex:0 0 auto;min-height:var(--h-compact)}
 header .brand:hover{text-decoration:none}header .brand .ic{color:var(--accent);width:20px;height:20px}
 header .wordmark{font:var(--fw-strong) var(--fs-title)/1 var(--serif)}
-.spacepick{position:relative;display:inline-flex;align-items:center;gap:var(--sp-3);height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);background:var(--card);white-space:nowrap;min-width:0;flex:0 1 auto;overflow:hidden;cursor:pointer}
-.spacepick:hover{background:var(--tint)}.spacepick:focus-within{outline:2px solid var(--accent);outline-offset:2px}
-.spacepick select{position:absolute;inset:0;opacity:0;width:100%;height:100%;min-height:0;cursor:pointer;border:none;padding:0}
-.sp-name{font-weight:var(--fw-strong)}.sp-ver{color:var(--ink-2);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.spacepick{display:inline-flex;align-items:center;gap:var(--sp-3);height:var(--h-compact);min-height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);background:var(--card);white-space:nowrap;min-width:0;max-width:21rem;flex:0 0 auto;cursor:pointer}header:has(.hdraft:not([hidden])) .spacepick{max-width:13rem}
+.spacepick:hover,.spacepick[aria-expanded="true"]{background:var(--tint)}.spacepick > .ic{flex:none}.sp-name{overflow:hidden;text-overflow:ellipsis;min-width:0}
+/* the space switcher's panel (0.4.38), as the hosted app's workspace picker: a box to find one, the spaces nested under what they
+   build on, about 12 before the list scrolls, and New space below the list, always in view. The script places it under its button */
+.sw{position:fixed;top:calc(var(--h-header) - var(--sp-1));left:var(--sp-4);z-index:var(--z-modal);width:min(440px,calc(100vw - var(--sp-6)));max-height:calc(100dvh - var(--h-header) - var(--sp-5));display:flex;flex-direction:column;gap:var(--sp-2);padding:var(--sp-3);background:var(--card);border:var(--hair) solid var(--rule);border-radius:var(--r-card);box-shadow:var(--shadow-pop)}.sw[hidden]{display:none}.sw:focus{outline:none}
+.sw-find{width:100%;flex:none}.sw-find:focus-visible{outline-offset:0}.sw-list{max-height:calc(14.5 * var(--sp-7));min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.sw-g{padding:var(--sp-3) var(--sp-3) var(--sp-1);font-size:var(--fs-micro);font-weight:var(--fw-strong);letter-spacing:var(--caps-track);text-transform:uppercase;color:var(--ink-2)}
+.sw-row{display:flex;align-items:center;gap:var(--sp-2) var(--sp-3);min-height:var(--sp-7);padding:0 var(--sp-3) 0 calc(var(--sp-3) + var(--level)*var(--sp-5));border-radius:var(--r-control);color:var(--ink)}.sw-row:hover{text-decoration:none}.sw-row.on{background:var(--tint)}.sw-row > .ic{color:var(--accent);flex:none}
+.sw-row[data-level="1"]{--level:1}.sw-row[data-level="2"]{--level:2}.sw-row[data-level="3"]{--level:3}
+.sw-n{flex:0 1 auto;min-width:3em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sw-row[aria-selected="true"] .sw-n{font-weight:var(--fw-strong)}
+.sw-end{margin-left:auto;flex:none;display:inline-flex;align-items:center;gap:var(--sp-3);color:var(--ink-2);font-size:var(--fs-small);white-space:nowrap}.sw-wait{color:var(--warn);font-weight:var(--fw-mid)}
+.sw-none{padding:var(--sp-2) var(--sp-3);color:var(--ink-2);font-size:var(--fs-small)}.sw-none:empty{display:none}.sw-new{display:flex;align-items:center;gap:var(--sp-3);flex:none;padding:0 var(--sp-3);border:none;border-top:var(--hair) solid var(--rule);border-radius:0;background:transparent;text-align:left}
+.sp-name{font-weight:var(--fw-strong)}.sp-ver{color:var(--ink-2);overflow:hidden;min-width:0;flex:0 99 auto}
 .hspace{flex:1 1 0;min-width:0}
 .hpill{display:inline-flex;align-items:center;height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--rule-strong);border-radius:var(--r-control);font-size:var(--fs-small);color:var(--ink-2);background:var(--paper);white-space:nowrap;flex:0 0 auto}
 .hpill .short{display:none}
@@ -481,7 +507,9 @@ header .wordmark{font:var(--fw-strong) var(--fs-title)/1 var(--serif)}
 /* the person's draft (history-branches-identity spec, Part 2): unpublished edits only they see, and the way to publish them */
 .hdraft{display:inline-flex;align-items:center;gap:var(--sp-2);height:var(--h-compact);padding:0 var(--sp-3);border:var(--hair) solid var(--warn);border-radius:var(--r-control);background:var(--warn-soft);color:var(--warn);font-size:var(--fs-small);white-space:nowrap;flex:0 0 auto}
 .hdraft[hidden]{display:none}.hdraft button.lnk{font-weight:var(--fw-strong)}.hdraft .short{display:none}
-@media (width < 1280px){.hdraft .long{display:none}.hdraft .short{display:inline}}
+/* with a draft's button there, the name of the space keeps its room: the search box narrows further, then the pill shortens (0.4.38) */
+@media (width >= 1024px){header .jump{min-width:240px}}
+@media (width < 1280px){.hdraft .long{display:none}.hdraft .short{display:inline}header:has(.hdraft:not([hidden])) .hpill .long{display:none}header:has(.hdraft:not([hidden])) .hpill .short{display:inline}}
 /* who is using the page (Part 3): the name every change records, and the way to change it */
 .hme .hme-act{color:var(--ink-2);font-weight:var(--fw-normal)}.hme[hidden]{display:none}
 .br-list{display:flex;flex-direction:column;gap:var(--sp-2)}.br-row{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}.br-row .mono{font-size:var(--fs-small)}
@@ -518,15 +546,19 @@ mark.hit{background:none;color:var(--accent);text-decoration:underline;text-deco
   .sp-ver{display:none}
   .hpill .long{display:none}.hpill .short{display:inline}
   .jump{flex:1 1 auto;min-width:0}
+  header:has(.hdraft:not([hidden])) :is(.wordmark,.jump-key,.hneeds .long){display:none}
 }
 @media (width < 720px){
   header .brand .ic,.spacepick{border:none}
   header .brand .ic{display:none}
-  .spacepick{padding:0 var(--sp-2);background:transparent}
+  .spacepick{padding:0 var(--sp-2);gap:var(--sp-2);background:transparent;height:var(--h-touch);flex:1 1 auto;justify-content:center}
+  /* the switcher is as wide as the screen; a row's second line has what a phone's one line can't hold */
+  .sw{left:0;right:0;top:var(--h-header);width:auto;max-height:calc(100dvh - var(--h-header));border-radius:0 0 var(--r-card) var(--r-card);border-inline:none}.sw-list{max-height:none}
+  .sw-row{min-height:var(--h-touch);flex-wrap:wrap;align-content:center;padding-block:var(--sp-2)}.sw-n{max-width:calc(100% - var(--sp-7))}.sw-end{flex:0 1 auto;flex-wrap:wrap;white-space:normal}
   .hpill,.jump-key{display:none}
   .hme,.hdraft .short{display:none}.hdraft{padding:0 var(--sp-2)}
   /* a draft's button needs the name's place, or the menu is off the screen */
-  header:has(.hdraft:not([hidden])) .wordmark{display:none}
+  header:has(.hdraft:not([hidden])) .wordmark,header:has(.hdraft:not([hidden])) #h-menubtn .word{display:none}
   .hneeds .long{display:none}.hneeds{padding:0 var(--sp-2)}
   .jump{display:none}
   .hbtn{height:var(--h-touch);min-width:var(--h-touch)}
@@ -566,8 +598,7 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 .list .item:hover:not(:disabled){background:var(--tint)}.list .item.active{background:var(--accent-soft);font-weight:var(--fw-strong)}
 .list .item .gap{margin-left:auto;font-size:var(--fs-small);font-weight:var(--fw-strong);color:var(--warn)}
 /* a row's name wraps in the row (at its underscores first); its mark and tags never shrink, so "!" always shows (0.4.34) */
-.list .item .nm{min-width:0;overflow-wrap:anywhere}.list .item .gap{flex:none;white-space:nowrap}
-.list .item[data-depth="1"]{padding-left:calc(var(--sp-3) + var(--sp-4))}.list .item[data-depth="2"]{padding-left:calc(var(--sp-3) + var(--sp-7))}.list .item[data-depth="3"]{padding-left:calc(var(--sp-3) + var(--sp-7) + var(--sp-4))}
+.list .item .nm{min-width:0;overflow-wrap:anywhere}.list .item .nm.kind{padding-left:1.2em;text-indent:-1.2em}.list .item .gap{flex:none;white-space:nowrap}
 .list .item.two{align-items:flex-start;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);line-height:1.35}.list .item.two .tag{margin-top:var(--sp-1)}
 .idx-filters{display:flex;flex-wrap:wrap;gap:var(--sp-1)}.idx-filters .chip{margin:0}
 .idx-q{width:100%;margin:var(--sp-2) 0 var(--sp-1)}
@@ -590,7 +621,12 @@ nav .navhint{margin-top:auto;padding:var(--sp-4) var(--sp-3) var(--sp-2)}
 /* a list in pages (readiness WP 5): "Show 100 more" under the rows, "Show earlier" over them */
 .list-more{display:flex;align-items:center;flex-wrap:wrap;gap:var(--sp-3);padding:var(--sp-3) var(--sp-2)}
 .list h4{padding:0 var(--sp-3)}
-.list h5.idx-sub{margin:var(--sp-2) 0 var(--sp-1);padding:0 var(--sp-3) 0 var(--sp-5);font-size:var(--fs-small);font-weight:var(--fw-mid);color:var(--ink-2)}
+.list h5.idx-sub{margin:var(--sp-2) 0 var(--sp-1);padding:0 var(--sp-3);font-size:var(--fs-small);font-weight:var(--fw-mid);color:var(--ink-2)}
+/* a grouped list is a tree (0.4.38): area 0, sub-area 1, entity 1 or 2, a kind of one a step more. Each row says its
+   level and this one rule makes the indent, name to name; where headings fold, a row with no chevron keeps its room */
+.list :is(h4,h5.idx-sub,.item){padding-left:calc(var(--sp-3) + var(--level)*var(--sp-4) + var(--lead))}
+.list :is(h5.idx-sub,[data-level="1"]){--level:1}.list [data-level="2"]{--level:2}.list [data-level="3"]{--level:3}.list [data-level="4"]{--level:4}.list [data-level="5"]{--level:5}
+.list .panel-scroll:has(.idx-fold){--lead:18px}.list :is(h4,h5):has(> .idx-fold){--lead:0px}
 .list .idx-fold{display:flex;align-items:center;gap:var(--sp-2);width:100%;min-height:var(--sp-6);padding:0;border:none;background:none;border-radius:var(--r-control);color:inherit;font:inherit;letter-spacing:inherit;text-transform:inherit;text-align:left}
 .list .idx-fold:hover:not(:disabled){background:none;color:var(--ink)}.list .idx-fold .idx-name{min-width:0;overflow-wrap:anywhere}
 .list .idx-fold .idx-n{margin-left:var(--sp-2);font-weight:var(--fw-normal);letter-spacing:0;color:var(--ink-2)}
@@ -987,6 +1023,8 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
   .gr-stage{display:none}
   .pl-wrap{overflow:visible}.pl-stage{flex:none;aspect-ratio:4/3;min-height:0;height:auto}
   .hl-h{flex-wrap:wrap}.hl-msg{white-space:normal;flex-basis:100%;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;line-clamp:3}
+  .form{grid-template-columns:minmax(0,1fr)}.form > span:empty{display:none}
+  .cl-said > summary,.cl-foot > button.lnk{padding:var(--sp-3) 0}.cl-tree > .cl-foot:has(button)::after{top:calc(var(--sp-4) + .7em)}.cl-tree > .cl-foot:last-child:has(button)::before{height:calc(var(--sp-4) + .7em)}.pub-acts{flex:1 0 100%}
   .pl-aside.up{position:fixed;left:0;right:0;bottom:0;height:60vh;z-index:var(--z-drawer);box-shadow:var(--shadow-modal);border-radius:var(--r-card) var(--r-card) 0 0;border-top:var(--hair) solid var(--rule)}
   #app .pl-aside.up{overflow-y:auto;overscroll-behavior:contain}
   .pl-item .top{stroke-width:1.2}
@@ -997,9 +1035,9 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
 <body>
 <div id="app">
   <header>
-    <button type="button" class="hbtn phone-only" id="h-menubtn" aria-controls="nav" aria-expanded="false" onclick="setPanel('nav', DRAWER === 'nav')"><svg class="ic" aria-hidden="true"><use href="#g-menu"/></svg>Menu</button>
+    <button type="button" class="hbtn phone-only" id="h-menubtn" aria-label="Menu" aria-controls="nav" aria-expanded="false" onclick="setPanel('nav', DRAWER === 'nav')"><svg class="ic" aria-hidden="true"><use href="#g-menu"/></svg><span class="word">Menu</span></button>
     <a class="brand" href="#home" onclick="event.preventDefault();go('home')" aria-label="Lorefile: Home" title="Home"><svg class="ic" aria-hidden="true"><use href="#g-book"/></svg><span class="wordmark">Lorefile</span></a>
-    <label class="spacepick" title="Which space (ontology) to show"><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg><select id="h-space" aria-label="Which space (ontology) to show" onchange="switchSpace(this.value)" onmouseenter="spacesPending()" onfocus="spacesPending()"></select></label>
+    <button type="button" class="spacepick" id="h-space" title="Which space (ontology) to show" aria-haspopup="dialog" aria-expanded="false" aria-controls="sw" onclick="spToggle()" onkeydown="if(event.key==='ArrowDown'){event.preventDefault();spToggle(true)}" onmouseenter="spacesPending()" onfocus="spacesPending()"><span class="sr">Which space: </span><span class="sp-name" id="h-sp-name">…</span><span class="sp-ver" id="h-sp-ver"></span><svg class="ic sm" aria-hidden="true"><use href="#g-chevron-down"/></svg></button>
     <div id="jump" class="jump" role="search">
       <div class="jump-top">
         <div class="jump-box"><svg class="ic" aria-hidden="true"><use href="#g-search"/></svg><input id="jump-q" type="text" role="combobox" aria-expanded="false" aria-controls="jump-opts" aria-autocomplete="list" aria-label="Find or jump to" placeholder="Find or jump to…" autocomplete="off" spellcheck="false" onfocus="jumpOpen()" oninput="jumpInput(this.value)" onkeydown="jumpKeys(event)"><button type="button" class="jump-clear" aria-label="Clear the search" onclick="jumpClear()"><svg class="ic sm" aria-hidden="true"><use href="#g-close"/></svg></button><kbd class="jump-key" id="jump-key">Ctrl K</kbd></div>
@@ -1018,6 +1056,8 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
     <div class="menu h-menu" id="h-menu" hidden></div>
   </header>
   <div id="jump-scrim" class="jump-scrim" hidden onclick="jumpClose()"></div>
+  <div id="sw" class="sw" role="dialog" aria-label="Which space" tabindex="-1" hidden></div>
+  <div id="said" class="sr" role="status"></div>
   <nav id="nav"></nav>
   <div id="view"></div>
   <footer id="footer"></footer>
@@ -1172,6 +1212,99 @@ function renderDraft(){
   // the branch in words, never its git name (0.4.21): Publish's ⓘ has that, for whoever pulls the repository
   el.title = d.review && d.review.waiting ? `Your saves wait on your branch for another person to accept. Everyone else's agents read ${d.main || 'main'}.` : `Your saves, and your AIs', are on your branch: you and your AIs use them now; everyone else's agents read ${d.main || 'main'} until you ${DRAFT.review_required ? 'ask for a review' : 'publish'}.`;
 }
+// ---------- a change as a list, never a paragraph (0.4.38) ----------
+// `changesHtml` draws what the server lists of a change: its counts, each source as a small tree of its tables and the
+// entity each one fills, then short groups by kind. What was written before has one long sentence ("22 changes: added …;
+// created …"): `saidBrief` says it in a line and `saidHtml` folds it behind its count. `CLO`: what a person unfolded
+const CLO = new Set(), CL_FIRST = 8, SAID_LONG = 160;
+const CL_KINDS = ['area', 'entity', 'field_set', 'link', 'metric', 'rule', 'action', 'function', 'source', 'word'];
+// a name opens its page where this page reads it: of somebody else's branch (`far`), only what main has already
+const CL_OPEN = { entity: ['type', 'types', 'name'], metric: ['metric', 'metrics', 'name'], rule: ['constraint', 'constraints', 'id'], action: ['action', 'actions', 'action'], function: ['function', 'functions', 'name'], source: ['source', 'sources', 'connection'] };
+function clName(kind, i, op, far){
+  const words = breakName(i.label || i.name), o = CL_OPEN[kind], here = o && op !== 'remove' && ((O[o[1]] || []).some(x => x && x[o[2]] === i.name) || (PAGED() && !far));
+  return here ? `<button type="button" class="lnk cl-name" onclick="openHit(${jq(o[0])},${jq(i.name)})">${words}</button>` : `<span class="cl-name">${words}</span>`;
+}
+function clMore(b, key){
+  const on = b.getAttribute('aria-expanded') !== 'true', all = b.closest('.cl,.cl-said').querySelectorAll('[data-more]');
+  all.forEach(x => { if (x.dataset.more === key) x.hidden = !on; });
+  if (on) CLO.add(key); else CLO.delete(key);
+  b.setAttribute('aria-expanded', on); b.textContent = on ? 'Show fewer' : b.dataset.show;
+}
+function clKeep(el, key){ if (el.open) CLO.add(key); else CLO.delete(key); }
+// a list of `n` shows its first few and folds the rest behind a count; what the server left out is said in words
+const clCut = (n) => n > CL_FIRST + 2 ? CL_FIRST : n;
+const clHid = (key, j, cut) => j < cut ? '' : ` data-more="${esc(key)}"${CLO.has(key) ? '' : ' hidden'}`;
+const clFoot = (key, hid, left, kinds) => (hid > 0 ? `<li class="cl-foot"><button type="button" class="lnk" aria-expanded="${CLO.has(key)}" data-show="Show ${fmtN(hid)} more" onclick="clMore(this,${jq(key)})">${CLO.has(key) ? 'Show fewer' : `Show ${fmtN(hid)} more`}</button></li>` : '') + (left > 0 ? `<li class="cl-foot"><span class="hint">and ${fmtN(left)} more${kinds ? ' ' + kinds : ''}, not listed here</span></li>` : '');
+// `o`: `key` (what its folds are kept under), `title` and `line` (each said unless false), `far` (somebody else's branch)
+function changesHtml(list, o){
+  o = Object.assign({ key: 'c' }, o);
+  const table = (t, hid) => `<li${hid}><span class="cl-t">${t.table ? breakName(t.table) : 'a table not named yet'}</span><span class="cl-to">${t.op === 'remove' ? '<span class="hint">no longer fills</span>' : '<span aria-hidden="true">→</span><span class="sr">fills</span>'}<span>${clName('entity', { name: t.entity }, t.op, o.far)}${t.op === 'change' ? ' <span class="hint">read another table before</span>' : ''}</span></span></li>`;
+  const source = (s, hid) => {
+    const key = `${o.key}/source/${s.name}`, rows = s.tables || [], cut = clCut(rows.length);
+    return `<li${hid}><div class="cl-h">${clName('source', s, s.op, o.far)}${s.kind ? `<span class="hint">${esc(s.kind)}</span>` : ''}${s.op === 'add' ? tag('new', 'plain', 'small') : ''}</div>${rows.length ? `<ul class="cl-tree">${rows.map((t, j) => table(t, clHid(key, j, cut))).join('')}${clFoot(key, rows.length - cut, (s.total || 0) - rows.length, 'tables')}</ul>` : '<div class="hint">No entity reads a table of it yet.</div>'}</li>`;
+  };
+  const group = (g) => {
+    const key = `${o.key}/${g.kind}/${g.op}`, items = g.items || [], left = (g.total || 0) - items.length, cut = clCut(items.length);
+    const says = (i) => i.says ? ` <span class="hint">${esc(i.says)}</span>` : '', sign = `<span class="cl-sign ${esc(g.op)}" aria-hidden="true">${SYM[g.op] || '~'}</span>`;
+    // the space itself, its policy, its people: the words name it already
+    if (!CL_KINDS.includes(g.kind)) return `<div class="cl-h">${sign}<span>${esc(cap(g.words))}</span>${items.map(says).join('')}</div>`;
+    const item = (i, j) => `<li${clHid(key, j, cut)}>${clName(g.kind, i, g.op, o.far)}${says(i)}</li>`;
+    if (items.length === 1 && left <= 0) return `<div class="cl-h">${sign}<span>${esc(cap(g.words))}:</span><span>${clName(g.kind, items[0], g.op, o.far)}</span>${g.kind === 'entity' && items[0].area ? `<span class="hint">in ${esc(items[0].area)}${items[0].says ? ' · ' + esc(items[0].says) : ''}</span>` : says(items[0])}</div>`;
+    let body = '';
+    if (g.kind === 'entity' && items.some(i => i.area)) {
+      const by = new Map(); items.forEach(i => { const a = i.area || 'No area'; by.set(a, (by.get(a) || []).concat(i)); });
+      let j = 0; by.forEach((l, a) => { const at = j; body += `<li${clHid(key, at, cut)}><span class="cl-area">${esc(a)}</span><ul>${l.map(i => item(i, j++)).join('')}</ul></li>`; });
+    } else body = items.map(item).join('');
+    return `<div><div class="cl-h">${sign}<span>${esc(cap(g.words))}</span></div><ul class="cl-items">${body}${clFoot(key, items.length - cut, left)}</ul></div>`;
+  };
+  const S = list.sources || [], sKey = o.key + '/sources', sCut = clCut(S.length), fix = list.to_fix || {};
+  return `<div class="cl">${o.title !== false && list.title ? `<b class="title-s">${esc(list.title)}</b>` : ''}${o.line !== false && list.line ? `<div class="cl-line">${esc(cap(list.line))}</div>` : ''}${S.length ? `<ul class="cl-srcs" aria-label="Sources, their tables, and the entity each table fills">${S.map((s, i) => source(s, clHid(sKey, i, sCut))).join('')}${clFoot(sKey, S.length - sCut, (list.sources_total || 0) - S.length, 'sources')}</ul>` : ''}${(list.groups || []).map(group).join('')}${fix.total ? `<div>${toFixHtml(fix)}</div>` : ''}</div>`;
+}
+// one line that begins with the count itself needs no count before it
+const toFixHtml = (fix) => `<b>To fix${(fix.words || []).length === 1 ? ':' : ' · ' + fmtN(fix.total)}</b> <span class="hint">${(fix.words || []).map(esc).join(' · ')}</span>`;
+// an old sentence's parts: split at "; ", never inside quotes or brackets, unless those never close or the count it opens
+// with says otherwise. One that doesn't split stays the sentence it is
+function saidParts(text){
+  const t = String(text || '').trim(), m = /^([\d,]+) changes?: /.exec(t), s = m ? t.slice(m[0].length) : t, n = m ? Number(m[1].replace(/,/g, '')) : 0;
+  const out = ['']; let q = false, deep = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '"') q = !q; else if (c === '“' || c === '(') deep++; else if ((c === '”' || c === ')') && deep) deep--;
+    if (!q && !deep && c === ';' && s[i + 1] === ' ') { out.push(''); i++; } else out[out.length - 1] += c;
+  }
+  const plain = s.split('; ');
+  return (q || deep || (n && out.length !== n && plain.length === n) ? plain : out).map(x => x.trim()).filter(Boolean);
+}
+// more than a line or so of them is a list
+const saidLong = (p) => p.length > 3 || (p.length > 2 && p.join('; ').length > SAID_LONG);
+const saidCut = (x) => x.length > SAID_LONG ? x.slice(0, SAID_LONG - 1).trimEnd() + '…' : x;
+function saidBrief(text, one){
+  const p = saidParts(text); if (!saidLong(p)) return p.join('; ');
+  const k = !one && (p[0] + p[1]).length < SAID_LONG ? 2 : 1;
+  return `${p.slice(0, k).map(saidCut).join('; ')} and ${fmtN(p.length - k)} more`;
+}
+const saidList = (p, key) => { const cut = p.length > 40 ? 30 : p.length; return `<ul>${p.map((x, j) => `<li${clHid(key, j, cut)}>${esc(cap(x))}</li>`).join('')}${clFoot(key, p.length - cut, 0)}</ul>`; };
+// `under`: a heading above says it in brief already, so a sentence that needs no list says nothing more
+// `from`: where the server has the change as a list, as Publish draws it; asked for when it is opened, the sentence's own
+// parts until then, and when the server can't
+const CLL = new Map();
+function saidHtml(text, key, under, from){
+  const p = saidParts(text); if (!saidLong(p)) return under ? '' : esc(cap(p.join('; ')));
+  const kept = from && CLL.get(B + from);
+  return `<details class="cl-said"${CLO.has(key) ? ' open' : ''} ontoggle="clKeep(this,${jq(key)});${from && !kept ? `saidLoad(this,${jq(key)},${jq(from)})` : ''}"><summary>${under ? 'All ' : ''}${esc(plural(fmtN(p.length), 'change', 'changes'))}</summary><div class="cl-in">${kept ? changesHtml(kept, { key, title: false }) : saidList(p, key + '/list')}</div></details>`;
+}
+async function saidLoad(el, key, from){
+  if (!el.open || el.dataset.asked) return;
+  el.dataset.asked = '1';
+  const at = B + from; let r = CLL.get(at);
+  if (!r) {
+    try { r = (await api(at)).changelist; } catch (e) { r = null; }
+    if (!r || !r.line) return;
+    // a change in History never changes; what a suggestion does depends on main, so it is asked for again
+    if (from.startsWith('/api/git/')) { if (CLL.size > 200) CLL.clear(); CLL.set(at, r); }
+  }
+  const box = el.querySelector('.cl-in'); if (box && el.isConnected) box.innerHTML = changesHtml(r, { key, title: false });
+}
 // --- My branch (0.4.20): the Publish screen. Each save on a person's branch is a card: who made it and when, what it
 // changes, Show, Take out or Bring back. Accept all and publish is one merge on main; Ask for review sends the whole
 // branch; a reviewer says Not now on one save and accepts the rest. Nothing here is a token's: a person's click ---
@@ -1184,7 +1317,7 @@ async function renderPublish(v){
   if (!r || r.error) { v.innerHTML = main(pageHead({ eyebrow: crumb('Use'), title: of ? 'A branch to review' : 'Publish your branch' }) + `<div class="failed">${esc((r && r.error) || 'the server did not answer')} <button class="small" onclick="render()">Try again</button></div>`, '', 'reading'); return; }
   const same = PUB && PUB.of === of, kept = (k) => (same && PUB[k]) || {}, keptAtTip = (k) => Object.fromEntries(Object.entries((same && PUB.tip === r.tip && PUB[k]) || {}).filter(([, d]) => d));
   // a card's tab, its Files and the words being edited (0.4.36) are kept as the Changes are: Files while the tip stays
-  PUB = { r, of, focus: of ? '' : arg, left: kept('left'), open: kept('open'), det: keptAtTip('det'), tip: r.tip, all: kept('all'), tab: kept('tab'), files: keptAtTip('files'), edit: kept('edit'), desc: kept('desc'), fd: kept('fd'), rows: keptAtTip('rows') };
+  PUB = { r, of, focus: of ? '' : arg, left: kept('left'), open: kept('open'), det: keptAtTip('det'), tip: r.tip, all: kept('all'), tab: kept('tab'), files: keptAtTip('files'), edit: kept('edit'), desc: kept('desc'), fd: kept('fd'), rows: keptAtTip('rows'), view: arg && !of ? 'saves' : ui.pubView || 'all' };
   drawPublish(v);
 }
 const pubWhen = (at) => { const t = Date.parse(at || ''); return isNaN(t) ? '' : new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); };
@@ -1210,6 +1343,8 @@ function drawPublish(v){
   const from = Object.entries(by).map(([w, n]) => `${w} (${n})`);
   const first = live[0] || out[0];
   h += `<div class="pub-sum">${esc(plural(live.length, 'save'))}, from ${esc(from.length > 1 ? from.slice(0, -1).join(', ') + ' and ' + from[from.length - 1] : from[0] || 'nobody')}${first ? `, since ${esc(shortDate(first.at))} ${esc(pubWhen(first.at))}` : ''}.${r.warnings_after !== null && r.warnings_after !== undefined ? ` After this: ${esc(plural(r.warnings_after, 'warning'))}.` : ''}</div>`;
+  // which warnings the branch brings, and where what to do about each is (0.4.38)
+  if (r.to_fix && r.to_fix.total) h += `<div class="pub-fix">${toFixHtml(r.to_fix)}${of ? '' : ` <button type="button" class="lnk" onclick="go('diagnostics')">How to fix</button>`}</div>`;
   // what changes what agents may do, at the top, as the review screen has it (0.4.34: what lets more through, warned;
   // then what now stops, calm; and only with neither, that nothing changes)
   const lets = r.lets_through || [], stops = r.stops_more || [];
@@ -1217,6 +1352,13 @@ function drawPublish(v){
   const stopsHtml = stops.length ? `<div class="caps">Stops more</div>${pubRows(stops)}` : '';
   const letsBody = lets.length ? pubRows(lets) + stopsHtml : stops.length ? `<div>Nothing here lets agents do more.</div>${stopsHtml}` : 'Nothing here changes what agents may do.';
   h += `<section class="hub-sec">${secHead('Changes what agents may do')}<div class="card pub-lets${lets.length ? ' warned' : ''}">${letsBody}</div></section>`;
+  // two ways to read a change (0.4.36): in words, and its files as lines, GitHub-style
+  const twoTabs = (id, label, nChanges, nFiles, panel) => {
+    const tab = P.tab[id] || 'changes';
+    const tabBtn = (k, label, n) => `<button type="button" role="tab" id="pub-tab-${esc(id)}-${k}" aria-controls="pub-panel-${esc(id)}" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="pubTab(${jq(id)},'${k}')">${label}${n === null ? '' : ` <span class="pub-count">${fmtN(n)}</span>`}</button>`;
+    return `<div class="tabs pub-tabs" role="tablist" aria-label="${esc(label)}">${tabBtn('changes', 'Changes', nChanges)}${tabBtn('files', 'Files', nFiles)}</div><div class="pub-panel" role="tabpanel" id="pub-panel-${esc(id)}" aria-labelledby="pub-tab-${esc(id)}-${tab}">${panel}</div>`;
+  };
+  const nChangesOf = (det) => det && !det.error ? (det.shared || []).length + (det.shared_more || 0) + (det.rest || []).length + (det.rest_more || 0) : null;
   const card = (x) => {
     const no = of && P.left[x.id] !== undefined, open = !!P.open[x.id], hold = held(x);
     const mark = hold || no ? '☐' : '☑';
@@ -1228,29 +1370,44 @@ function drawPublish(v){
     const lines = [];
     // a corrected save's headline says what it does as a whole (0.4.34); its first try and each correction, folded
     const fixes = x.corrected || [], times = fixes.length === 1 ? 'once' : fixes.length + ' times';
-    if (fixes.length && x.first_summary) lines.push(`<details><summary class="lnk">First sent as</summary><span class="hint">${esc(x.first_summary)}</span>${fixes.map(c => `<br><span class="hint">Corrected: ${esc(c)}</span>`).join('')}</details>`);
-    else if (fixes.length) lines.push(`<span class="hint">corrected ${times}: ${esc(fixes[fixes.length - 1])}</span>`);
+    if (fixes.length && x.first_summary) { const p = saidParts(x.first_summary), k = x.id + '/first'; lines.push(`<details class="cl-said"${CLO.has(k) ? ' open' : ''} ontoggle="clKeep(this,${jq(k)})"><summary class="lnk">First sent as</summary>${saidList(p, k + '/list')}${fixes.map(c => `<div class="hint">Corrected: ${esc(saidBrief(c))}</div>`).join('')}</details>`); }
+    else if (fixes.length) lines.push(`<span class="hint">corrected ${times}: ${esc(saidBrief(fixes[fixes.length - 1]))}</span>`);
     if (x.denied) lines.push(`<span class="hint">The space’s policy says an agent may not change this (${esc(x.denied.join('; '))}): make it your own by editing it on the page.</span>`);
     else if (x.approvers) lines.push(`<span class="hint">The space’s policy asks for ${esc(String(x.approvers))} people: ${of ? (x.approvers > 2 ? 'more than you and the person who asked, so it stays on their branch.' : 'the person who asked, and you.') : 'ask for a review, and another person’s Accept is the second.'}</span>`);
     if (x.not_now) lines.push(`<span class="hint">${esc(x.not_now.by)} said not now${x.not_now.why ? ': “' + esc(x.not_now.why) + '”' : ''}</span>`);
     if (no) lines.push(`<label class="row hint">Why not now <input type="text" maxlength="300" value="${esc(P.left[x.id] || '')}" oninput="PUB.left[${jq(x.id)}]=this.value" placeholder="optional"></label>`);
     const det = P.det[x.id];
     const changes = det && !det.error ? pubChangesHtml(x.id, det, false, true) : det && det.error ? `<div class="hint">${esc(det.error)}</div>` : det === null ? `<div class="hint">Reading the changes…</div>` : '';
-    // two ways to read an opened save (0.4.36): its Changes in words, and its Files as lines, GitHub-style
-    const tab = P.tab[x.id] || 'changes', nFiles = (x.files || []).length;
-    const nChanges = det && !det.error ? (det.shared || []).length + (det.shared_more || 0) + (det.rest || []).length + (det.rest_more || 0) : null;
-    const tabBtn = (k, label, n) => `<button type="button" role="tab" id="pub-tab-${esc(x.id)}-${k}" aria-controls="pub-panel-${esc(x.id)}" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="pubTab(${jq(x.id)},'${k}')">${label}${n === null ? '' : ` <span class="pub-count">${fmtN(n)}</span>`}</button>`;
-    const panel = tab === 'files' ? pubFilesHtml(x) : `${changes}<div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div>`;
-    const more = open ? `<div class="pub-more"><div class="tabs pub-tabs" role="tablist" aria-label="Two ways to read this save">${tabBtn('changes', 'Changes', nChanges)}${tabBtn('files', 'Files', nFiles)}</div><div class="pub-panel" role="tabpanel" id="pub-panel-${esc(x.id)}" aria-labelledby="pub-tab-${esc(x.id)}-${tab}">${panel}</div></div>` : '';
+    const panel = P.tab[x.id] === 'files' ? pubFilesHtml(x) : `${changes}<div class="hint">Save ${esc(x.id)} · ${esc(localWhen(x.at))} · <button type="button" class="lnk" onclick="go('history')">History</button></div>`;
+    const more = open ? `<div class="pub-more">${twoTabs(x.id, 'Two ways to read this save', nChangesOf(det), (x.files || []).length, panel)}</div>` : '';
     const sharedOpen = !open && x.shared && det && !det.error ? pubChangesHtml(x.id, det, true) : '';
     const sharedTag = x.shared ? ` <span class="stamp small pc-change" title="${esc('Every space built on this, and its customer keys, read these')}">${esc(plural(x.shared, 'shared shape'))}</span>` : '';
     // its maker's title heads it, its description under it, and Lorefile's own sentence under both (0.4.36); a save
     // nobody titled is headed by Lorefile's sentence, as before
-    const words = P.edit[x.id] ? pubEditHtml(x) : `<div class="pub-title">${esc(x.title || x.summary)}${sharedTag}</div>${x.reason ? pubDescHtml(x) : ''}${x.words_by ? `<div class="hint">Title and description edited by ${esc(x.words_by)}</div>` : ''}${x.title ? `<div class="hint pub-counted">Lorefile’s summary: ${esc(x.summary)}</div>` : ''}`;
-    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint grow">${esc(x.who)} · ${esc(pubWhen(x.at))}${fixes.length && x.first_summary ? ` · corrected ${times}` : ''}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span>${acts.join('')}</div><div class="pub-words">${words}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
+    // a long sentence is never printed (0.4.38): its counts, as soon as they are read, and the list under Show
+    const said = saidParts(x.summary), long = saidLong(said), listed = det && !det.error && det.changelist;
+    // where the list is drawn under it, its counts are enough
+    const counted = long || (open && listed && P.tab[x.id] !== 'files') ? (listed ? cap(listed.line) : plural(said.length, 'change')) : x.title ? cap(said.join('; ')) : '';
+    const words = P.edit[x.id] ? pubEditHtml(x) : `<div class="pub-title">${esc(saidBrief(x.title || x.summary))}${sharedTag}</div>${x.reason ? pubDescHtml(x) : ''}${x.words_by ? `<div class="hint">Title and description edited by ${esc(x.words_by)}</div>` : ''}${counted ? `<div class="hint pub-counted"><span class="sr">Lorefile’s summary: </span>${esc(counted)}</div>` : ''}`;
+    return `<div class="card pub-card${hold || no ? ' left' : ''}${P.focus === x.id ? ' found' : ''}" id="pub-${esc(x.id)}"><div class="row"><span class="pub-tick" aria-hidden="true">${mark}</span><b class="pub-n">${x.n}</b><span class="hint grow">${esc(x.who)} · ${esc(pubWhen(x.at))}${fixes.length && x.first_summary ? ` · corrected ${times}` : ''}${x.who_unsure ? ` · <button type="button" class="lnk quiet" onclick="whichPerson(${jq(x.who_unsure)})">Which person is this?</button>` : ''}</span><span class="pub-acts">${acts.join('')}</span></div><div class="pub-words">${words}</div>${lines.length ? `<div class="pub-lines">${lines.join('<br>')}</div>` : ''}${sharedOpen}${more}</div>`;
   };
-  h += `<section class="hub-sec">${secHead(of ? 'Saves' : 'Saves to publish', live.length)}${live.map(card).join('')}</section>`;
-  if (out.length) h += `<section class="hub-sec">${secHead('Taken out', out.length)}${out.map(x => `<div class="card pub-card left"><div class="row"><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)}</span><span class="grow pub-what">${esc(x.title || x.summary)}</span>${of ? '' : `<button class="small" onclick="pubDo('bring_back',${jq(x.id)})">Bring back</button>`}</div></div>`).join('')}</section>`;
+  // the whole branch as one change, against main (0.4.38): what every save still in adds up to, each thing once, as it
+  // ends up. What the space's policy holds is listed under it, and By save has today's cards
+  const whole = () => {
+    const x = { id: 'all' }, det = P.det.all, files = P.files.all, ok = det && !det.error, n = ok ? det.saves : live.length, left = Object.keys(P.left).length, stay = live.filter(held).length;
+    const failed = (d) => `<div class="failed">${esc(d.error)} <button class="small" onclick="render()">Try again</button></div>`;
+    const bits = [`${plural(fmtN(n), 'save', 'saves')} as one change: each thing once, as it ends up.`, ok && det.corrected ? `${plural(det.corrected, 'correction')} ${det.corrected === 1 ? 'is' : 'are'} counted in.` : '', stay ? `${plural(stay, 'save')} counted here ${stay === 1 ? 'stays' : 'stay'} on ${of ? 'their' : 'your'} branch: see below.` : '', left ? `You said not now to ${plural(left, 'save')}: By save shows which, and it is still counted here.` : ''];
+    const changes = !det ? `<div class="hint">Reading the changes…</div>` : det.error ? failed(det) : pubChangesHtml(x.id, det, false, true) || `<div class="hint">Taken together, these saves change nothing.</div>`;
+    const panel = P.tab.all === 'files' ? (files && files.error ? failed(files) : pubFilesHtml(x)) : changes;
+    return `<div class="card pub-whole"><div class="hint">${esc(bits.filter(Boolean).join(' '))}</div>${ok && det.changelist ? `<b class="cl-line">${esc(cap(det.changelist.line))}</b>` : ''}${twoTabs(x.id, 'Two ways to read this branch', nChangesOf(det), files && files.files ? files.files.length + (files.more || 0) : null, panel)}</div>`;
+  };
+  const one = live.length === 1, view = one ? 'saves' : P.view;
+  // a branch of one save is that save, opened
+  if (one && P.open[live[0].id] === undefined) P.open[live[0].id] = true;
+  const cards = view === 'all' ? live.filter(held) : live, savesSec = `<section class="hub-sec">${secHead(view === 'all' ? 'Not published with the rest' : of ? 'Saves' : 'Saves to publish', cards.length)}${cards.map(card).join('')}</section>`;
+  if (live.length > 1) h += `<div class="tabs pub-views" role="tablist" aria-label="How to read this branch">${[['all', 'All changes'], ['saves', `By save (${fmtN(live.length)})`]].map(([k, l]) => `<button type="button" role="tab" id="pub-view-${k}" aria-controls="pub-view" aria-selected="${view === k}" class="${view === k ? 'on' : ''}" onclick="pubView('${k}')">${l}</button>`).join('')}</div><div id="pub-view" role="tabpanel" aria-labelledby="pub-view-${view}">${view === 'all' ? whole() + (cards.length ? savesSec : '') : savesSec}</div>`;
+  else h += savesSec;
+  if (out.length) h += `<section class="hub-sec">${secHead('Taken out', out.length)}${out.map(x => `<div class="card pub-card left"><div class="row"><b class="pub-n">${x.n}</b><span class="hint">${esc(x.who)}</span><span class="grow pub-what">${esc(saidBrief(x.title || x.summary))}</span>${of ? '' : `<button class="small" onclick="pubDo('bring_back',${jq(x.id)})">Bring back</button>`}</div></div>`).join('')}</section>`;
   else if (!of) h += `<section class="hub-sec">${secHead('Taken out', 0)}</section>`;
   if (joined.length) h += `<div class="hint">${esc(plural(joined.length, 'save'))} of this branch joined ${esc(r.main || 'main')} already.</div>`;
   const canPub = live.filter(x => !held(x)).length;
@@ -1270,18 +1427,20 @@ function drawPublish(v){
   // a save that changes a shared shape shows those changes at once; any save, once opened (0.4.33): one at a time, an
   // opened one first, each kept while the branch stays as it is
   if (!Object.values(P.det).some(d => d === null)) {
-    const next = live.find(x => P.open[x.id] && P.det[x.id] === undefined) || live.find(x => x.shared && P.det[x.id] === undefined);
+    // and the counts of the first few whose sentence is too long to print (0.4.38)
+    const next = (view === 'all' && live.length && P.det.all === undefined && { id: 'all' }) || cards.find(x => P.open[x.id] && P.det[x.id] === undefined) || cards.find(x => x.shared && P.det[x.id] === undefined) || cards.filter(x => saidLong(saidParts(x.summary))).slice(0, 8).find(x => P.det[x.id] === undefined);
     if (next) pubLoad(next.id);
   }
   // an opened card on its Files tab reads its files (0.4.36), one at a time, kept while the tip stays the same
   if (!Object.values(P.files).some(d => d === null)) {
-    const nf = live.find(x => P.open[x.id] && P.tab[x.id] === 'files' && P.files[x.id] === undefined);
+    const nf = (view === 'all' && live.length && P.tab.all === 'files' && P.files.all === undefined && { id: 'all' }) || cards.find(x => P.open[x.id] && P.tab[x.id] === 'files' && P.files[x.id] === undefined);
     if (nf) pubFilesLoad(nf.id);
   }
 }
+// one save's changes, or the whole branch's (`all`, 0.4.38)
 async function pubLoad(id){
   const P = PUB; if (!P) return; const det = P.det; det[id] = null;
-  let d = null; try { d = await api(B + '/api/draft/save?id=' + encodeURIComponent(id) + (P.of ? '&draft=' + encodeURIComponent(P.of) : '')); } catch (e) { d = { error: String(e) }; }
+  let d = null; try { d = await api(id === 'all' ? B + '/api/draft/all' + (P.of ? '?draft=' + encodeURIComponent(P.of) : '') : B + '/api/draft/save?id=' + encodeURIComponent(id) + (P.of ? '&draft=' + encodeURIComponent(P.of) : '')); } catch (e) { d = { error: String(e) }; }
   // kept where it was asked for, whatever drew since; drawn when that is still the screen's
   det[id] = d || { error: 'The server did not answer.' };
   if (PUB && PUB.det === det && route.screen === 'publish') drawPublish($('view'));
@@ -1308,12 +1467,15 @@ function pubChangesHtml(id, det, sharedOnly, underTab){
   let h = '';
   if ((det.shared || []).length) h += `<div class="pub-group"><div class="caps">Shared · every space built on this, and its customer keys, read these · ${det.shared.length + (det.shared_more || 0)}</div>${det.shared.map(one).join('')}${det.shared_more ? `<div class="hint">and ${esc(plural(det.shared_more, 'more change'))}</div>` : ''}</div>`;
   if (sharedOnly) return h;
+  // the server's own list (0.4.38): everything, once each; an older server's answer has the rows alone
+  if (det.changelist) return h + `<div class="pub-group">${h ? '<div class="caps">Everything it changes</div>' : ''}${changesHtml(det.changelist, { key: id, title: false, line: false, far: !!PUB.of })}</div>`;
   const rest = det.rest || [], all = !!PUB.all[id], shown = all ? rest : rest.slice(0, 5);
   const restHead = (det.shared || []).length ? `<div class="caps">The rest · ${rest.length + (det.rest_more || 0)}</div>` : underTab ? '' : `<div class="caps">Changes · ${rest.length + (det.rest_more || 0)}</div>`;
   if (rest.length) h += `<div class="pub-group">${restHead}${shown.map(c => `<div class="pub-rest"><b>${esc(c.label || c.name)}</b> <span class="hint">${esc(c.words)}</span></div>`).join('')}${rest.length > 5 ? `<button type="button" class="lnk" onclick="PUB.all[${jq(id)}]=!PUB.all[${jq(id)}];drawPublish($('view'))">${all ? 'Show fewer' : `Show all ${rest.length}`}</button>` : ''}${det.rest_more ? `<div class="hint">and ${esc(plural(det.rest_more, 'more change'))}</div>` : ''}</div>`;
   return h;
 }
 function pubShow(id){ PUB.open[id] = !PUB.open[id]; drawPublish($('view')); }
+function pubView(k){ PUB.view = ui.pubView = k; drawPublish($('view')); const b = $('pub-view-' + k); if (b) b.focus(); }
 function pubTab(id, k){ PUB.tab[id] = k; drawPublish($('view')); const b = $('pub-tab-' + id + '-' + k); if (b) b.focus(); }
 // a save's description (0.4.36): its lines as written, `- ` lines as a list, folded after eight lines
 function pubDescHtml(x){
@@ -1337,7 +1499,7 @@ function pubEdit(id){
 }
 function pubEditHtml(x){
   const e = PUB.edit[x.id];
-  return `<div class="pub-edit"><label class="pub-field"><span class="caps">Title</span><input type="text" id="pub-title-${esc(x.id)}" maxlength="100" value="${esc(e.title)}" placeholder="${esc(x.summary)}" oninput="PUB.edit[${jq(x.id)}].title=this.value"></label><label class="pub-field"><span class="caps">Description</span><textarea id="pub-reason-${esc(x.id)}" rows="6" maxlength="1500" oninput="PUB.edit[${jq(x.id)}].reason=this.value" placeholder="What changes for people, and what to check">${esc(e.reason)}</textarea></label><div class="hint">Lorefile’s summary: ${esc(x.summary)}</div><div class="row"><button class="primary small" onclick="pubEditSave(${jq(x.id)})">Save</button><button class="small" onclick="delete PUB.edit[${jq(x.id)}];drawPublish($('view'))">Cancel</button></div></div>`;
+  return `<div class="pub-edit"><label class="pub-field"><span class="caps">Title</span><input type="text" id="pub-title-${esc(x.id)}" maxlength="100" value="${esc(e.title)}" placeholder="${esc(saidBrief(x.summary))}" oninput="PUB.edit[${jq(x.id)}].title=this.value"></label><label class="pub-field"><span class="caps">Description</span><textarea id="pub-reason-${esc(x.id)}" rows="6" maxlength="1500" oninput="PUB.edit[${jq(x.id)}].reason=this.value" placeholder="What changes for people, and what to check">${esc(e.reason)}</textarea></label><div class="hint">Lorefile’s summary: ${esc(saidBrief(x.summary))}</div><div class="row"><button class="primary small" onclick="pubEditSave(${jq(x.id)})">Save</button><button class="small" onclick="delete PUB.edit[${jq(x.id)}];drawPublish($('view'))">Cancel</button></div></div>`;
 }
 async function pubEditSave(id){
   const e = PUB && PUB.edit[id], x = ((PUB && PUB.r.saves) || []).find(s => s.id === id); if (!e) return;
@@ -1350,7 +1512,7 @@ async function pubEditSave(id){
 }
 async function pubFilesLoad(id){
   const P = PUB; if (!P) return; const files = P.files; files[id] = null;
-  let d = null; try { d = await api(B + '/api/draft/save/files?id=' + encodeURIComponent(id) + (P.of ? '&draft=' + encodeURIComponent(P.of) : '')); } catch (e) { d = { error: String(e) }; }
+  let d = null; try { d = await api(id === 'all' ? B + '/api/draft/all/files' + (P.of ? '?draft=' + encodeURIComponent(P.of) : '') : B + '/api/draft/save/files?id=' + encodeURIComponent(id) + (P.of ? '&draft=' + encodeURIComponent(P.of) : '')); } catch (e) { d = { error: String(e) }; }
   files[id] = d || { error: 'The server did not answer.' };
   if (PUB && PUB.files === files && route.screen === 'publish') drawPublish($('view'));
 }
@@ -1361,12 +1523,15 @@ function pubFilesHtml(x){
   if (d === undefined || d === null) return '<div class="hint">Reading the files…</div>';
   if (d.error) return `<div class="hint">${esc(d.error)}</div>`;
   const fs = d.files || [];
-  if (!fs.length) return '<div class="hint">This save changes no file.</div>';
+  const whole = x.id === 'all';
+  if (!fs.length) return `<div class="hint">${whole ? 'Taken together, these saves change no file.' : 'This save changes no file.'}</div>`;
   const few = fs.length <= 3, main = esc(PUB.r.main || 'main');
   // where the lines were laid (mine::FilesOn), said only when it isn't main as Publish would write it
   const why = {
     branch: 'This save builds on an earlier save of this branch, so its lines are shown against the branch just before it.',
-    main_moved: PUB.of
+    main_moved: whole
+      ? `${main} changed since this branch began, so these lines show the branch against where it began.`
+      : PUB.of
       ? `${main} changed this file since this save was made, so it can’t be published yet. These are the lines as the save changed them; ${esc(PUB.r.person || 'its person')} lines their branch up with ${main} first.`
       : `${main} changed this file since this save was made, so Publish can’t write it yet. These are the lines as the save changed them: your branch needs lining up with ${main} first, and Update my branch says how.`,
     mixed: 'These lines may hold other changes to the same file (another save’s, or main’s that Update my branch brought in): they are the file before this save and after its last correction.',
@@ -1806,27 +1971,90 @@ async function spacesPending(){
   PENDING_AT = LOADED_AT;
   try { const r = await api(B + '/api/spaces/pending'); if (r && r.spaces) { PENDING = { by: Object.fromEntries(r.spaces.map(s => [s.id, s])), more: r.more || 0 }; renderSpacePicker(); } } catch (e) {}
 }
-function renderSpacePicker(){
-  const sel = $('h-space'); if (!sel || !SPACES) return;
-  const state = (s) => s.empty ? 'empty' : plural(s.types || 0, 'entity', 'entities') + (s.ok === false ? ' · ' + (s.errors ? plural(s.errors, 'error') : 'has errors') : '');
-  // what waits there, left out when nothing does
-  const waits = (s) => { const p = PENDING && PENDING.by[s.id]; if (!p) return ''; const w = [p.to_publish && p.to_publish + ' to publish', p.suggestions && plural(p.suggestions, 'suggestion'), p.questions && plural(p.questions, 'question'), p.space_change && 'space change waiting'].filter(Boolean); return w.length ? ' — ' + w.join(' · ') : ''; };
-  const opt = (s, depth, base) => `<option value="${esc(s.id)}" ${s.id===SPACE?'selected':''} title="${esc((s.description||'').trim())}">${depth ? '\u00a0\u00a0\u00a0└\u00a0' : ''}${esc(spaceTitle(s))} · ${esc(state(s))}${s.role && !s.builtin ? ' · ' + esc(ROLE_WORDS[s.role] || s.role) : ''}${s.main ? ' · main space' : ''}${s.internal ? ' · internal' : ''}${base ? ' · builds on ' + esc(base) : ''}${esc(waits(s))}</option>`;
-  const grp = (label, list) => list.length ? `<optgroup label="${esc(label)}">${list.map(s => opt(s)).join('')}</optgroup>` : '';
+// --- the space switcher (0.4.38): a button in the header and a panel of the page's own under it, in place of a native list.
+// The box takes the keys: typing finds, up, down, Home and End move over the list, the arrow down after its last row goes to
+// New space, Enter opens, Esc closes and goes back to the button, Tab leaves. `SW.at`: the space the keys are on
+const SW = { open: false, q: '', at: '', rows: [] };
+const spWaits = (s) => { const p = PENDING && PENDING.by[s.id]; return !p ? '' : [p.to_publish && p.to_publish + ' to publish', p.suggestions && plural(p.suggestions, 'suggestion'), p.questions && plural(p.questions, 'question'), p.space_change && 'space change'].filter(Boolean).join(' · '); };
+// the spaces as the switcher lists them: [heading, [[space, how deep, the base it sits under]…]]
+function spGroups(q){
+  const all = SPACES.spaces || [], hit = (s) => !q || fold(spaceTitle(s) + ' ' + s.id + ' ' + (s.name || '')).includes(q);
   // the workspace's main space (its first, which keeps its people and lists) first, beside the others, never their parent
-  const mine = SPACES.spaces.filter(s => !s.builtin).sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0)), ex = SPACES.spaces.filter(s => s.group === 'example' && !s.downloaded), fetched = SPACES.spaces.filter(s => s.downloaded), packs = SPACES.spaces.filter(s => s.group === 'pack');
+  const mine = all.filter(s => !s.builtin).sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0));
   // the workspace's spaces side by side under its name; one that builds on another, indented under it (never under the
-  // workspace's first space for being first: only `uses: [{ space: … }]` nests one)
+  // workspace's first space for being first: only `uses: [{ space: … }]` nests one). A search lists what it finds, flat
   const ids = new Set(mine.map(s => s.id)), baseOf = (s) => (s.builds_on || []).find(b => b !== s.id && ids.has(b));
   const kids = {}; mine.forEach(s => { const b = baseOf(s); if (b) (kids[b] = kids[b] || []).push(s); });
-  const shown = new Set(), tree = (s, depth) => { if (shown.has(s.id) || depth > 3) return ''; shown.add(s.id); return opt(s, depth, depth ? baseOf(s) : null) + (kids[s.id] || []).map(k => tree(k, depth + 1)).join(''); };
-  let ours = mine.filter(s => !baseOf(s)).map(s => tree(s, 0)).join('') + mine.filter(s => !shown.has(s.id)).map(s => opt(s, 0, baseOf(s))).join('');
-  if (PENDING && PENDING.more) ours += `<option disabled>+ ${esc(plural(PENDING.more, 'more space', 'more spaces'))}</option>`;
-  const heading = SPACES.single || !SPACES.workspace ? 'Your spaces' : SPACES.workspace + ' workspace';
-  sel.innerHTML = (SPACE ? '' : '<option value="" selected>Pick a space…</option>') + (mine.length ? `<optgroup label="${esc(heading)}">${ours}</optgroup>` : '') + grp('Examples that ship with it', ex) + grp('Examples downloaded here', fetched) + grp('Packs for common MCPs', packs) + (!SPACES.single && !REVIEW_ONLY() ? `<option value="__new">＋ New space…</option>` : '');
+  const ours = [], shown = new Set(), tree = (s, depth) => { if (shown.has(s.id)) return; shown.add(s.id); ours.push([s, Math.min(depth, 3), depth ? baseOf(s) : '']); (kids[s.id] || []).forEach(k => tree(k, depth + 1)); };
+  if (q) mine.filter(hit).forEach(s => ours.push([s, 0, baseOf(s)])); else { mine.filter(s => !baseOf(s)).forEach(s => tree(s, 0)); mine.forEach(s => tree(s, 0)); }
+  const flat = (f) => all.filter(f).filter(hit).map(s => [s, 0, '']);
+  return [[SPACES.single || !SPACES.workspace ? 'Your spaces' : SPACES.workspace + ' workspace', ours], ['Examples that ship with it', flat(s => s.group === 'example' && !s.downloaded)], ['Examples downloaded here', flat(s => s.downloaded)], ['Packs for common MCPs', flat(s => s.group === 'pack')]].filter(([, l]) => l.length);
 }
+function spRow([s, depth, base], i){
+  const here = s.id === SPACE, waits = spWaits(s), about = (s.description || '').trim();
+  const holds = s.empty ? 'empty' : s.ok === false ? (s.errors ? plural(s.errors, 'error') : 'has errors') : '';
+  const role = s.role && !s.builtin ? s.role : '', tip = [about, s.empty ? '' : plural(s.types || 0, 'entity', 'entities')].filter(Boolean).join(' · ');
+  return `<a class="sw-row" role="option" id="sw-${i}" tabindex="-1" data-level="${depth}" aria-selected="${here}" href="${esc(spaceUrl(s.id, location.hash.split('?')[0]))}" title="${esc(tip)}" onclick="return spGo(event,${jq(s.id)})"><span class="sw-n">${esc(spaceTitle(s))}</span>${here ? icon('check', 'sm') + '<span class="sr">(open now)</span>' : ''}${s.main ? tag('main', 'plain', 'small') : ''}${s.internal ? tag('internal', 'plain', 'small') : ''}${base ? `<span class="${SW.q ? 'hint' : 'sr'}">on ${esc(spaceTitle(SPACES.spaces.find(x => x.id === base) || { name: base }))}</span>` : ''}<span class="sw-end">${waits ? `<span class="sw-wait">${esc(waits)}</span>` : holds ? `<span>${esc(holds)}</span>` : ''}${role ? `<span>${esc(role)}</span>` : ''}</span></a>`;
+}
+// the list again, in place: after a key, and when what waits in each space has come back
+function spDraw(){
+  const el = $('sw-list'); if (!el) return;
+  const top = el.scrollTop, q = fold(SW.q.trim()), G = spGroups(q); let i = 0; SW.rows = [];
+  el.innerHTML = G.map(([name, list], g) => `<div role="group" aria-labelledby="sw-g${g}"><div class="sw-g" id="sw-g${g}">${esc(name)}</div>${list.map(x => { SW.rows.push(x[0].id); return spRow(x, i++); }).join('')}</div>`).join('') + (PENDING && PENDING.more && !q ? `<div class="sw-none">What waits in ${esc(plural(PENDING.more, 'more space', 'more spaces'))} isn’t counted here.</div>` : '');
+  const none = q && !SW.rows.length ? 'No space by that name.' : '';
+  $('sw-none').textContent = none; $('sw-count').textContent = none || (q ? plural(SW.rows.length, 'space') : '');
+  if (!SW.rows.includes(SW.at)) SW.at = (!q && SW.rows.includes(SPACE) ? SPACE : SW.rows[0]) || '';
+  el.scrollTop = top; spMark(false);
+}
+function spMark(scroll){
+  const i = SW.rows.indexOf(SW.at), box = $('sw-q'); if (!box) return;
+  document.querySelectorAll('#sw-list .sw-row').forEach((x, j) => x.classList.toggle('on', j === i));
+  if (i < 0) { box.removeAttribute('aria-activedescendant'); return; }
+  box.setAttribute('aria-activedescendant', 'sw-' + i); if (scroll) { const r = $('sw-' + i); if (r) r.scrollIntoView({ block: i ? 'nearest' : 'center' }); }
+}
+function spPlace(){
+  const p = $('sw'), b = $('h-space'); if (!SW.open || !p || !b) return;
+  if (tier() === 'phone') p.style.removeProperty('left'); else p.style.left = Math.max(0, Math.min(b.getBoundingClientRect().left, window.innerWidth - p.offsetWidth - rootPx('--sp-4'))) + 'px';
+}
+function spToggle(open, back){
+  const p = $('sw'), b = $('h-space'), on = open === undefined ? !SW.open : open; if (!p || !b || on === SW.open) return;
+  if (on && !(SPACES && SPACES.spaces)) return;
+  SW.open = on; b.setAttribute('aria-expanded', String(on)); p.hidden = !on;
+  if (!on) { if (back) b.focus(); p.innerHTML = ''; return; }
+  headerMenu(false); connectPop(false); if (J.open) jumpClose(false); spacesPending();
+  SW.q = ''; SW.at = SPACE || '';
+  p.innerHTML = `<input id="sw-q" class="sw-find" type="text" role="combobox" enterkeyhint="go" aria-expanded="true" aria-controls="sw-list" aria-autocomplete="list" aria-label="Find a space" placeholder="Find a space…" autocomplete="off" autocapitalize="none" spellcheck="false" oninput="SW.q=this.value;SW.at='';spDraw();spMark(true)"><div id="sw-list" class="sw-list" role="listbox" aria-label="Spaces"></div><div id="sw-none" class="sw-none" aria-hidden="true"></div><span id="sw-count" class="sr" role="status"></span>${!SPACES.single && !REVIEW_ONLY() ? `<button type="button" id="sw-new" class="sw-new" tabindex="-1" onclick="spToggle(false);go('new-space')">${icon('plus', 'sm')}New space</button>` : ''}`;
+  spDraw(); spPlace(); spMark(true);
+  // a finger sees the list first: the box, focused, would bring the keyboard up over it
+  (matchMedia('(pointer: coarse)').matches ? p : $('sw-q')).focus();
+}
+function renderSpacePicker(){ if (SW.open && SPACES && SPACES.spaces) spDraw(); }
+// a plain click opens it here, its screen kept; with a key held the browser opens a tab, as for any link
+function spGo(ev, id){
+  if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button)) return true;
+  spToggle(false, id === SPACE); switchSpace(id); return false;
+}
+function spKeys(ev){
+  if (ev.isComposing) return;
+  const i = SW.rows.indexOf(SW.at), n = SW.rows.length, add = $('sw-new'), on = (j) => { SW.at = SW.rows[j]; spMark(true); };
+  if (ev.key === 'Escape') { ev.stopPropagation(); spToggle(false, true); }
+  // Tab goes on from the button, the panel closed behind it
+  else if (ev.key === 'Tab') { spToggle(false, true); return; }
+  else if (ev.target === add) { if (ev.key !== 'ArrowUp') return; $('sw-q').focus(); if (n) on(n - 1); }
+  else if (ev.key === 'ArrowDown') { if (i < n - 1) on(i + 1); else if (add) add.focus(); }
+  else if (ev.key === 'ArrowUp') { if (i > 0) on(i - 1); }
+  else if (ev.key === 'Home') { if (n) on(0); }
+  else if (ev.key === 'End') { if (n) on(n - 1); }
+  else if (ev.key === 'Enter') { if (i >= 0) spGo(null, SW.at); }
+  else return;
+  ev.preventDefault();
+}
+$('sw').addEventListener('keydown', spKeys);
+$('sw').addEventListener('mousemove', (ev) => { const r = ev.target.closest('.sw-row'), id = r && SW.rows[Number(r.id.slice(3))]; if (id && id !== SW.at) { SW.at = id; spMark(false); } });
+$('sw').addEventListener('focusout', (ev) => { const to = ev.relatedTarget; if (to && SW.open && to.id !== 'h-space' && !$('sw').contains(to)) spToggle(false); });
+document.addEventListener('click', (ev) => { if (SW.open && ev.target.isConnected && !ev.target.closest('#sw,#h-space')) spToggle(false); });
+window.addEventListener('resize', spPlace);
 function switchSpace(v){
-  if (v === '__new') { $('h-space').value = SPACE || ''; go('new-space'); return; }
   // the screen comes along; the layers stay with their space (each keeps its own)
   if (v && v !== SPACE) location.href = spaceUrl(v, location.hash.split('?')[0]);
 }
@@ -1857,7 +2085,7 @@ async function loadSummary(){
   await loadUsage();
   renderMe(); loadNeeds();
   const f = facts(); const s = O.stats;
-  $('h-sp-name').textContent = (O.space && !O.space.builtin && O.manifest.name) || (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = O.manifest.name + (O.manifest.version ? ' v' + O.manifest.version : '');
+  $('h-sp-name').textContent = (O.space && !O.space.builtin && O.manifest.name) || (O.space && O.space.name) || O.manifest.name; $('h-sp-ver').textContent = [O.manifest.name === $('h-sp-name').textContent ? '' : O.manifest.name, O.manifest.version ? 'v' + O.manifest.version : ''].filter(Boolean).join(' ');
   const modeLong = O.editable ? (historyUnknown(O.history) ? 'edit mode · history unknown right now' : O.commit_edits ? 'edit mode · history on' : (nested() ? 'edit mode · changes stay uncommitted' : 'edit mode · history off')) : (O.space && O.space.builtin ? (O.space.downloaded ? 'downloaded ' : 'shipped ') + O.space.group + ' · read-only' : 'read-only');
   setMode(READING ? 'reading a release · read-only' : (roleMode() || [modeLong])[0], (roleMode() || [null, O.editable ? 'edit' : 'read-only'])[1]);
   renderNav(); renderFooter();
@@ -1898,7 +2126,7 @@ async function afterWrite(r){
 function toast(r){
   const el = document.createElement('div'); el.className = 'toast' + (r.written ? '' : ' bad');
   const git = r.draft && r.written ? (AUTH && AUTH.review_required ? ' · in your branch, until another person accepts it' : TEAM_ON() ? ' · in your branch, until you ask for a review or publish' : ' · in your branch: you and your AIs see it until you publish') : (r.commit ? ` · saved to history (${r.commit})` : (r.git_error ? ` · git: ${r.git_error}` : (r.written && nested() ? ' · uncommitted, review with git diff' : '')));
-  let h = r.written ? `✓ ${esc(r.summary || ('Saved ' + r.file))}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
+  let h = r.written ? `✓ ${esc(r.summary ? saidBrief(r.summary) : 'Saved ' + r.file)}${esc(git)}` : (r.error ? `✗ ${esc(r.error)}` : (r.refused ? `✗ ${esc(r.refused)}` : `✗ Not saved: ${r.errors || 0} error(s). Nothing was written.`));
   for (const d of (r.diagnostics || []).slice(0, 4)) h += `<div class="d ${d.level}">${d.level==='error'?'✗':'⚠'} ${esc(d.code)} ${esc(d.message)}</div>`;
   if (r.link && r.written) h += ` <button type="button" class="lnk t-link">${esc(r.link.label)}</button>`;
   el.innerHTML = h; document.body.appendChild(el);
@@ -2444,7 +2672,7 @@ async function render(){
   const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, setup: renderSetup, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   structureBanner(v);
   RENDERED = here; applyPanels();
@@ -2476,9 +2704,124 @@ function pageNotes(looks, about){
   return { aside: `<div class="aside foldable notes">${asidePanel(body)}</div>`, inline: '' };
 }
 
-// "What to do next": the nudges both Home and Map show, in the page's words
-function nextSteps(){
-  const f = facts(), nudges = [];
+// --- next steps and the five questions (0.4.38, specs/2026-12-29-spaces-pr-view-and-advice.md, item 8) ---
+// what the server recommends here (`/api/next-steps`): at most three at a time, each with one press and Not now. Beside
+// Home's drawing, on a phone and on Needs you folded in one line; nothing for a reader, a release or a shipped example
+let ADV = null, ADV_AT = '';
+const advSteps = () => ((ADV && ADV.steps) || []).filter(s => s.do).map(s => s.kind === 'ask_first' ? { ...s, title: 'Say what this space is for' } : s);
+// a new space nobody has answered anything about is asked on Home itself; after that, or Not now, one quiet line leads there
+const suOnHome = () => !!(ADV && ADV.new && (ADV.questions || []).length && !(ADV.answered || []).length && advSteps().some(s => s.kind === 'ask_first') && tier() !== 'phone');
+async function loadAdvice(again){
+  const at = SPACE + '@' + LOADED_AT; if (!again && ADV_AT === at) return;
+  ADV_AT = at; let r = null;
+  if (O && !O.error && !READING && !shipped()) { try { r = await api(B + '/api/next-steps'); } catch (e) {} }
+  if (ADV_AT === at) ADV = r && r.may_answer ? r : null;
+}
+// each place that shows it, drawn again; the panel beside Home only while nothing on the drawing is picked
+async function drawAdvice(again){
+  await loadAdvice(again);
+  const home = $('adv-home'), needs = $('adv-needs'), after = $('adv-setup');
+  // what is being typed there stays under the keyboard
+  if (home && !(!again && suOnHome() && home.contains(document.activeElement))) home.innerHTML = suOnHome() ? setupHtml() : tier() === 'phone' ? advFoldHtml() : '';
+  if (needs) needs.innerHTML = advFoldHtml();
+  if (after) after.innerHTML = advHtml(true);
+  if ($('pl-aside') && PL && !pl.sel && HOME_SCREENS.includes(route.screen)) planeAside();
+}
+function advStepHtml(s){
+  return `<li><b>${esc(s.title)}</b>${s.why ? `<div class="hint">${esc(cap(s.why))}${/[.!?]$/.test(s.why) ? '' : '.'}</div>` : ''}<div class="row"><button type="button" class="small" onclick="advDo(${jq(s.id)})" aria-label="${esc(s.do.label + ': ' + s.title)}">${esc(s.do.label)}</button><button type="button" class="lnk" onclick="advNotNow(${jq(s.id)})" aria-label="${esc('Not now: ' + s.title)}">Not now</button></div></li>`;
+}
+function advHtml(asked){
+  if (!ADV) return '';
+  const steps = advSteps().filter(s => !(asked && s.kind === 'ask_first')), show = ui.advAll ? steps : steps.slice(0, 3), left = steps.length - show.length + (ui.advAll ? 0 : ADV.more || 0);
+  const out = ADV.set_aside || [], q = (ADV.questions || []).length, a = (ADV.answered || []).length;
+  // the questions are a step of their own while nobody has answered any; else one line that opens them
+  const ask = asked || steps.some(s => s.kind === 'ask_first') ? '' : q ? `<button type="button" class="lnk" onclick="go('setup')">Answer ${esc(plural(q, 'question'))} about this space</button>` : a ? `<button type="button" class="lnk" onclick="go('setup')">What this space is for</button>` : '';
+  const foot = [left > 0 && !ui.advAll ? `<button type="button" class="lnk" onclick="ui.advAll=true;advRedraw('.adv-list > li:nth-child(4) button')">${grouped(left)} more</button>` : '', ask].filter(Boolean).join('');
+  if (!steps.length && !foot && !out.length) return '';
+  return `<section class="adv" aria-label="Next steps">${steps.length ? `<ol class="adv-list">${show.map(advStepHtml).join('')}</ol>` : ''}${ui.advAll && ADV.more ? `<div class="hint">${esc(plural(ADV.more, 'more step', 'more steps'))} once these are done or set aside.</div>` : ''}${foot ? `<div class="adv-foot">${foot}</div>` : ''}${out.length ? `<details class="adv-out"${ui.advOut ? ' open' : ''} ontoggle="ui.advOut=this.open"><summary>Set aside (${grouped(out.length)})</summary><ul class="adv-list">${out.map(x => `<li><span>${esc(x.words)}</span><span class="hint">${esc([x.by, x.at && shortDate(x.at)].filter(Boolean).join(' · '))}</span><button type="button" class="lnk self-start" onclick="advNotNow(${jq(x.id)},true)" aria-label="${esc('Bring back: ' + x.words)}">Bring back</button></li>`).join('')}</ul></details>` : ''}</section>`;
+}
+// beside Home's drawing: a heading and a card
+function advNotesHtml(){ if (tier() === 'phone' || !HOME_SCREENS.includes(route.screen)) return ''; const h = advHtml(suOnHome()); return h ? `<h4>Next steps</h4><div class="card">${h}</div>` : ''; }
+// in one line, the first step named: Needs you, and Home on a phone (whose notes are under the whole list)
+function advFoldHtml(){
+  const steps = advSteps(), h = advHtml(false); if (!h) return '';
+  const n = steps.length + (ADV.more || 0);
+  return `<details class="card adv-fold"${ui.advOpen ? ' open' : ''} ontoggle="ui.advOpen=this.open"><summary><b>Next steps${n ? ' · ' + grouped(n) : ''}</b>${steps.length ? ` <span class="hint">${esc(steps[0].title)}${n > 1 ? `, and ${grouped(n - 1)} more` : ''}</span>` : ''}</summary>${h}</details>`;
+}
+// drawn again after a press, the keyboard on what follows it
+async function advRedraw(sel, again){
+  await drawAdvice(again);
+  const root = document.querySelector('#adv-needs .adv-fold[open],#adv-home .adv-fold[open],#pl-aside .adv,#adv-setup .adv'), el = root && ((sel && root.querySelector(sel)) || root.querySelector('button,summary')); if (el) el.focus();
+}
+function advDo(id){
+  const s = advSteps().find(x => x.id === id), d = s && s.do; if (!d) return;
+  if (d.space) { location.href = spaceUrl(d.space, '#entities'); return; }
+  if (d.go) {
+    const [screen, ...rest] = decodeURIComponent(d.go.replace(/^#/, '')).split('/');
+    // the tab of the entity where it is done
+    if (screen === 'entities' && rest.length) ui.typeTab = { connect_tables: 'data', no_key: 'fields' }[s.kind] || 'about';
+    go(screen, rest.join('/')); return;
+  }
+  const { path, body } = d.post || {}, mark = /^\/api\/workspace\/spaces\/([^/]+)\/internal$/.exec(path || '');
+  // what the page already asks about in its own way: a move shows what goes with it first, a mark says what it stops
+  if (path === '/api/structure/move') { stPreview(body.to, body.names || []); return; }
+  if (mark) { markInternal(decodeURIComponent(mark[1]), true).then(() => drawAdvice(true)); return; }
+  if (!path || !confirm(`${s.title}?${s.why ? '\n\n' + cap(s.why) + '.' : ''}`)) return;
+  post((path.startsWith('/api/workspace/') ? '' : B) + path, body || {}).then(async r => { if (r.error || r.written) await afterWrite(r); else note(r.summary || 'Done.'); drawAdvice(true); });
+}
+async function advNotNow(id, back){
+  const r = await post(B + '/api/next-steps/not-now', back ? { id, back: true } : { id });
+  if (r.error) { toast(r); return; }
+  await advRedraw('', true); announce(back ? 'It is back under Next steps.' : 'Set aside. You can bring it back under Next steps.');
+}
+// the five questions: ready answers to press, and your own words; only what is answered is sent
+const SU_MANY = ['systems', 'questions', 'internal'];
+function su(){ if (!ui.su || ui.su.space !== SPACE) ui.su = { space: SPACE, a: {}, change: [] }; return ui.su; }
+function suOf(id){ const S = su(); return S.a[id] = S.a[id] || { picks: [], text: '' }; }
+function suQuestionHtml(q){
+  const a = suOf(q.id), own = 'su-t-' + q.id, words = q.id === 'questions' ? `<textarea id="${esc(own)}" rows="2" maxlength="500" placeholder="Or type them, one on each line" aria-label="${esc(q.ask)} In your own words" oninput="suOf(${jq(q.id)}).text=this.value">${esc(a.text)}</textarea>` : `<input id="${esc(own)}" maxlength="400" placeholder="Or in your own words" aria-label="${esc(q.ask)} In your own words" value="${esc(a.text)}" oninput="suOf(${jq(q.id)}).text=this.value">`;
+  return `<fieldset class="su-q"><legend>${esc(q.ask)}${q.why ? ` <span class="hint">${esc(cap(q.why))}.</span>` : ''}</legend><div class="su-chips">${(q.options || []).map(o => `<button type="button" class="chip pick ${a.picks.includes(o) ? 'on' : ''}" aria-pressed="${a.picks.includes(o)}" onclick="suPick(${jq(q.id)},${jq(o)},this)">${esc(o)}</button>`).join('')}</div>${words}</fieldset>`;
+}
+// pressed again it is taken back; where one answer is meant, or it says "Nothing…", it stands alone
+function suPick(id, o, btn){
+  const a = suOf(id), on = !a.picks.includes(o), alone = (x) => !SU_MANY.includes(id) || /^Nothing/.test(x);
+  a.picks = !on ? a.picks.filter(x => x !== o) : alone(o) ? [o] : a.picks.filter(x => !alone(x)).concat([o]);
+  [...btn.parentElement.children].forEach(b => { const p = a.picks.includes(b.textContent); b.classList.toggle('on', p); b.setAttribute('aria-pressed', String(p)); });
+}
+function setupHtml(){
+  if (!ADV) return '';
+  const S = su(), left = ADV.questions || [], again = (ADV.answered || []).filter(x => S.change.includes(x.id)), qs = left.concat(again), n = qs.length;
+  if (!n) return '';
+  const many = ['', 'One question', 'Two questions', 'Three questions', 'Four questions', 'Five questions'][n] || plural(n, 'question');
+  return `<section class="card su" aria-labelledby="su-h"><div><h2 class="title-s" id="su-h" tabindex="-1">${esc(left.length ? many + ' about this space' : 'Change what you said')}</h2><div class="hint">What you say here decides which next steps you and your AIs are offered. Skip what you don’t know yet.</div></div>${qs.map(suQuestionHtml).join('')}<div class="row"><button type="button" class="primary small" onclick="suSave()">Save answers</button>${again.length ? `<button type="button" class="lnk" onclick="ui.su=null;render()">Cancel</button>` : route.screen !== 'setup' ? `<button type="button" class="lnk" onclick="advNotNow('ask_first:')">Not now</button>` : ''}</div></section>`;
+}
+async function suSave(){
+  const S = su(), answers = {};
+  for (const [id, a] of Object.entries(S.a)) { const t = a.picks.concat(a.text.split('\n')).map(x => x.trim()).filter(Boolean).join('; '); if (t) answers[id] = t; }
+  if (!Object.keys(answers).length) { toast({ error: 'Pick or type at least one answer first.' }); return; }
+  const r = await post(B + '/api/next-steps/answers', { answers });
+  if (r.error) { toast(r); return; }
+  const n = Object.keys(answers).length; ui.su = null; await loadAdvice(true); note(`${plural(n, 'answer')} saved`); announce(`${plural(n, 'answer')} saved.`);
+  if (route.screen === 'setup') { await render(); const h = $('su-done') || $('su-h'); if (h) h.focus(); } else await advRedraw();
+}
+// a kept answer opened again: the ready answers in it pressed, the rest in the box
+function suChange(id){
+  const x = ((ADV && ADV.answered) || []).find(y => y.id === id); if (!x) return;
+  const S = su(), parts = String(x.answer || '').split('; '); S.change = S.change.filter(y => y !== id).concat([id]);
+  S.a[id] = { picks: (x.options || []).filter(o => parts.includes(o)), text: parts.filter(p => !(x.options || []).includes(p)).join(id === 'questions' ? '\n' : '; ') };
+  render().then(() => { const el = $('su-t-' + id); if (el) el.focus(); });
+}
+async function renderSetup(v){
+  if (!ADV) v.innerHTML = main(loadingHtml('Reading what this space is for…'), '', 'reading');
+  await loadAdvice(); if (route.screen !== 'setup') return;
+  const head = pageHead({ eyebrow: crumb('Home'), title: 'What this space is for', desc: 'Your own words for it, so you and your AIs are offered the right next steps.' });
+  if (!ADV) { v.innerHTML = main(head + `<div class="empty-st"><p>${READING ? 'You are reading a release. These questions are about main now.' : 'You can read this space, and somebody who edits it answers these.'}</p><button type="button" class="small" onclick="go('home')">Back to Home</button></div>`, '', 'reading'); return; }
+  const said = (ADV.answered || []).filter(x => !su().change.includes(x.id));
+  v.innerHTML = main(head + setupHtml() + (said.length ? `<section class="card"><h2 class="title-s" id="su-done" tabindex="-1">Answered</h2><dl class="su-said">${said.map(x => `<div><dt>${esc(x.ask)}</dt><dd>${esc(x.answer)}${x.by ? ` <span class="hint">${esc([x.by, x.at && shortDate(x.at)].filter(Boolean).join(' · '))}</span>` : ''}</dd><dd class="su-ch"><button type="button" class="lnk" onclick="suChange(${jq(x.id)})" aria-label="${esc('Change: ' + x.ask)}">Change</button></dd></div>`).join('')}</dl></section>` : '') + (said.length && advHtml(true) ? `<h3>Next steps</h3><div class="card" id="adv-setup">${advHtml(true)}</div>` : ''), '', 'reading');
+}
+// "What to do next": the nudges both Home and Map show, in the page's words; `started`: the card for a first entity is there
+function nextSteps(started){
+  const f = facts(), nudges = [], advised = (k) => advSteps().some(s => s.kind === k) || ((ADV && ADV.set_aside) || []).some(s => String(s.id).startsWith(k + ':'));
   const tc = (O.trust && O.trust.counts) || {};
   const ungraded = (tc.ungraded || 0) - (tc.changed || 0);
   const imp = tc.imported || 0, byAgents = (tc.proposed || 0) - imp;
@@ -2486,19 +2829,20 @@ function nextSteps(){
   if (imp > 0) nudges.push([`${plural(imp, 'definition')} imported, not reviewed`, 'A person imported them at the command line and nobody has reviewed them yet. Agents call them unverified until someone accepts them.', 'Review', "go('agents')"]);
   if (tc.changed) nudges.push([`${plural(tc.changed, 'definition')} changed since a person graded ${tc.changed === 1 ? 'it' : 'them'}`, 'Edited outside Lorefile (by hand, a merge, another tool), so the grade no longer counts.', 'Review', "go('agents')"]);
   if (ungraded > 0 && !shipped()) nudges.push([`${plural(ungraded, 'definition')} ${ungraded === 1 ? 'is' : 'are'} ungraded`, 'Metrics, source choices, also-called words and guardrails nobody has stood behind yet. If you know them, vouch for them.', ro() ? '' : 'Vouch for all', ro() ? '' : 'vouchAll()']);
-  if (!f.types.length) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
+  if (!f.types.length && !started) nudges.push(['No entities yet', 'Start with the nouns of the business: Customer, Order, Campaign. Each becomes a small YAML file that agents read.', 'Add the first entity', "go('entities')"]);
   if (shipped() && !REVIEW_ONLY()) nudges.push([`A ${O.space.downloaded ? 'downloaded' : 'shipped'} ${O.space.group}, read-only`, 'Browse it to see how things are described, linked and guarded. Copy it to make it yours.', 'Copy into a new space', `ui.ns={name:'',from:${jq(O.space.id)}};go('new-space')`]);
   if (f.pending) nudges.push([`${plural(f.pending, 'change')} waiting for review`, 'Something an agent learned while answering your team, or a definition promoted from a space built on this one. Review it so the next person gets the same answer.', 'Review', "go('agents')"]);
   if (f.metricsNoOwner.length) nudges.push([`${plural(f.metricsNoOwner.length, 'metric')} ${f.metricsNoOwner.length === 1 ? 'has' : 'have'} no owner`, f.metricsNoOwner.slice(0, 4).map(m => labelOf(m.name)).join(', ') + (f.metricsNoOwner.length > 4 ? '…' : '') + ': nobody is named to decide what ' + (f.metricsNoOwner.length === 1 ? 'it means' : 'they mean') + '.', ro() ? '' : 'Name an owner', `ui.focusOwner=true;go('logic')`]);
   if (f.gapTypes.length) nudges.push([`${plural(f.gapTypes.length, 'entity', 'entities')} ${f.gapTypes.length === 1 ? 'has' : 'have'} fields without plain words`, f.gapTypes.slice(0, 4).map(t => `${t.name} (${t.fields - t.described})`).join(', ') + (f.gapTypes.length > 4 ? '…' : ''), 'Add words', `ui.typeTab='fields';go('entities',${jq(f.gapTypes[0].name)})`]);
   if (f.relsNoDesc.length) nudges.push([`${plural(f.relsNoDesc.length, 'link')} ${f.relsNoDesc.length === 1 ? 'has' : 'have'} no sentence`, 'One line each, like "The carrier currently booked for the parcel".', 'Describe links', "go('links')"]);
-  if (f.unbound.length) nudges.push([`${f.unbound.length > 4 ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ')} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}`, 'Agents can read their rules but cannot check a real row.', 'Bind a table', `ui.typeTab='data';go('entities',${jq(f.unbound[0].name)})`]);
+  if (f.unbound.length && !advised('connect_tables')) nudges.push([`${f.unbound.length > 4 ? plural(f.unbound.length, 'entity', 'entities') : f.unbound.map(t => t.name).join(' and ')} ${f.unbound.length === 1 ? 'has' : 'have'} no data behind ${f.unbound.length === 1 ? 'it' : 'them'}`, 'Agents can read their rules but cannot check a real row.', 'Bind a table', `ui.typeTab='data';go('entities',${jq(f.unbound[0].name)})`]);
   const leftOwns = ((typeof PEOPLE !== 'undefined' && PEOPLE && PEOPLE.people) || []).filter(p => p.left).reduce((n, p) => n + (p.owns && p.owns.metric ? p.owns.metric.length : 0), 0);
   if (leftOwns) nudges.push([`${plural(leftOwns, 'metric')} ${leftOwns === 1 ? 'is' : 'are'} owned by someone who left`, 'Name someone who is here, so a person still decides what it means.', 'See People', "go('people')"]);
   if (f.noOwner.length) nudges.push([`${plural(f.noOwner.length, 'guardrail')} ${f.noOwner.length === 1 ? 'has' : 'have'} no sign-off`, PAGED() ? f.noOwner.filter(Boolean).map(r => r.id).join(', ') + (f.noOwner.filter(Boolean).length < f.noOwner.length ? '…' : '') : f.noOwner.map(r => r.id).join(', '), 'Name an owner', `go('rules',${jq(f.noOwner[0].id)})`]);
   const ag = pageItem('agents');
+  if (!nudges.length && (started || advSteps().length)) return '';
   if (!nudges.length) nudges.push(['Nothing waiting', 'Every field has words, every link a sentence, every entity a table, every metric an owner. Agents have what they need.', ag === undefined ? 'See agents' : ag ? esc(ag.label) : '', ag === undefined ? "go('agents')" : "openLink(pageItem('agents'))"]);
-  return `<h4 title="Beyond what the meter counts (fields described, links explained, entities with data): owners, grades and what agents proposed">What to do next</h4>` + nudges.map(([t, d, cta, js]) => { const x = splitLead(esc(d)); return `<div class="card"><b>${esc(t)}${x.rest ? info(t, x.rest) : ''}</b>${x.lead ? `<div class="hint">${x.lead}</div>` : ''}${cta ? `<button class="small self-start" onclick="${js}">${cta}</button>` : ''}</div>`; }).join('');
+  return `<h4 title="Beyond what the meter counts (fields described, links explained, entities with data): owners, grades and what agents proposed">${advNotesHtml() ? 'Also to look at' : 'What to do next'}</h4>` + nudges.map(([t, d, cta, js]) => { const x = splitLead(esc(d)); return `<div class="card"><b>${esc(t)}${x.rest ? info(t, x.rest) : ''}</b>${x.lead ? `<div class="hint">${x.lead}</div>` : ''}${cta ? `<button class="small self-start" onclick="${js}">${cta}</button>` : ''}</div>`; }).join('');
 }
 // ---------- plane ----------
 // Home (isometric) and Map (flat, opened up) are one drawing, fed by GET /api/plane: the same
@@ -3224,7 +3568,7 @@ function nearest(dir){
   document.querySelectorAll('#pl-svg .pl-item').forEach(el => { if (el === cur) return; const [x, y] = centerOf(el), dx = x - cx, dy = y - cy; const ok = dir === 'ArrowRight' ? dx > 4 : dir === 'ArrowLeft' ? dx < -4 : dir === 'ArrowDown' ? dy > 4 : dy < -4; if (!ok) return; const along = dir === 'ArrowRight' || dir === 'ArrowLeft' ? Math.abs(dx) : Math.abs(dy), across = dir === 'ArrowRight' || dir === 'ArrowLeft' ? Math.abs(dy) : Math.abs(dx); const d = along + across * 2; if (d < bd) { bd = d; best = el; } });
   return best ? best.getAttribute('data-key') : null;
 }
-function announce(t){ const el = $('pl-live'); if (el) el.textContent = t; }
+function announce(t){ const el = $('pl-live') || $('said'); if (el) el.textContent = t; }
 function selectItem(key, opts){
   if (!key) return;
   if (key.startsWith('area:')) {
@@ -3795,7 +4139,7 @@ function planeAside(){
   if (!h) {
     // nothing selected: what to do next; a blank space asks for its first entity
     const first = !PL.entities.length ? `<div class="card"><b>Start this space</b><div class="hint">An entity is a kind of thing in your business: Customer, Order, Campaign.</div><div class="row"><button class="primary small" ${PL.space.editable ? '' : 'disabled'} onclick="go('entities')">Add an entity</button><button class="small" onclick="ui.learnHint=!ui.learnHint;planeAside()">Let an agent learn a file</button>${canCopySpace() ? `<button class="small" onclick="go('new-space')">Copy an example</button>` : ''}</div>${ui.learnHint ? `<div class="hint">In ChatGPT or Claude, connected to this space, attach a file and say:</div><div class="row"><code class="block grow">Save this file to Lorefile</code><button class="small" onclick="copyText('Save this file to Lorefile')">Copy</button></div>${connectLink('How to connect an agent')}` : ''}</div>` : '';
-    h = first + lySetCard() + nextSteps();
+    h = advNotesHtml() + first + lySetCard() + nextSteps(!!first);
   }
   el.innerHTML = asidePanel((editable && pl.sel ? nameBar() : '') + h);
   el.classList.toggle('up', !!pl.sel && tier() === 'phone');
@@ -3866,7 +4210,7 @@ function renderPlaneScreen(){
   const whole = tab === 'graph' && wholeOn();
   const desc = { home: 'Everything this space knows, on one plate. Click something to read about it in Notes.', graph: whole ? 'Every entity and every link, grouped by area. Click one to read it in Notes; pinch, or Ctrl or ⌘ and scroll, to zoom.' : 'One entity in the middle, everything it touches around it. Click a neighbour to move there.', list: 'Everything the Layers show, as rows: entities, guardrails, links, actions, metrics, sources, agents. Sort by any column.' }[tab];
   const tools = tab === 'home' && PL.space.editable && !pl.overlay ? `<button class="small" onclick="pl.sel='newarea';ui.area={name:'',description:''};drawPlane(true)">${icon('plus', 'sm')} New area</button>` : tab === 'graph' && !pl.overlay ? graphModeHtml() : '';
-  const head = pageHead({ eyebrow: crumb('Home'), title: esc(PL.space.name), desc: esc(desc), tools });
+  const head = pageHead({ eyebrow: crumb('Home'), title: esc(spaceTitle(((SPACES && SPACES.spaces) || []).find(s => s.id === PL.space.id) || PL.space)), desc: esc(desc), tools });
   const tabBtn = (k, t) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? 'on' : ''}" onclick="${k === 'home' ? 'ui.phoneDrawing=true;' : k === 'list' ? 'ui.phoneDrawing=false;' : ''}go(${jq(k)})">${t}</button>`;
   const toolbar = `<div class="pl-toolbar"><div class="pl-views" role="tablist" aria-label="Views">${tabBtn('home', 'Overview')}${tabBtn('graph', 'Graph')}${tabBtn('list', 'List')}</div><button type="button" class="small view-more" aria-expanded="false" aria-controls="pl-bar" onclick="toggleViewTools(this)">View ${icon('more', 'sm')}</button><div id="pl-bar" class="pl-bar"></div></div><div id="ly-line" class="ly-line" role="status" aria-live="polite" hidden></div>`;
   const body = tab === 'list'
@@ -3885,11 +4229,11 @@ function renderPlaneScreen(){
     const t0 = wrap.querySelector('.ph-tools'); if (t0) t0.innerHTML = tools; else if (tools) { const ph = wrap.querySelector('.ph'); if (ph) ph.insertAdjacentHTML('beforeend', `<div class="ph-tools">${tools}</div>`); }
     bodyEl.innerHTML = body;
     const sk = wrap.querySelector('.pl-skip'); if (sk) sk.outerHTML = skip || '<span class="pl-skip"></span>';
-  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="tpl-home"></div><div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
+  } else v.innerHTML = `<div class="pl-wrap" data-space="${esc(PL.space.id)}">${skip || '<span class="pl-skip"></span>'}${roBanner()}${banner}${head}<div id="adv-home"></div><div id="tpl-home"></div><div id="pl-over"></div>${toolbar}<div id="pl-body" class="pl-body">${body}</div><div id="pl-live" class="sr" aria-live="polite"></div></div><div id="pl-aside" class="aside pl-aside foldable"></div>`;
   if (tab === 'graph') drawGraph(false);
   else if (tab === 'list') { planeBar(); planeList(); planeAside(); }
   else drawPlane(true);
-  drawTemplatesHome();
+  drawTemplatesHome(); drawAdvice();
 }
 window.addEventListener('resize', () => { if (route.screen === 'home' && PL && !pl.moved) drawPlane(false); else if ((route.screen === 'graph' || graphTab()) && PL && ($('gr-rows') || $('wg-stage'))) drawGraph(true); });
 
@@ -5394,7 +5738,16 @@ function newSpaceHtml(first){
   const radio = ([k, t, d]) => `<label class="card ${ns.from===k?'sel':''} pointer"><div class="row"><input type="radio" name="ns-from" value="${esc(k)}" ${ns.from===k?'checked':''} onchange="ui.ns.from=${jq(k)};ui.ns.picks=[];${again}"><b>${esc(t)}</b></div><div class="hint indent">${esc(d)}</div></label>`;
   const copying = ns.from !== 'blank' && ns.from !== 'template';
   const copy = `<details class="mt-1" ${copying ? 'open' : ''}><summary>Or copy an example</summary><div class="col mt-1">${copies.map(radio).join('')}${toDownloadHtml(first)}</div></details>`;
-  return intro + `<div class="form"><label>Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${buildsOnHtml(ns.builds || [], 'nsBuilds')}${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="go('map')">Cancel</button>` : ''}</div></div>`;
+  // only the workspace's owner marks a space internal, as in Settings (0.4.38)
+  const mark = mayMarkInternal() ? `<span></span><label class="row"><input type="checkbox" id="ns-internal" ${ns.internal ? 'checked' : ''} onchange="ui.ns.internal=this.checked"> <span>Internal: no customer key ever reads it</span></label>` : ns.internal ? `<span></span><div class="hint">It was suggested as internal, so that no customer key ever reads it. The workspace’s owner marks that, in Settings › Workspace › Spaces.</div>` : '';
+  return intro + (ns.suggested ? `<div class="banner">${esc(ns.said)}. Change what you like: nothing is made until you press Make space.</div>` : '') + `<div class="form"><label for="ns-name">Name</label><input id="ns-name" placeholder="Brand Two" value="${esc(ns.name)}" oninput="ui.ns.name=this.value"><label for="ns-about">What it is for</label><input id="ns-about" maxlength="400" placeholder="One line, such as: Brand Two’s orders, ads and words" value="${esc(ns.about || '')}" oninput="ui.ns.about=this.value">${mark}<label class="self-start pt-2">Start from</label><div class="col">${templateCardsHtml(first)}${radio(['blank', 'Blank', 'Just the name. Your AI can suggest a template later.'])}${copy}</div>${buildsOnHtml(ns.builds || [], 'nsBuilds')}${whoOpensHtml(first)}<span></span><div class="row"><button class="primary" onclick="createSpace()">Make space</button>${SPACE ? `<button onclick="ui.ns=null;go('home')">Cancel</button>` : ''}</div></div>`;
+}
+// who may mark a space internal: whoever owns every space. Behind an app's own sign-in the page can't tell for sure, so it
+// goes by their role in each space they open, and the server has the last word
+function mayMarkInternal(){
+  if (!AUTH || !AUTH.required || AUTH.owner || (SPACES && SPACES.can_mark_internal)) return true;
+  const mine = ((SPACES && SPACES.spaces) || []).filter(s => !s.builtin);
+  return mine.some(s => s.internal) || (BY_APP() ? mine.length > 0 && mine.every(s => s.role === 'owner') : (((TEAM && TEAM.mine) || {}).every || {}).role === 'owner');
 }
 // "Builds on" (0.4.32): the spaces a new one reads, as a customer's space reads a shared base; an internal one is marked,
 // as no customer key is made for a space that builds on it
@@ -5432,11 +5785,11 @@ async function downloadExample(id, first){
 async function createSpace(){
   const ns = ui.ns; const name = ($('ns-name') ? $('ns-name').value : ns.name).trim();
   if (!name) { toast({ error: 'Give the space a name first.' }); return; }
-  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined, builds_on: (ns.builds || []).length ? ns.builds : undefined });
+  const r = await post(B + '/api/spaces', { name, from: (ns.picks || []).length ? 'template:' + ns.picks.join(',') : ns.from, open: ns.open || [], listed: ns.listed || undefined, builds_on: (ns.builds || []).length ? ns.builds : undefined, description: (ns.about || '').trim() || undefined, internal: ns.internal && mayMarkInternal() ? true : undefined, suggested: ns.suggested });
   // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
   if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
-  try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
+  try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}${r.not_marked_internal ? ' · not marked internal: ' + r.not_marked_internal : ''}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
 }
 
@@ -6380,7 +6733,7 @@ async function entIndex(){
   // the filter box goes by every entity of the space, folded ones too: folding never takes it away
   const every = Array.isArray(EL.extra.groups) ? EL.extra.groups.reduce((n, s) => n + (s.count || 0), 0) : 0;
   let list = `<button class="small add-btn" ${ro() ? 'disabled' : ''} onclick="newTypeForm()">${icon('plus', 'sm')} New entity</button>` + lstBox('ents', 'Filter entities', every > EL.total ? { ...EL, total: every } : EL) + lstHead(EL);
-  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0; return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span class="nm">${depth ? '↳ ' : ''}${breakName(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap} to describe</span>` : ''}</button>`; };
+  const item = (t, i) => { const gap = (t.fields || 0) - (t.described || 0); const depth = t.depth || 0, level = Math.min(5, (isSubArea(t.group) ? 2 : 1) + depth); return `<button class="item ${route.arg === t.name ? 'active' : ''}${t.retired ? ' is-retired' : ''}" ${route.arg === t.name ? 'aria-current="page"' : ''} ${lstAt(EL, i)} data-depth="${depth}" data-level="${level}" title="${esc([t.extends ? 'a kind of ' + t.extends : '', retiredWords(t.retired)].filter(Boolean).join(' · '))}" onclick="go('entities',${jq(t.name)})"><span class="nm${depth ? ' kind' : ''}">${depth ? '↳ ' : ''}${breakName(t.name)}</span>${retiredTag(t.retired)}${privateTag(t.private)}${gap ? `<span class="gap" title="${esc(plural(gap, 'field') + ' with no plain words')}">${gap} to describe</span>` : ''}</button>`; };
   const by = {}; EL.rows.forEach((t, i) => (by[t.group] = by[t.group] || []).push([t, i]));
   // each area's count and fields with no plain words from the server, a top area's with its sub-areas' added in
   const canFold = !q && Array.isArray(EL.extra.groups), shut = (g) => canFold && isFolded(g), G = {};
@@ -6986,7 +7339,7 @@ async function renderFiles(v){
   const files = FL.rows;
   if (!ui.file || (!LQ.files && FL.start === 0 && files.length === FL.total && !files.includes(ui.file))) ui.file = files[0];
   let list = lstBox('files', 'Filter files', FL) + lstHead(FL), g0 = null;
-  files.forEach((fp, i) => { const g = fp.includes('/') ? fp.split('/')[0] + '/' : '(root)'; if (g !== g0) { g0 = g; list += `<h4>${esc(g)}</h4>`; } list += `<button class="item ${ui.file===fp?'active':''}" ${lstAt(FL, i)} onclick="ui.file=${jq(fp)};ui.filePicked=true;render()">${esc(fp.includes('/') ? fp.split('/').slice(1).join('/') : fp)}</button>`; });
+  files.forEach((fp, i) => { const g = fp.includes('/') ? fp.split('/')[0] + '/' : '(root)'; if (g !== g0) { g0 = g; list += `<h4>${esc(g)}</h4>`; } list += `<button class="item ${ui.file===fp?'active':''}" ${lstAt(FL, i)} onclick="ui.file=${jq(fp)};ui.filePicked=true;render()"><span class="nm">${breakName(fp.includes('/') ? fp.split('/').slice(1).join('/') : fp)}</span></button>`; });
   if (!files.length && LQ.files) list += '<div class="hint idx-foot">No files match.</div>';
   list += lstFoot(FL);
   const g = ui.file && ui.file.includes('/') ? ui.file.split('/')[0] + '/' : '(root)';
@@ -7889,7 +8242,7 @@ async function renderHistory(v){
       const sub = joinWords(c, l);
       // a suggestion taken back since waits again: its review is one click away
       const again = l && l.taken_back_by && l.proposal ? `<button class="small primary" onclick="go('review',${jq(l.proposal)})">Review</button>` : '';
-      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.message)}">${esc(plainMsg(c.message))}</b>${relFlags(c.hash)}<span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(c.who || whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
+      return `<div class="hl-row"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><b class="hl-msg" title="${esc(c.title || saidBrief(c.message))}">${esc(c.title || cap(saidBrief(plainMsg(c.message), true)))}</b>${relFlags(c.hash)}<span class="hl-meta">${whoTag(c.kind)}<span class="hint">${esc(c.who || whoSaid(c.author))}</span><span class="when" title="${esc(c.at)}">${esc(when(c.at))}</span></span><span class="hl-acts">${showBtn(c.hash)}${undo}${again}</span></div>${sub ? `<div class="hint">${sub}</div>` : ''}${saidHtml(plainMsg(c.message), 'h/' + c.hash, !c.title, '/api/git/changes?hash=' + c.hash)}<div class="mono hint">${filesLine(c)}</div>${diffOf(c.hash)}</div></div>`;
     }
     const l = lanes[r.lane] || {};
     if (r.kind === 'end') {
@@ -7900,8 +8253,8 @@ async function renderHistory(v){
     const note = newest && l.state === 'waiting' ? `<div class="hint">${waitWords(l)}</div>` : '';
     const acts = showBtn(s.hash) + (newest ? laneActs(l) : '');
     // the suggestion's own title (0.4.16), the one its card and review give it, with the agent's words under it
-    const titled = newest && l.title && l.title !== s.message, msg = titled ? l.title : cap(s.message || '');
-    const own = titled && s.message ? `<div class="hint">${esc(cap(s.message))}</div>` : '';
+    const own_ = s.title || (newest && l.title) || '', titled = own_ && own_ !== s.message, msg = cap(titled && s.title ? s.title : saidBrief(titled ? own_ : s.message || '', true));
+    const list = saidHtml(s.message, 'h/' + (s.hash || l.id), !titled, s.hash ? '/api/git/changes?hash=' + s.hash : ''), own = list ? `<div class="hint">${list}</div>` : '';
     return `<div class="hl-row side"><div class="hl-g">${hlSvg(r, lanes)}</div><div class="hl-c"><div class="hl-h"><span class="hl-msg" title="${esc(msg)}">${esc(msg)}</span><span class="hl-meta">${whoTag(l.kind === 'draft' || !isAgent(s.author) ? 'person' : 'agent')}<span class="hint">${esc(s.who || whoSaid(s.author))}</span><span class="when" title="${esc(s.at)}">${esc(when(s.at))}</span></span><span class="hl-acts">${acts}</span></div>${own}${note}${s.hash ? `<div class="mono hint">${filesLine(s)}</div>` : ''}${more}${s.hash ? diffOf(s.hash) : ''}</div></div>`;
   };
   const more = L.total > ui.hist.length ? `<div class="row hl-more"><span class="hint">The newest ${fmtN(ui.hist.length)} of ${fmtN(L.total)} changes.</span>${lim < 500 ? `<button class="small" onclick="ui.histLimit=${Math.min(500, lim + 100)};render()">Show ${fmtN(Math.min(100, L.total - ui.hist.length))} more</button>` : `<span class="hint">The rest are in git: <code>git -C ${esc(O.dir)} log</code></span>`}</div>` : '';
@@ -8355,7 +8708,8 @@ function renderNeedsPill(){
 // agent's own sentence, and Review
 function needCard(p){
   const c = (PR.cards || {})[p.id] || {}, t = c.tally;
-  const title = c.headline || c.title || (p.kind === 'draft' ? p.file : cap(p.summary || p.file));
+  // a sentence of many changes is its first and how many more, the rest folded under it (0.4.38)
+  const head = c.headline || c.title || (p.kind === 'draft' ? p.file : cap(p.summary || p.file)), title = saidBrief(head), all = saidHtml(head, 'n/' + p.id, true, `/api/proposals/${encodeURIComponent(p.id)}/changelist`);
   // who sent it and how, as the server names them (0.4.16): "ChatGPT, an AI connection"; an older answer without
   // them, as the page reads the sender
   const conn = c.sender ? c.sender.how : /connection "/.test(p.via || '') ? 'an AI connection' : /\(token "/.test(p.via || '') ? 'an AI app' : '';
@@ -8365,7 +8719,7 @@ function needCard(p){
   const flags = (c.chips || []).filter(x => x !== 'bundle' && x !== 'import').map(x => tag(x, x === "can't accept" || x === 'removes' ? 'stop' : 'warn', 'small')).join('');
   const asks = c.questions ? `<span class="hint">${esc(plural(c.questions, 'question'))} for you</span>` : '';
   const said = (p.reason || '').trim();
-  return `<div class="card nd-card"><div class="row"><b class="title-s grow">${esc(title)}</b>${flags}</div><div class="hint">${from}</div>${chips || asks ? `<div class="row nd-chips">${chips}${asks}</div>` : ''}${said ? `<div class="nd-say">“${esc(said.length > 280 ? said.slice(0, 279) + '…' : said)}”</div>` : ''}<div class="row"><span class="push"></span><button class="primary small" onclick="${p.kind === 'draft' ? `go('publish',${jq('of:' + String(p.id).replace(/^draft-/, ''))})` : `go('review',${jq(p.id)})`}">Review</button></div></div>`;
+  return `<div class="card nd-card"><div class="row"><b class="title-s grow">${esc(title)}</b>${flags}</div><div class="hint">${from}</div>${all}${chips || asks ? `<div class="row nd-chips">${chips}${asks}</div>` : ''}${said ? `<div class="nd-say">“${esc(said.length > 280 ? said.slice(0, 279) + '…' : said)}”</div>` : ''}<div class="row"><span class="push"></span><button class="primary small" onclick="${p.kind === 'draft' ? `go('publish',${jq('of:' + String(p.id).replace(/^draft-/, ''))})` : `go('review',${jq(p.id)})`}">Review</button></div></div>`;
 }
 // an open question on Needs you (0.4.19): what is asked, then whose it is ("on the row harbor-pine of Client"), who
 // asked and when, and Show, which opens the definition it is on
@@ -8430,7 +8784,7 @@ function fyRow(x){
   const when = x.at ? (/T\d/.test(x.at) ? localWhen(x.at) : shortDate(x.at)) : '';
   const sub = [x.why ? cap(x.why) : '', x.from ? 'from ' + String(x.from).replace(/^(An?) /, (m, a) => a.toLowerCase() + ' ') : '', when].filter(Boolean).join(' · ');
   const main = x.kind === 'review_asked' || x.kind === 'suggestion';
-  return `<div class="nt-look nd-q"><span><span>${tag(FY_KIND[x.kind] || x.kind, x.kind === 'review_asked' || x.kind === 'came_back' ? 'warn' : 'plain', 'caps small')} ${esc(x.words)}</span>${x.says ? `<br><span class="nd-say">“${esc(x.says)}”</span>` : ''}${x.summary ? `<br><span>${esc(cap(x.summary))}</span>` : ''}<br><span class="hint">${esc(sub)}</span></span><button type="button" class="small${main ? ' primary' : ''}" onclick="fyOpen(${jq(x.page || '#needs')})">${esc(FY_GO[x.kind] || 'Show')}</button></div>`;
+  return `<div class="nt-look nd-q"><span><span>${tag(FY_KIND[x.kind] || x.kind, x.kind === 'review_asked' || x.kind === 'came_back' ? 'warn' : 'plain', 'caps small')} ${esc(x.words)}</span>${x.says ? `<br><span class="nd-say">“${esc(x.says)}”</span>` : ''}${x.summary ? `<br><span>${saidHtml(x.summary, 'f/' + (x.id || x.page || x.words))}</span>` : ''}<br><span class="hint">${esc(sub)}</span></span><button type="button" class="small${main ? ' primary' : ''}" onclick="fyOpen(${jq(x.page || '#needs')})">${esc(FY_GO[x.kind] || 'Show')}</button></div>`;
 }
 function fyOpen(page){ if (page === '#needs') { ui.ndTab = 'all'; render(); return; } location.hash = page; }
 function forYouHtml(){
@@ -8454,13 +8808,15 @@ async function renderNeeds(v){
   const tab = FY ? (ui.ndTab || (FY.total || hrN ? 'you' : 'all')) : 'all';
   const ndHead = () => pageHead({ eyebrow: crumb('Use'), title: 'Needs you', desc: FY ? 'What waits for you, and everything that waits for a person. Each row opens the thing it is about.' : 'Everything that waits for a person, in one list. Each row opens the thing it is about.' }) + (g.total || (FY && FY.total) ? nameBar() : '');
   const tabs = FY ? `<div class="tabs nd-tabs" role="tablist" aria-label="Whose">${[['you', 'For you', (FY.total || 0) + hrN], ['all', 'Everyone', g.total]].map(([k, l, n]) => `<button type="button" role="tab" id="nd-tab-${k}" aria-selected="${tab === k}" aria-controls="nd-panel" class="${tab === k ? 'on' : ''}" onclick="ui.ndTab='${k}';render()">${l} · ${grouped(n || 0)}</button>`).join('')}</div>` : '';
-  if (tab === 'you') { v.innerHTML = main(ndHead() + tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-you">${hrSuggestedSec()}${forYouHtml()}</div>`, '', 'reading'); return; }
+  await loadAdvice(); if (route.screen !== 'needs') return;
+  const adv = `<div id="adv-needs">${advFoldHtml()}</div>`;
+  if (tab === 'you') { v.innerHTML = main(ndHead() + adv + tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-you">${hrSuggestedSec()}${forYouHtml()}</div>`, '', 'reading'); return; }
   const sec = (title, n, body, more) => n ? `<section class="hub-sec"><h3 class="hub-h"><span>${esc(title)} · ${grouped(n)}</span>${more || ''}</h3>${body}</section>` : '';
   const link = (screen, arg, label) => `<button type="button" class="lnk" onclick="go(${jq(screen)}${arg ? ',' + jq(arg) : ''})">${esc(label)}</button>`;
   const pending = ((PR && PR.proposals) || []).filter(p => p.status === 'pending' && !p.mine), said = (p) => ((PR.cards || {})[p.id] || {}).headline;
   const back = cameBack();
   const mine = DRAFT && DRAFT.draft && DRAFT.draft.saves ? DRAFT.draft : null;
-  let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${esc(mine.saves_said.slice(0, 3).join(' · '))}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + flagsSec() + hrSuggestedSec() + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
+  let h = (mine ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch</span></h3><div class="card need"><div class="row"><span class="grow"><b>${esc(plural(mine.saves, 'save'))} not published</b>${mine.by_ai ? ', from your AIs' : ''} · since ${esc(shortDate(mine.since))}</span><button class="primary small" onclick="go('publish')">Review and publish</button></div>${(mine.saves_said || []).length ? `<div class="hint">${mine.saves_said.slice(0, 3).map(x => esc(saidBrief(x))).join(' · ')}${mine.saves_said.length > 3 ? ' · …' : ''}</div>` : ''}</div></section>` : '') + (back ? `<section class="hub-sec"><h3 class="hub-h"><span>Your branch came back</span></h3><div class="card need"><div><b>${esc(back.by)} said not now${back.why ? ':' : '.'}</b></div>${back.why ? `<div class="rv-diff">“${esc(back.why)}”</div>` : ''}<div class="hint">Your branch is as you left it. Change what you want and ask again.</div><div class="row"><button class="primary small" onclick="draftDo('ask')">Ask again</button><button class="small" onclick="go('publish')">See your branch</button><button class="small" onclick="draftDo('discard')">Discard</button></div></div></section>` : '') + flagsSec() + hrSuggestedSec() + (g.move ? await migrateSec() : '') + (g.seen ? await seenSec(g.seen) : '');
   // open questions a person answers (0.4.19): they wait on the Review board's To settle too
   h += sec('Open questions', g.settle, `<div id="nd-settle">${(g.settleRows || []).map(settleRow).join('')}</div>`, g.settle > (g.settleRows || []).length ? `<button type="button" class="lnk" onclick="this.remove();settleAll()">Show all ${grouped(g.settle)}</button>` : link('areas', '', 'Review board'));
   // an AI's rules saved as questions (W184, 0.4.21): counted once in the total, listed here with how to fix them
@@ -8497,7 +8853,7 @@ async function renderNeeds(v){
   h += sec('Words with two meanings', g.two, (O.diagnostics || []).filter(d => d.code === 'W117').slice(0, 20).map(wordRow).join(''), link('words', '', 'Words'));
   h += sec('Rules that never see a value: a field no column feeds', g.nocol, (O.diagnostics || []).filter(d => d.code === 'W133').slice(0, 10).map(typeRow).join('') + (g.nocol > 10 ? `<div class="hint">${grouped(g.nocol - 10)} more under Every warning.</div>` : ''), link('diagnostics', '', 'Every warning'));
   const body = h || `<div class="card"><b>Nothing waits for you${info('what shows here', `A move to a newer format, checks that answer differently since you last looked, open questions, agents’ suggestions, definitions in use that nobody reviewed, numbers nobody owns, guardrails nobody signs off, rules no action checks and words with two meanings show up here.`)}</b></div>`;
-  v.innerHTML = main(ndHead() + (FY ? tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-all">${body}${flagsRecentSec()}</div>` : body + flagsRecentSec()), '', 'reading');
+  v.innerHTML = main(ndHead() + adv + (FY ? tabs + `<div id="nd-panel" role="tabpanel" aria-labelledby="nd-tab-all">${body}${flagsRecentSec()}</div>` : body + flagsRecentSec()), '', 'reading');
 }
 
 // --- Needs you › Move to format 5 (format 5 spec, E8): the dry run's counts from GET /api/migrate, every change on
@@ -8815,12 +9171,12 @@ async function renderAgents(v){
     const c = cards[p.id] || {};
     const chips = (c.chips || []).map(x => `<span class="chip ${x === 'removes' || x === "can't accept" ? 'bad' : ''}">${esc(x)}</span>`).join('');
     const asks = c.questions ? ` · ${plural(c.questions, 'question')}` : '';
-    return `<div class="card need rv-card"><div class="row"><b>${esc(c.headline || p.summary || p.file)}</b>${p.kind === 'draft' ? tag('a draft', 'plain', 'small') : ''}${chips}<span class="hint push">${esc(localWhen(p.created_at))}</span></div><div class="row"><span>${esc(c.line || 'Nothing changes in meaning.')}${esc(asks)}</span><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
+    return `<div class="card need rv-card"><div class="row"><b>${esc(cap(saidBrief(c.headline || p.summary || p.file)))}</b>${p.kind === 'draft' ? tag('a draft', 'plain', 'small') : ''}${chips}<span class="hint push">${esc(localWhen(p.created_at))}</span></div><div class="row"><span>${esc(c.line || 'Nothing changes in meaning.')}${esc(asks)}</span><span class="push"></span><button class="primary small" onclick="go('review',${jq(p.id)})">Review</button></div></div>`;
   };
   const doneCard = (p) => {
     const words = decidedWords(p);
     const act = p.status === 'set_aside' && !p.replaced_by && !ro() ? nameBtn('Look again', 'Type your name first', `reopenP(${jq(p.id)})`) : '';
-    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.kind === 'draft' ? `${p.name}’s draft` : p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? (p.summary.charAt(0).toUpperCase() + p.summary.slice(1)).replace(/^(.{140}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))}${p.caller ? ` · checks ran as ${esc(p.caller)}` : ''} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
+    return `<div class="card rv-card"><div class="row"><span>${p.status === 'accepted' ? '✓' : p.status === 'replaced' ? '↷' : '–'}</span><b class="strong grow">${esc(p.kind === 'draft' ? `${p.name}’s draft` : p.check ? `A check of ${p.check.kind} ${p.check.name}` : (p.summary ? cap(saidBrief(p.summary)).replace(/^(.{180}).+$/s, '$1…') : p.file))}</b><span class="hint push">${esc(localWhen(p.resolved_at || p.created_at))}</span></div><div class="row"><span class="hint">${esc(senderOf(p.via))}${p.caller ? ` · checks ran as ${esc(p.caller)}` : ''} · ${esc(words)}</span><span class="push"></span>${act}${p.check ? '' : `<button class="small" onclick="go('review',${jq(p.id)})">Open</button>`}</div></div>`;
   };
   // more than five waiting: grouped under the agent that sent them
   let waiting;
@@ -8840,10 +9196,15 @@ async function renderAgents(v){
   const tools = `<div class="card"><b>What an agent can ask</b>${TOOLS.map(t => { const x = splitLead(esc(t.description)); return `<div class="kv"><span class="mono kv-k">${esc(t.name)}</span><span class="muted">${x.lead || esc(t.description.split('.')[0].split(' ').slice(0, 8).join(' ')) + '…'}${info(t.name, esc(t.description))}</span></div>`; }).join('')}<div class="row mt-1"><select id="tool-name" onchange="toolTemplate()">${TOOLS.map(t => `<option>${esc(t.name)}</option>`).join('')}</select><button class="small" onclick="runTool()">Call it from here</button></div><textarea id="tool-args" class="autogrow mono" rows="3" spellcheck="false">{"query": "lead time"}</textarea><pre id="tool-out" class="is-hidden"></pre></div>`;
   const spaceNote = O.single ? '' : `<div class="hint">${(x => x.lead + (x.rest ? info('One server holds every', x.rest) : ''))(splitLead(`One server holds every space here. Agents pass <code>space: "${esc(O.space.id)}"</code> in each tool call (the tool list names the spaces); add <code>--space ${esc(O.space.id)}</code> to the command instead for a server that only ever sees this one.`))}</div>`;
   const connect = PERSON() ? (BY_APP() ? appConnectCard() : myAiCard()) : `<div class="card"><b>Connect</b>${O.storage ? '' : `<div class="hint">Claude Code, on this machine</div>${cmdRow(`claude mcp add lorefile -- ${stdioCmd()}`, 'claude')}<div class="hint">Claude Desktop (claude_desktop_config.json)</div><code class="block">${esc(JSON.stringify({ mcpServers: { 'lorefile': { command: 'lorefile', args: ['mcp', '--dir', O.root].concat(agentWrites() ? ['--allow-edit'] : []) } } }, null, 2))}</code><div class="hint">Desktop needs the full path to the binary if it is not on your PATH (<code>which lorefile</code>).</div>`}<div class="hint">Claude Code, to a container or a server (HTTP)</div>${httpRow()}<div class="hint">For a tool that should only read, or to tell your tools apart: <code>lorefile token add &lt;name&gt; --level read</code>.</div>${spaceNote}<div class="hint">ChatGPT and Claude need a public HTTPS address.${info('connecting', esc(DESKTOP_HTTPS))}</div>${connectorRecipes()}</div>`;
-  const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${esc(a.text)} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span></span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
+  const activity = (PR.activity||[]).length ? PR.activity.slice(0, 30).map(a => `<div class="kv"><i class="act-dot ${/agent/.test(a.who) ? 'agent' : 'person'}"></i><span>${actHtml(a)}</span></div>`).join('') : '<div class="muted">No activity recorded yet.</div>';
   const roNote = ro() ? `<div class="banner">This Lorefile server is read-only (started without --allow-edit), so nobody can accept or set aside here. You can still read each review.</div>` : '';
   v.innerHTML = main(`${pageHead({ eyebrow: crumb('Use'), title: 'Agents', desc: `Claude, ChatGPT and your own agents read this ontology over MCP. The chat happens there; what they learn and propose shows up here.` })}${roNote}${pageItem('how_to_use') ? '' : connectSteps()}${pending.length || items.length || (IU && IU.total) || done.some(p => p.status === 'set_aside') ? nameBar() : ''}<h4>To review</h4><div class="hint strong">Waiting for you</div>${waiting}${inUse}${done.length?`<h4>Recently decided</h4>`+done.map(doneCard).join(''):''}<div class="row top"><div class="grow-input">${connect}</div><div class="grow-input">${tools}</div></div><h4>Activity</h4>${activity}`);
   toolTemplate();
+}
+// one line of the activity: what was done in brief, whose branch it went to, who and when, and a long one's list
+function actHtml(a){
+  const m = /^(.*) (\([^()]*branch[^()]*\))$/s.exec(a.text || ''), said = m ? m[1] : a.text || '';
+  return `${esc(cap(saidBrief(said)))}${m ? ` <span class="muted">${esc(m[2])}</span>` : ''} <span class="muted">· ${esc(whoSaid(a.who) === 'a person' || /agent/.test(a.who) ? a.who : whoSaid(a.who))} · ${esc(localWhen(a.at))}</span>${saidHtml(said, 'a/' + a.at + '/' + said.slice(0, 40), true)}`;
 }
 async function reopenP(id){ if (!decideName()) return; const r = await post(B + '/api/proposals/reopen', { id }); if (r.error) { note(r.error, true); return; } note('Waiting for review again'); if (route.screen === 'review') renderReview($('view')); else render(); }
 
@@ -10029,7 +10390,8 @@ async function structureBanner(v){
     if (STRUCT_OPEN) h += stCard(mine, true);
   }
   for (const c of (S.asked_of_me || [])) h += `<div class="st-banner"><span class="st-sp"><b>${esc(c.headline)}</b>${c.asked && c.asked.says ? ' · “' + esc(c.asked.says) + '”' : ''}</span><button type="button" class="small" onclick="stDo('accept',{draft:${jq(c.draft)},seen:${jq(c.seen || '')}})">Accept and publish</button><button type="button" class="lnk" onclick="stNotNow(${jq(c.draft)})">Not now</button></div>` + (STRUCT_OPEN ? stCard(c, false) : '');
-  for (const g of (S.suggested || [])) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span><button type="button" class="small" onclick="stLook(${jq(g.id)})">Look first</button><button type="button" class="lnk" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button><button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
+  // a space is made on New space, filled in from the suggestion: a person sees the whole form first (0.4.38)
+  for (const g of (S.suggested || [])) if (!(route.screen === 'new-space' && ui.ns && ui.ns.suggested === g.id)) h += `<div class="st-banner"><span class="st-sp">${esc(g.words)}${g.reason ? ' · “' + esc(g.reason) + '”' : ''}</span>${g.op === 'make_space' ? (S.may_make_space && !SPACES.single && !REVIEW_ONLY() ? `<button type="button" class="small" onclick="stMake(${jq(g.id)})">Make it…</button>` : '') : `<button type="button" class="small" onclick="stLook(${jq(g.id)})">Look first</button><button type="button" class="lnk" onclick="stDo('suggested/accept',{id:${jq(g.id)}})">Accept onto my branch</button>`}<button type="button" class="lnk" onclick="stDo('suggested/not_now',{id:${jq(g.id)}})">Set aside</button></div>`;
   // what this screen offers: Move to… on a definition, the space's own changes on Home
   // (New space, Split and Merge are in the header's ⋯ menu: a bar on every Home was noise, walk 5)
   const it = stKindOf(route.screen, route.arg);
@@ -10039,6 +10401,12 @@ async function structureBanner(v){
     if (to.length) h += `<div class="st-banner"><span class="st-sp">Move this ${esc(kind === 'term' ? 'word' : kind)} to another space, on your branch</span><select id="st-to" aria-label="Move it to">${to.map(x => `<option value="${esc(x.id)}">${esc(x.id)}</option>`).join('')}</select><button type="button" class="small" onclick="stMove(${jq(kind)},${jq(name)})">Move to…</button></div>`;
   }
   if (h) m.insertAdjacentHTML('afterbegin', `<div class="st-wrap">${h}</div>`);
+}
+function stMake(id){
+  const g = ((STRUCT && STRUCT.suggested) || []).find(x => x.id === id); if (!g) return;
+  const picks = String(g.template || '').replace(/^template:/, '').split(',').map(x => x.trim()).filter(Boolean);
+  ui.ns = { name: g.new_space, about: g.description || '', builds: (g.builds_on || []).slice(), from: picks.length ? 'template' : 'blank', picks, internal: !!g.internal, suggested: g.id, said: g.words };
+  go('new-space');
 }
 function stCard(c, own){
   const li = (xs) => xs.length ? `<ul>${xs.join('')}</ul>` : '';

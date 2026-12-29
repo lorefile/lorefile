@@ -78,7 +78,7 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
             "from": from,
             "to": to,
             "merge": these.iter().any(|m| m.merge),
-            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked })).collect::<Vec<_>>(),
+            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked, "joined": m.joined })).collect::<Vec<_>>(),
             "words": move_words(from, to, &these),
         }));
     }
@@ -128,6 +128,9 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
                 Some(n) => format!("{} (as {})", m.name, n),
                 None => m.name.clone(),
             };
+            if m.joined {
+                w.push_str(&format!(" (its rows, into the {} there)", m.name));
+            }
             if let Some(x) = &m.with {
                 w.push_str(&format!(" (came with {})", x));
             }

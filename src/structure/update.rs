@@ -85,6 +85,11 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             }
             continue;
         };
+        if m.joined {
+            // its rows are in the new home's own entity: which of them changed is a person's to see
+            out.said.push(format!("{} changed on main in {} after your branch put its rows into {}: check them there.", m.name, m.from, m.to));
+            continue;
+        }
         let v = View::of(ws, &m.to, who.draft)?;
         let mine = v.text(&m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name()));
         let (theirs_here, was_here) = (as_moved(m, theirs.clone()), was.clone().map(|w| as_moved(m, w)));

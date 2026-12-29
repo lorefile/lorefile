@@ -1585,6 +1585,12 @@ fn modelling_checks(ont: &Ontology, r: &mut Report) {
     space_layout(ont, r);
     shared_shape_names(ont, r);
     catalog_repeats(ont, r);
+    // W199 (0.4.38): where data lives, saved as a note. One W173 speaks of already is said once
+    for n in crate::source_notes::all(ont).into_iter().filter(|n| !n.covered) {
+        if !r.diags.iter().any(|d| d.code == "W173" && d.subject.as_ref().is_some_and(|s| s.name == n.entity)) {
+            r.warn_on("W199", &n.file, ("entity", &n.entity), n.words(ont));
+        }
+    }
 }
 
 /// How many entities' tables one entity's rows must name before W196 says they repeat the bindings.
@@ -2281,7 +2287,7 @@ fn read_together<'a>(ont: &Ontology, set: &crate::private::PrivateSet, ts: impl 
 }
 
 /// An entity that is still in use (not retired).
-fn live(t: &crate::schema::TypeDef) -> bool {
+pub(crate) fn live(t: &crate::schema::TypeDef) -> bool {
     t.retired.is_none()
 }
 
@@ -2683,6 +2689,12 @@ pub fn warning_key(d: &Diag) -> String {
     }
 }
 
+/// Whether two checks say the same thing. W199's words count the space's sources, so adding one changes them: it goes by
+/// what it is about (0.4.38).
+pub fn same(a: &Diag, b: &Diag) -> bool {
+    a.code == b.code && (a.message == b.message || (a.code == "W199" && a.subject.is_some() && warning_key(a) == warning_key(b)))
+}
+
 /// Per warning key, how many `before` has that `after` doesn't (fixed) and how many both have (left).
 pub fn warnings_fixed_and_left(before: &Report, after: &Report) -> (Vec<&'static str>, usize) {
     let mut a: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -2703,7 +2715,7 @@ pub fn warnings_fixed_and_left(before: &Report, after: &Report) -> (Vec<&'static
 }
 
 pub fn agent_fixes(d: &Diag) -> bool {
-    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184" | "W187" | "W188" | "W189" | "W190" | "W192" | "W193" | "W194") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
+    matches!(d.code, "W103" | "W171" | "W172" | "W173" | "W175" | "W176" | "W181" | "W182" | "W183" | "W184" | "W187" | "W188" | "W189" | "W190" | "W192" | "W193" | "W194" | "W199") || (d.code == "W101" && d.subject.as_ref().is_some_and(|s| s.kind == "entity"))
 }
 
 /// How to fix a warning, in plain words for an agent (0.4.15): the change in the file first, then the
@@ -2734,6 +2746,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
         "W197" => "If you wrote it in this save, fix it now; if a person wrote it, tell the user first. Take the name out of the shared shape (set_type_description, or set_property_description on the shape's own field) with words true of every kind, and put what is that customer's (or brand's) own in its kinds' own descriptions (set_type_description on a kind) or a decision on them (add_decision). When the shape comes from a base, send the change with `space: <that base>`. If the word is the business's own, a brand's or a product's, leave it.".to_string(),
         "W198" => "Ask the user whether each person can sign in to it as themselves. If so, set `sign_in: each_person` in the source's file, or propose_patch `set_source_info {connection, sign_in: each_person}`. If not, leave it: it is a warning, and it stays.".to_string(),
+        "W199" => format!("Send propose_patch with `ops`: one `add_source` for each system the note names (`connection`: a short name for it, `kind`, `description`; a sheet or a file has a source too; `status: proposed` until someone confirms it), then one `set_source {{type, connection, table}}` for each entity whose table the user or the note named, making the entity first if it is not here. Ask the user which table holds what when nobody said, in one question; never invent a table. Once the sources say all of it, take {} out (`set_retired`), so where data lives is kept in one place.", name),
         "W196" => "Ask the user first. Put what each row adds on the entity whose table it names (set_type_description, add_decision, record_check for a check that was run); then, when nothing else reads it, retire the catalog entity (set_retired) or take it out. Never delete the rows before what they add is kept somewhere".to_string(),
         "W195" => "Tell the user what you saw and suggest a layout; change nothing unless they agree. When each customer reads its own data (or must never see another's): one internal space for the business's own side; a shared base for what every customer has in common, its entities named for what they are (`Orders`, not `AcmeOrders`), with where a customer's tables are (its schema, dataset, catalog or database) written `{{customer_tables}}` in each binding's table, and declared once in the base's `ontology.yaml` with a `default:` that names no customer, as every pack does (`params: { customer_tables: { description: …, default: \"<customer_tables>\" } }`), so the base still validates alone; and one space per customer that builds on the base (`uses: [{ space: <base> }]` and its own `params: { customer_tables: … }` in its `ontology.yaml`), holding only that customer's bindings and specifics. Once they agree, send propose_patch `split_space {new_space, names: [{kind, name}]}` for a new space, or `move {names, to}` to one already there; each waits for a person. Never an add in one space and a delete in another. When the business reads them side by side and no customer reads its own: keep one space, and make each customer's table a kind of one shared entity (`extends`, each with its own source). When they are kinds already, ask the user whether that customer will read its own definitions: if so, `split_space` with `as_base: true` moves the shared entities into a new base that customer's space builds on, in one change, once what moves (with its guardrails, words, sources and tables) names no customer; if not, leave them. If they say these belong where they are (the business's own, a product, a team, or one space on purpose), leave them, and don't ask again in this conversation.".to_string(),
         "W101" if d.subject.as_ref().is_some_and(|s| s.kind == "entity") => format!("Say what one {} is: a `description:` in its file, or propose_patch `set_type_description {{type: {}, text}}`.", name, name),
@@ -3560,6 +3573,12 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
                 continue;
             }
         }
+        // two kinds of one parent, each on a table of its own (Meta's ads and Google's, both an AdDay): told apart on
+        // purpose, and what they share by meaning is the parent's (0.4.38)
+        let table = |t: &crate::schema::TypeDef| t.source.as_ref().map(|s| (s.connection.clone(), s.table.trim().to_lowercase())).filter(|(_, t)| !t.is_empty());
+        if a.parent.is_some() && a.parent == b.parent && matches!((table(a), table(b)), (Some(x), Some(y)) if x != y) {
+            continue;
+        }
         // (b) most of their own fields
         let (fa, fb) = (&own_fields[i], &own_fields[j]);
         if fa.len() >= 4 && fb.len() >= 4 {
@@ -3892,6 +3911,22 @@ fn file_of(ont: &Ontology, key: &Key) -> String {
         Key::Function(n) => ont.functions.get(n).map(|f| f.file.clone()).unwrap_or_default(),
         Key::Source(n) => ont.sources.get(n).map(|s| s.file.clone()).unwrap_or_default(),
     }
+}
+
+/// A space of these files, compiled (tests).
+#[cfg(test)]
+pub(crate) fn ontology_of(files: &[(&str, &str)]) -> Ontology {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = std::env::temp_dir().join(format!("lorefile-of-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&d);
+    for (rel, text) in files {
+        let p = d.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    let ont = Ontology::from_raw(crate::loader::load(&d).unwrap());
+    let _ = std::fs::remove_dir_all(&d);
+    ont
 }
 
 #[cfg(test)]

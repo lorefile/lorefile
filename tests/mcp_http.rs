@@ -680,12 +680,14 @@ fn a_core_token_on_an_all_server_is_offered_your_own_spaces_only() {
     let small = list(&token);
     assert_eq!(small.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["summary", "where_is", "constraints_for", "validate"]);
     for t in small.as_array().unwrap() {
-        assert_eq!(t["inputSchema"]["properties"]["space"]["enum"], serde_json::json!(["alpha", "beta"]), "{}", t);
+        assert!(t["inputSchema"]["properties"]["space"].get("enum").is_none(), "{}", t);
+        let says = t["inputSchema"]["properties"]["space"]["description"].as_str().unwrap();
+        assert!(says.contains("one of alpha, beta.") && !says.contains('@'), "{}", t);
     }
     let owner = list(AGENT);
     assert_eq!(owner[0]["name"], "spaces");
-    let ids = owner[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap();
-    assert!(ids.len() > 5 && ids.iter().any(|i| i == "@ecommerce"), "{:?}", ids);
+    let says = owner.as_array().unwrap().iter().find(|t| t["name"] == "summary").unwrap()["inputSchema"]["properties"]["space"]["description"].as_str().unwrap();
+    assert!(says.matches('@').count() > 5 && says.contains("@ecommerce"), "{}", says);
 }
 
 // ---------------- a token's spaces (#78) ----------------
@@ -705,7 +707,7 @@ fn three_spaces(port: u16) -> PathBuf {
 }
 
 #[test]
-fn a_listed_tokens_space_enum_holds_only_its_spaces_and_no_stream_opens_on_another() {
+fn a_listed_tokens_space_names_only_its_spaces_and_no_stream_opens_on_another() {
     let dir = three_spaces(7846);
     let out = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(["token", "add", "reports", "--level", "read", "--space", "acme-shop", "--space", "acme-blog", "--json", "--dir"]).arg(&dir).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -718,8 +720,8 @@ fn a_listed_tokens_space_enum_holds_only_its_spaces_and_no_stream_opens_on_anoth
         if t["name"] == "spaces" {
             continue;
         }
-        assert_eq!(t["inputSchema"]["properties"]["space"]["enum"], serde_json::json!(["acme-blog", "acme-shop"]), "{}", t["name"]);
-        assert!(!t["inputSchema"]["properties"]["space"]["description"].as_str().unwrap().contains("bolt-gym"), "{}", t);
+        let says = t["inputSchema"]["properties"]["space"]["description"].as_str().unwrap();
+        assert!(says.contains("one of acme-blog, acme-shop.") && !says.contains("bolt-gym"), "{}", t);
     }
     // the agent's own space-less resources and the connect text name its two only
     let sid = init_as(srv.port, "/mcp", &token);

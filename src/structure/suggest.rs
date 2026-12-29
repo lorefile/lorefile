@@ -31,6 +31,14 @@ pub struct Suggestion {
     /// A split whose new space is a shared base the old one builds on (0.4.32).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub as_base: bool,
+    /// A new space (`make_space`, 0.4.38): what it builds on, by id, the template it starts from, and whether it is to be
+    /// marked internal. `new_space` is its name and `space` is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds_on: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub template: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal: bool,
     /// The AI, as History names it.
     pub by: String,
     /// The person whose AI it is, when it has one: they see it.
@@ -43,6 +51,7 @@ impl Suggestion {
     /// "ChatGPT suggests: split client-globex into globex-eu with 12 definitions".
     pub fn words(&self) -> String {
         let what = match self.op.as_str() {
+            "make_space" => format!("make the space {}{}", self.new_space, if self.builds_on.is_empty() { String::new() } else { format!(", building on {}", self.builds_on.join(", ")) }),
             "merge_space" => format!("merge {} into {}", self.space, self.to),
             "split_space" if self.as_base => format!("split a shared base {} out of {} with {}, which {} then builds on", self.new_space, self.space, super::count(self.names.len(), "definition"), self.space),
             "split_space" => format!("split {} into {} with {}", self.space, self.new_space, super::count(self.names.len(), "definition")),
@@ -52,7 +61,7 @@ impl Suggestion {
     }
 
     pub fn json(&self) -> Json {
-        json!({ "id": self.id, "op": self.op, "space": self.space, "to": self.to, "new_space": self.new_space, "names": self.names.iter().map(|(k, n)| json!({ "kind": k, "name": n })).collect::<Vec<_>>(), "reason": self.reason, "by": self.by, "person": self.person, "at": self.at, "words": self.words() })
+        json!({ "id": self.id, "op": self.op, "space": self.space, "to": self.to, "new_space": self.new_space, "names": self.names.iter().map(|(k, n)| json!({ "kind": k, "name": n })).collect::<Vec<_>>(), "reason": self.reason, "by": self.by, "person": self.person, "at": self.at, "words": self.words(), "description": self.description, "builds_on": self.builds_on, "template": self.template, "internal": self.internal })
     }
 
     pub fn name(&self) -> String {

@@ -483,7 +483,7 @@ fn free(v: &View, taken: &[String], want: &str) -> String {
 /// Plan the files of a move: (the files at the new home, the files at the old home, each move's own file).
 /// `items` are (kind, name as written, file in `from`).
 #[allow(clippy::type_complexity)]
-fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> Result<(Vec<(String, Option<String>)>, Vec<(String, Vec<(String, String)>)>, HashMap<(String, String), String>), String> {
+fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How, joined: &[String]) -> Result<(Vec<(String, Option<String>)>, Vec<(String, Vec<(String, String)>)>, HashMap<(String, String), String>), String> {
     let mut to_files: Vec<(String, Option<String>)> = Vec::new();
     let mut at: HashMap<(String, String), String> = HashMap::new();
     let pending = |files: &Vec<(String, Option<String>)>| -> HashMap<String, String> {
@@ -516,6 +516,22 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
                 item_yaml = serde_yaml::from_str(&t).map_err(|e| e.to_string())?;
             }
             let shown = new_name.clone().unwrap_or_else(|| name.clone());
+            // the same entity is there: its rows are added to that one's, and the rest of it stays as it is there
+            if kind == "entity" && joined.contains(name) {
+                let (n, f) = find(&vt.ont, kind, name).ok_or_else(|| format!("{} has no entity {}", vt.id, name))?;
+                let before = to_files.iter().find(|(g, _)| *g == f).and_then(|(_, t)| t.clone()).or_else(|| vt.text(&f)).ok_or_else(|| format!("{} could not be read in {}", f, vt.id))?;
+                let rows: Vec<Yaml> = item_yaml.get("instances").and_then(|r| r.as_sequence()).cloned().unwrap_or_default();
+                let after = crate::patch::edit_item(&before, &f, list_key, id_key, &n, |m| {
+                    let mut all: Vec<Yaml> = m.get("instances").and_then(|v| v.as_sequence()).cloned().unwrap_or_default();
+                    all.extend(rows);
+                    m.insert(Yaml::String("instances".into()), Yaml::Sequence(all));
+                    Ok(())
+                })?;
+                to_files.retain(|(g, _)| *g != f);
+                to_files.push((f.clone(), Some(after)));
+                at.insert((kind.clone(), name.clone()), f);
+                continue;
+            }
             // "take theirs": the new home's own definition of the name, replaced where its file has it
             if how.replaces.contains(&(kind.clone(), name.clone())) {
                 if let Some((n, f)) = find(&vt.ont, kind, name).filter(|(_, f)| vt.ont.layer_of(f).is_none()) {
@@ -861,7 +877,7 @@ fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &
         let files: Vec<(String, Option<String>)> = p.steps.iter().filter(|s| s.space == v.id).flat_map(|s| s.files.clone()).collect();
         let after = if files.is_empty() { None } else { crate::edit::compile_many(&v.dir, &v.with(&files)).ok() };
         let after = after.as_ref().unwrap_or(&v.ont);
-        let coming: Vec<String> = p.moved.iter().filter(|m| m.kind == "entity" && m.to == v.id).map(|m| m.renamed.clone().unwrap_or_else(|| m.name.clone())).collect();
+        let coming: Vec<String> = p.moved.iter().filter(|m| m.kind == "entity" && m.to == v.id && !m.joined).map(|m| m.renamed.clone().unwrap_or_else(|| m.name.clone())).collect();
         let leaving: Vec<&Move> = p.moved.iter().filter(|m| m.kind == "entity" && m.from == v.id).collect();
         let stub = |n: &str| leaving.iter().any(|m| m.stub && m.name == n);
         let mine = |o: &Ontology, f: &String| o.layer_of(f).is_none();
@@ -932,6 +948,8 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     // each definition: found, this space's own, not kept in private/, private only for a caller who may see it
     let private = crate::private::PrivateSet::of(&vf.ont);
     let mut found: Vec<(String, String, String)> = Vec::new();
+    // entities whose rows go into the one of their name at the new home (0.4.38)
+    let mut joined: Vec<String> = Vec::new();
     for (k, n) in items {
         let &(kind, ..) = kind_of(k)?;
         let (name, file) = find(&vf.ont, kind, n).ok_or_else(|| format!("{} has no {} `{}` (nothing was written)", from, kind_words(kind), n.trim()))?;
@@ -951,7 +969,12 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         if !how.replaces.contains(&(kind.to_string(), name.clone())) {
             if let Some((there, f)) = find(&vt.ont, kind, &at_home) {
                 let whose = vt.ont.layer_of(&f).map(|b| format!(" (from {})", b)).unwrap_or_default();
-                return Err(format!("{} has {} {} already{}: rename one first, or merge the spaces and choose (nothing was written)", to, a_kind(kind), there, whose));
+                // the same entity is kept there: its rows go into it, and nothing is described twice (0.4.38)
+                let why = if kind == "entity" && !how.merge && !how.as_base { crate::advice::rows_may_join(&vf.ont, &vt.ont, &name, who.private) } else { Err(String::new()) };
+                match why {
+                    Ok(()) => joined.push(name.clone()),
+                    Err(why) => return Err(format!("{} has {} {} already{}{}: rename one first, or merge the spaces and choose (nothing was written)", to, a_kind(kind), there, whose, if why.is_empty() { why } else { format!(", and its rows can't go into that one ({})", why) })),
+                }
             }
         }
         found.push((kind.to_string(), name, file));
@@ -999,7 +1022,7 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     }
     let id = super::new_id("m");
     let base = vf.repo.head()?;
-    let (mut to_files, by_file, at) = plan(vf, vt, &found, how)?;
+    let (mut to_files, by_file, at) = plan(vf, vt, &found, how, &joined)?;
     // keep both, renamed: what this merge moved before follows the new name, in the same save (so taking the choice
     // back takes this back too)
     if how.merge && !how.renames.is_empty() {
@@ -1049,7 +1072,7 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let mut area_of: HashMap<String, String> = HashMap::new();
     let sep = crate::schema::AREA_SEP;
     let mut by_area: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
-    for (k, n, _) in found.iter().filter(|(k, ..)| k == "entity") {
+    for (k, n, _) in found.iter().filter(|(k, n, _)| k == "entity" && !joined.contains(n)) {
         let Some(path) = vf.ont.domain_of(n).filter(|a| !a.trim().is_empty()) else { continue };
         let (top, sub) = match path.split_once(sep) {
             Some((t, s)) => (t.to_string(), Some(s.to_string())),
@@ -1390,7 +1413,8 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
             with: with.get(&(k.clone(), n.clone())).cloned(),
             copied: if i == 0 { copied.clone() } else { Vec::new() },
             area: if k == "entity" { area_of.get(n).cloned() } else { None },
-            checked: vf.ont.grade_of(trust_kind(k), n).grade == Some(crate::schema::Grade::Checked),
+            checked: !(k == "entity" && joined.contains(n)) && vf.ont.grade_of(trust_kind(k), n).grade == Some(crate::schema::Grade::Checked),
+            joined: k == "entity" && joined.contains(n),
         })
         .collect();
     let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as {}, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, if stubs.len() == 1 { "a retired stub" } else { "retired stubs" }, if stubs.len() == 1 { "it" } else { "them" }) };
@@ -1417,7 +1441,8 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
-    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() });
+    let join_words = if joined.is_empty() { String::new() } else { format!("; {} had {} already, so {} rows went into {}", to, joined.join(", "), if joined.len() == 1 { "its" } else { "their" }, if joined.len() == 1 { "that one" } else { "those" }) };
+    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, join_words, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() });
     Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
 }
 

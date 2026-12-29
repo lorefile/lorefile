@@ -834,7 +834,13 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
     let step = |e: &history::Entry| -> Json {
         let (files, n) = rel(&e.files);
         let said = without_count(e.subject.strip_prefix("An agent learned: ").unwrap_or(&e.subject));
-        json!({ "hash": e.id, "short": e.short, "author": e.author, "who": who_words(&e.author), "at": e.at, "message": said, "files": files, "files_total": n })
+        let mut j = json!({ "hash": e.id, "short": e.short, "author": e.author, "who": who_words(&e.author), "at": e.at, "message": said, "files": files, "files_total": n });
+        // the save's own title (0.4.36), which heads its step (0.4.38)
+        let title = crate::mine::Said::read(&e.body).title;
+        if !title.is_empty() {
+            j["title"] = json!(title);
+        }
+        j
     };
     // a lane's own changes between where it started and its tip, newest first, and how many there are
     let steps = |base: &str, tip: &str| -> Result<(Vec<Json>, usize), String> {

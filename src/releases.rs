@@ -338,15 +338,35 @@ fn cap(s: &str) -> String {
 /// file the release holds, and "gone" for every other YAML file the loader would read here, `private/`
 /// included (it never enters history).
 pub fn files_at(repo: &Repo, r: &Release, dir: &Path) -> Result<Overrides, String> {
-    let all = history::plain_files(history::current(), &repo.top, &r.commit)?;
+    files_of(repo, &r.commit, dir)
+}
+
+/// `files_at`, for any change of the space's history.
+fn files_of(repo: &Repo, commit: &str, dir: &Path) -> Result<Overrides, String> {
+    let all = history::plain_files(history::current(), &repo.top, commit)?;
     let rels: Vec<String> = all.iter().filter_map(|p| repo.rel(p)).filter(|rel| crate::edit::loader_reads(rel) && !crate::private::under_private(rel)).collect();
-    let texts = repo.read(&r.commit, &rels)?;
+    let texts = repo.read(commit, &rels)?;
     let mut ov: Overrides = texts.into_iter().filter_map(|(f, t)| t.map(|t| (f, Some(t)))).collect();
     for f in crate::edit::disk_yaml(dir) {
         let f = f.replace('\\', "/");
         ov.entry(f).or_insert(None);
     }
     Ok(ov)
+}
+
+/// What one change in History did, as the list a person reads (0.4.38, `changelist`): the space as it was just before it
+/// against just after. `Err` when either no longer loads with this Lorefile: the page then keeps the change's sentence.
+pub fn changes_in(main: &crate::spaces::Loaded, repo: &Repo, hash: &str) -> Result<serde_json::Value, String> {
+    let (at, before) = crate::edit::commit_and_before(&main.dir, hash)?;
+    let gone = || crate::edit::disk_yaml(&main.dir).into_iter().map(|f| (f.replace('\\', "/"), None)).collect::<Overrides>();
+    let read = |c: &str| files_of(repo, c, &main.dir);
+    let (was, is) = (before.as_deref().map(read).unwrap_or_else(|| Ok(gone()))?, read(&at)?);
+    let compile = |ov: &Overrides| crate::edit::check_many(&main.dir, ov).map(|(o, _)| o).map_err(|_| "that change no longer loads with this Lorefile".to_string());
+    let after = compile(&is)?;
+    // the first change of a space: everything in it is new
+    let was = if was.values().all(Option::is_none) { compile(&[("ontology.yaml".to_string(), is.get("ontology.yaml").cloned().flatten())].into_iter().chain(was).collect())? } else { compile(&was)? };
+    let changes = crate::review::compare_whole(&was, &after);
+    Ok(serde_json::json!({ "hash": at, "changelist": crate::changelist::of(&was, &after, &changes, None, None, crate::changelist::PAGE) }))
 }
 
 /// The releases kept read, by (space folder, marker commit, main's private print): a release never changes, but

@@ -237,6 +237,12 @@ pub struct Outcome {
     /// it changes say (`parent_says`) and the rules elsewhere about the fields it writes about (`see_also`). Said in the
     /// answer, never warned.
     pub clash: crate::clash::Said,
+    /// What this save changes, as a list a person can read (0.4.38, `changelist::of`): the answer's `changelist`, and
+    /// `show_user`, the same in Markdown. `null` when nothing is worked out.
+    pub changelist: Json,
+    /// What is worth doing next in this space (0.4.38, `advice::after_save`): three at most, each with why, what to ask
+    /// the person and what to send.
+    pub next_steps: Vec<Json>,
 }
 
 /// How many of a save's `stops_more` its answer lists: the rest are counted on one more line.
@@ -392,7 +398,7 @@ impl Outcome {
     /// Moves the warnings that were there before and are about what this change touched from
     /// `diagnostics` to `still_open` (0.4.15): what the change adds stays where it was.
     pub fn split_still_open(&mut self, before: &Report, touched: &Touched) {
-        let had = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
+        let had = |d: &Diag| before.diags.iter().any(|b| crate::validate::same(b, d));
         let (mut open, rest): (Vec<Diag>, Vec<Diag>) = std::mem::take(&mut self.diagnostics).into_iter().partition(|d| d.level == Level::Warning && crate::validate::agent_fixes(d) && had(d) && touched.has(d));
         open.sort_by(|a, b| a.code.cmp(b.code));
         // one already there about a definition in the same file it didn't touch is not what it adds: it is
@@ -436,6 +442,15 @@ impl Outcome {
         // experimental): only when there is any
         if self.ok {
             self.clash.put(&mut j);
+            // what it changes as a list, for the card, the page and an app with neither, and what is worth doing next
+            // (0.4.38, experimental)
+            if !self.changelist.is_null() {
+                j["changelist"] = crate::changelist::with_to_fix(&self.changelist, self.diagnostics.iter());
+                j["show_user"] = json!(crate::changelist::markdown(&j["changelist"]));
+            }
+            if !self.next_steps.is_empty() {
+                j["next_steps"] = json!(self.next_steps);
+            }
         }
         // what a chat card draws (0.4.20): every value of it is here, in the text
         if let (Some(n), true) = (self.warnings_after, self.ok) {
@@ -992,7 +1007,7 @@ pub fn apply_files(root: &Path, cfg: EditConfig, before: &Report, files: &[(Stri
         }
         None => after,
     };
-    let existed = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    let existed = |d: &Diag| before.diags.iter().any(|b| crate::validate::same(b, d) && b.file == d.file);
     out.diagnostics = after.diags.iter().filter(|d| rels.contains(&d.file) || !existed(d)).cloned().collect();
     out.diagnostics.sort_by_key(|d| if d.level == Level::Error { 0 } else { 1 });
     out.fixes = fixed_codes(before, &after);
@@ -1180,7 +1195,7 @@ fn apply_draft_in(root: &Path, cfg: EditConfig, repo: &crate::branch::Repo, id: 
         }
         None => after,
     };
-    let was = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    let was = |d: &Diag| before.diags.iter().any(|b| crate::validate::same(b, d) && b.file == d.file);
     out.diagnostics = after.diags.iter().filter(|d| rels.contains(&d.file) || !was(d)).cloned().collect();
     out.diagnostics.sort_by_key(|d| if d.level == Level::Error { 0 } else { 1 });
     out.fixes = fixed_codes(before, &after);
@@ -1396,7 +1411,7 @@ fn message(note: &Note, fallback: &str) -> String {
 /// empty space's "no types yet", a broken file you have not touched) is not
 /// this change's fault and must not stop it; it stays visible in the footer.
 pub fn relevant(before: &Report, after: &Report, rel: &str) -> Vec<Diag> {
-    let existed = |d: &Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    let existed = |d: &Diag| before.diags.iter().any(|b| crate::validate::same(b, d) && b.file == d.file);
     let mut out: Vec<Diag> = after
         .diags
         .iter()
@@ -3519,6 +3534,11 @@ pub fn git_log(root: &Path, limit: usize, file: Option<&str>) -> Result<Json, St
         if c["kind"] != "agent" && e.committer != e.author && e.author.contains(" via ") && e.committer.contains(" via ") && Who::of(&e.committer) == Who::Person {
             c["accepted_by"] = json!(trust::who_said(&e.committer));
         }
+        // the save's own title (0.4.36), which heads its row (0.4.38)
+        let title = crate::mine::Said::read(&e.body).title;
+        if !title.is_empty() {
+            c["title"] = json!(title);
+        }
         // a merge says which branch it brought in: "Merged proposals/p-…", "Merged drafts/vinay"
         if e.parents.len() > 1 {
             if let Some(b) = crate::branch::merged_line(&e.body) {
@@ -3621,6 +3641,14 @@ pub fn git_show_page(root: &Path, hash: &str, offset: usize, file: Option<&str>)
     j["next"] = if offset + SHOW_FILES < listed.len() { json!(offset + SHOW_FILES) } else { Json::Null };
     j["files"] = json!(rows);
     Ok(j)
+}
+
+/// A change of this space's history by its id, and the one before it on its line (`None`: it is the first).
+pub(crate) fn commit_and_before(root: &Path, hash: &str) -> Result<(String, Option<String>), String> {
+    let repo = git_root(root).map_err(|e| root_error(e, silent_read))?.ok_or_else(|| "this space has no history yet".to_string())?;
+    let full = resolve_commit(&repo, hash, How::Asked)?;
+    let meta = history::current().log(&repo, &LogAsk { rev: &full, limit: Some(1), ..Default::default() }, How::Asked).map_err(|e| if is_silent(&e) { silent_read() } else { e })?;
+    Ok((full, meta.into_iter().next().and_then(|m| m.parents.into_iter().next())))
 }
 
 /// Three-way merge of one file: `ours` with the change from `base` to `theirs` laid on top

@@ -5931,6 +5931,7 @@ impl McpSession {
             // access per space is the server's: a session holds no person
             roles: None,
             customer: false,
+            about: crate::mcp::AboutSpaces::none(),
         }
     }
 
