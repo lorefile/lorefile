@@ -153,9 +153,10 @@ New space is always in view. At phone width it takes the width of the screen.
 
 An entity with no table of its own whose fields **and rows** list systems and tables is asked about at save time and
 listed on the page. It takes evidence, not one word: a field named for where data lives (`connection`, `dataset`,
-`system`, `destination`) that holds a data store or a table, **and** a second sign that agrees (another such field, or an
-entity named as a list of sources). A shipment's warehouse, a flight's connection, a restaurant's table and a supplier who
-uses SAP stay quiet, and so does an entity bound to a real table. When only one sign is there, it says nothing.
+`system`, `destination`) that holds a data store or a table, **and** a second sign that agrees (another such field). An
+entity whose *name* says it is a list of sources (`SourceSystem`) needs one field, of any name. A shipment's warehouse, a
+flight's connection, a restaurant's table and a supplier who uses SAP stay quiet, and so does an entity bound to a real
+table. When only one sign is there, it says nothing.
 
 It says what to send instead, using only what the rows say:
 
@@ -197,30 +198,33 @@ space has already.
 | several | which of them, by name, and no place filled in |
 | none | which space keeps them, and no name at all |
 
-It is asked when the space is known to be a customer's, or when its id says `client` or `customer` and it builds on a base
-that others build on too. That word is good for a question, never for an answer, and a department ("customer-care") hears
-nothing.
+It is asked when the space is known to be a customer's, or when its id says `client` or `customer` and it builds on a base,
+or one of the spaces is known to be the business's own. That word is good for a question, never for an answer, and a
+department ("customer-care") on its own hears nothing.
 
-**Into a customer's space**, from the business's own or another customer's: an entity's table, source or name carries a word
-that only that customer's space has (`globex_orders` beside `client-globex`), and that space is known to be a customer's. A
-word is counted over every space the caller opens. Never into a space others build on, and never when the table carries this
-space's own word too.
+**The entity is there already.** A move never puts rows into it, and nothing here compares two rows to say whether they are
+the same thing: two people may both be `sarah`, two projects both `website`. The step says "acme-internal has Contact
+already. Shall I add these there?" and its call only reads that entity. After a yes the AI adds the rows as an ordinary
+save, told in fixed words: read that entity, its keys and what its rows name, first; use keys nobody uses there and never
+write over a row; when a row names something whose key means another thing there, add that thing under a key of its own
+(`globex-website`) and point the row at it; then say what stays here, and offer to take it out of use.
 
-Said as a next step, with the entity that is there already ("Contact is in acme-internal already: add a row there"), the
-exact `move`, and one button on the page. An entity that is in the better space already takes the rows: the move adds them to it when
-both tell rows apart the same way and nothing changes meaning. It is refused, saying what to settle first, when a field
-is missing there or differs in type, unit, format or allowed values, when a number, a date or a list is described in
-another way, when a row names another thing (by a link, or a field that holds its key) that is not there or is not the same
-one, and when the entity they leave has decisions, open questions, links, guardrails, metrics or anything else of its own
-that the other lacks. No write is offered beside a refusal. Only the entity's and its text fields' descriptions and the area
-may differ: the new home keeps its own, and that is said before the move, in its answer and at Publish. A private field there
-sounds the same as a missing one. When main changes the entity after a branch put its rows elsewhere, Publish waits for a
-choice: main's (by the same rule), or the branch's, naming what is left behind; one choice for each space the rows came from.
-When main gets an entity or a row of the same name at the new home, Update my branch and Publish hold until the move is undone.
-Undo is worked out in every space before anything is written: everything goes back, or nothing does. A thing moved twice before
-Publish goes to `main` in its last home alone. What stays behind for a link keeps its fields and no row. Nothing moves without a
-person's yes, and nothing is lost unsaid. Which space is *marked* internal is told only to the workspace's owner; an Editor
-gets the question without it.
+**The entity isn't there, and names one that both spaces have as their own** (CallNote names Project): the step asks whether
+they are the same ones, and offers no button; if they are not, this space's own go there first under keys nobody uses. The move itself is never refused for it and no row is read. Its preview, its
+answer, the card and Publish say "CallNote names Project, and acme-internal has a Project of its own: these rows will name
+the ones there", by the entities' names alone, and only to somebody who may see that entity and the field that names it.
+
+**Into a customer's space: never.** No step offers to put something where a customer reads it. An entity's table that carries
+a word only another customer's space has (`globex_orders` in `client-initech`) is asked about, with no place offered, and only
+in a space known to be a customer's. In the business's own space, or one marked internal, nothing is said: its tables about a
+customer are its own (what the team's hours on them cost).
+
+**A move of an entity whose name the new home has** is refused, by anybody: rename one, merge the spaces and choose, or write
+the rows there as a normal save. The refusal names no row, key or value. When main gets an entity of the same name at the new
+home after the move, Update my branch and Publish hold until the move is undone. Undo is worked out in every space before
+anything is written: everything goes back, or nothing does. A thing moved twice before Publish goes to `main` in its last home
+alone. What stays behind for a link keeps its fields and no row. Nothing moves without a person's yes, and nothing is lost
+unsaid. Which space is *marked* internal is told only to the workspace's owner; an Editor gets the question without it.
 
 ## 8. Ask first, then keep recommending
 
@@ -243,7 +247,7 @@ tidying.
 
 | Step | When |
 | --- | --- |
-| `belongs_elsewhere`, `customer_elsewhere` | item 7, each way |
+| `belongs_elsewhere`, `customer_elsewhere` | item 7: our notes in a customer's space, one customer's table in another's |
 | `mark_internal` | a space is said to be the business's own and isn't marked (the owner only) |
 | `keep_inside` | they said what must stay with the team, and the business's own space says nothing of this customer |
 | `ask_first` | nobody said what a new space is for |
