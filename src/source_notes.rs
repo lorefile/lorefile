@@ -3,10 +3,11 @@
 //! the dataset as text. The space then has no source at all, nothing can be connected, and no check says so. The same
 //! facts belong in sources (`add_source`) and bindings (`set_source`), which every other part of Lorefile reads.
 //!
-//! It takes two signs. The entity's own name or description says it is a list of sources (`SourceAudit`, "Where the
-//! client's data lives"); and in one of its rows two fields named for where data lives (`system`, `dataset`, `table`…)
-//! hold something, one of them a data store, a table or a connected system. Ordinary rows name systems for a hundred
-//! reasons (a service's database, an exhibit, a control), so nothing else speaks: when it can't tell, it is silent.
+//! It takes two signs. The entity's own name says it is a list of sources (`SourceAudit`), and any field of one of its rows
+//! names a data store or writes out a table. Or its description says so ("Where the client's data lives"), and in one of
+//! its rows two fields named for where data lives (`system`, `dataset`, `table`…) hold something, one of them a data
+//! store, a table or a connected system. Ordinary rows name systems for a hundred reasons (a service's database, an
+//! exhibit, a control), so nothing else speaks: when it can't tell, it is silent.
 //!
 //! Also here, for the steps after a save (`advice`): the systems a text names (`systems_in`) and the tables it writes
 //! out (`tables_named`). Neither ever makes a name of an ordinary word.
@@ -463,9 +464,9 @@ const LISTED: &[&str] = &["source", "system", "connection", "connector", "table"
 const LISTS: &[&str] = &["audit", "inventory", "catalog", "catalogue", "list", "map", "mapping", "register", "registry", "overview", "index", "landscape"];
 
 /// Whether an entity says it is a list of sources: by its name (`SourceAudit`, `DataInventory`, `Systems`,
-/// `WhereDataLives`), or by the first sentence of its description ("Where the client's data lives", "A list of the
-/// connections we use").
-fn lists_sources(t: &TypeDef) -> bool {
+/// `WhereDataLives`: `Some(true)`), or by the first sentence of its description ("Where the client's data lives", "A list
+/// of the connections we use": `Some(false)`).
+fn lists_sources(t: &TypeDef) -> Option<bool> {
     let pair = |a: &str, b: &str| match a {
         "source" | "data" | "dataset" | "connection" | "connector" | "mcp" => LISTS.contains(&b) || matches!(b, "source" | "location" | "connection" | "connector" | "system" | "note" | "setup"),
         "system" | "integration" | "database" | "table" | "storage" => LISTS.contains(&b) || (b == "location" || b == "note") && a != "system",
@@ -480,18 +481,18 @@ fn lists_sources(t: &TypeDef) -> bool {
     }
     let alone = |w: &str| matches!(w, "source" | "datasource" | "connection") || (t.name.ends_with('s') && LISTED.contains(&w));
     if ends(&name) || (name.len() > 1 && name[0] == "where") || matches!(name.as_slice(), [w] if alone(w)) {
-        return true;
+        return Some(true);
     }
     let first = t.description.split(['.', ':', ';', '\n']).next().unwrap_or_default();
     let said: Vec<String> = words(first).into_iter().filter(|w| !matches!(w.as_str(), "a" | "an" | "the" | "one" | "each" | "every" | "our" | "their" | "this" | "all" | "s")).take(10).collect();
     // "Where Globex's data lives"
     if said.first().is_some_and(|w| w == "where") {
-        return said.iter().any(|w| matches!(w.as_str(), "data" | "number" | "table"));
+        return said.iter().any(|w| matches!(w.as_str(), "data" | "number" | "table")).then_some(false);
     }
     // what it is, before anything is said about it: "Data source the client uses", never "Pipeline that loads a data source"
     let about = said.iter().position(|w| matches!(w.as_str(), "that" | "which" | "where" | "of" | "from" | "to" | "in" | "into" | "for" | "with" | "by" | "between" | "on" | "at" | "we" | "they" | "who" | "whose" | "is" | "are")).unwrap_or(said.len());
     let list_of = said[..about].last().is_some_and(|w| LISTS.contains(&w.as_str())) && said.get(about).is_some_and(|w| w == "of") && LISTED.iter().any(|w| first.to_lowercase().contains(&format!("{}s", w)));
-    ends(&said[..about]) || list_of
+    (ends(&said[..about]) || list_of).then_some(false)
 }
 
 fn texts(v: &serde_yaml::Value, out: &mut Vec<String>) {
@@ -556,7 +557,7 @@ fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note
     // a personal or restricted field's value is quoted nowhere
     let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
     let fields: Vec<(&String, Says)> = t.local_properties().filter(|(f, _)| !masked.contains(&f.to_lowercase())).filter_map(|(f, _)| says(f).map(|s| (f, s))).collect();
-    if !t.instances.is_empty() && fields.len() > 1 && lists_sources(t) {
+    if let Some(named) = (!t.instances.is_empty()).then(|| lists_sources(t)).flatten() {
         let held = |row: &indexmap::IndexMap<String, serde_yaml::Value>| -> Vec<(String, Says, String)> {
             let mut out = Vec::new();
             for (f, s) in &fields {
@@ -566,7 +567,15 @@ fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note
             }
             out
         };
-        if t.instances.iter().take(ROWS).any(|row| row_says(&held(row))) {
+        // in a list known by its name, one field that names a data store or writes out a table is enough (0.4.38 reviews)
+        let one = |row: &indexmap::IndexMap<String, serde_yaml::Value>| {
+            row.iter().filter(|(f, _)| !masked.contains(&f.to_lowercase()) && f.as_str() != "decided").any(|(_, v)| {
+                let mut said = Vec::new();
+                texts(v, &mut said);
+                said.iter().any(|v| !stores_in(v).is_empty() || !tables_in_row(v).is_empty())
+            })
+        };
+        if t.instances.iter().take(ROWS).any(|row| row_says(&held(row)) || named && one(row)) {
             let push = |list: &mut Vec<String>, x: String| if !list.iter().any(|y| y.eq_ignore_ascii_case(&x)) { list.push(x) };
             let mut apps: Vec<(String, &'static str)> = Vec::new();
             for row in &t.instances {
@@ -871,7 +880,7 @@ mod tests {
     }
 
     /// The reviewers' real notes of where data lives: the ones it says, with what it reads in each, and the ones it leaves
-    /// alone on purpose (nothing says it is a list of sources, or only one field says where).
+    /// alone on purpose (nothing says it is a list of sources, or nothing in it says where data lives).
     #[test]
     fn real_lists_of_sources_are_caught_whatever_the_system() {
         for (entity, row, stores, tables, places) in [
@@ -890,6 +899,10 @@ mod tests {
             ("DataSource", &[("id", "a"), ("system", "Azure Synapse"), ("table", "dbo.WorkOrders")], &["synapse"], &["dbo.WorkOrders"], &[]),
             ("DataMap", &[("id", "a"), ("table", "dbo.WorkOrders"), ("database", "MES")], &[], &["dbo.WorkOrders"], &["MES"]),
             ("DataCatalog", &[("id", "a"), ("warehouse", "ClickHouse"), ("tables", "events")], &["clickhouse"], &["events"], &[]),
+            // a list by its name: one field is enough, whatever it is called
+            ("SourceSystem", &[("id", "a"), ("system", "BigQuery"), ("name", "the warehouse")], &["bigquery"], &[], &[]),
+            ("SourceAudit", &[("id", "a"), ("connected", "Meta Ads and Shopify in BigQuery"), ("missing", "Klaviyo")], &["bigquery"], &[], &[]),
+            ("SourceMap", &[("id", "a"), ("metric", "Revenue"), ("read_from", "globex_dw.orders")], &[], &["globex_dw.orders"], &[]),
         ] {
             let n = one(entity, row);
             assert_eq!(n.len(), 1, "{} says nothing", entity);
@@ -902,7 +915,9 @@ mod tests {
             ("IntegrationStatus", &[("id", "a"), ("connected", "Shopify and Meta Ads into BigQuery"), ("not_connected", "Klaviyo")]),
             ("ClinicData", &[("id", "a"), ("system", "MongoDB Atlas"), ("collection", "visits")]),
             ("TechStack", &[("id", "a"), ("warehouse", "BigQuery"), ("dataset", "globex_dw")]),
-            ("SourceSystem", &[("id", "a"), ("system", "BigQuery"), ("name", "the warehouse")]),
+            // its name says it is a list, and nothing in it names a data store or a table
+            ("SourceSystem", &[("id", "a"), ("system", "Shopify"), ("name", "the shop")]),
+            ("DataMap", &[("id", "a"), ("region", "North"), ("notes", "Drawn by hand")]),
         ] {
             assert!(one(entity, row).is_empty(), "{}", entity);
         }
