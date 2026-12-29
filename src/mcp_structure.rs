@@ -76,6 +76,7 @@ impl Hub<'_> {
         let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.roles.as_ref().and_then(|r| r.person.clone()));
         // checked now, as the page's preview checks it (S14): against main and the person's branch when there is one;
         // one that can't work says what it needs, and nothing is kept
+        let mut look = String::new();
         if op == "move" {
             let records = crate::structure::records::Folder::new(&root);
             let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
@@ -84,8 +85,9 @@ impl Hub<'_> {
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
             let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
-            if let Err(e) = crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
-                return Server::text(cant_go("move", &self.shown_to(&loaded, args, &e)), true);
+            match crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
+                Ok(p) => look = p.cautions.iter().map(|c| format!(" {}. Tell the user.", c)).collect(),
+                Err(e) => return Server::text(cant_go("move", &self.shown_to(&loaded, args, &e)), true),
             }
         }
         // a split too (0.4.31): planned into a blank space that is never made, as accepting it would
@@ -128,7 +130,7 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys.", s.space, s.new_space, s.new_space) } else { String::new() }),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys.", s.space, s.new_space, s.new_space) } else { String::new() }, look),
         });
         Server::text(Server::pretty(&answer), false)
     }

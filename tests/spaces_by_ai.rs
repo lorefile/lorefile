@@ -355,10 +355,11 @@ fn a_list_of_sources_saved_as_a_note_is_told_to_be_sources() {
 }
 
 /// Item 7: a contact in a client's space, where the team's own keeps contacts already (somebody who decides said which is
-/// which). The step names it, one call moves it (kept for a person), and the page's Move puts its row in the entity that is
-/// there, on the mover's branch.
+/// which). Nothing is moved into that one: the step's call reads it, and says how the AI adds the row there itself, under a
+/// key of its own. An approval, which acme-internal has none of, is moved: kept for a person by the AI's call, and done by
+/// the page's button.
 #[test]
-fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
+fn a_contact_in_a_clients_space_is_added_to_the_internal_ones_by_the_ai() {
     if !has_git() {
         return;
     }
@@ -367,42 +368,48 @@ fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
     let gpt = a.priya.chatgpt();
     says(&a.priya, "acme-internal", json!({ "purpose": OURS }));
     says(&a.priya, "client-globex", json!({ "readers": "Both" }));
-    says(&a.priya, "client-initech", json!({ "purpose": "One customer's data and numbers; Initech, a shop" }));
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "Who we talk to", "ops": [
         { "op": "add_type", "name": "Contact", "description": "Somebody at Globex.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." }, "role": { "type": "string", "description": "Their job." } } },
-        { "op": "set_row", "type": "Contact", "key": "gx-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } } ] }));
+        { "op": "set_row", "type": "Contact", "key": "in-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } } ] }));
     let st = step(&s, "belongs_elsewhere:Contact");
-    assert_eq!((st["title"].as_str(), st["ask"].as_str()), (Some("Move Contact to acme-internal"), Some("Contact looks like your team's own notes. Shall I move it to acme-internal?")), "{:#}", st);
-    assert_eq!((st["call"]["args"]["op"].as_str(), st["call"]["args"]["to"].as_str()), (Some("move"), Some("acme-internal")), "{:#}", st);
-    // the owner decides who hears a space is internal: Priya's AI is not told that word
-    assert!(!st["why"].as_str().unwrap().contains("is internal"), "{:#}", st);
-    // the call as given: it waits for a person, and nothing moved
+    assert_eq!((st["title"].as_str(), st["ask"].as_str()), (Some("Add the rows of Contact to acme-internal"), Some("Contact looks like your team's own notes. acme-internal has Contact already. Shall I add these there?")), "{:#}", st);
+    let why = st["why"].as_str().unwrap();
+    for words in ["keys nobody uses there (never write over a row)", "two projects both keyed `website`, one Globex's and one Initech's", "add that thing under a key of its own (`globex-website`)", "say what stays in this space, and offer to take it out of use here"] {
+        assert!(why.contains(words), "{}: {}", words, why);
+    }
+    // the owner decides who hears a space is internal: Priya's AI is not told that word; nor any row of either space
+    assert!(["is internal", "in-1", "Maya", "Peter"].iter().all(|x| !why.contains(x)), "{:#}", st);
+    // the call reads the one there, and `instances` the keys in use; the row goes in under another, and the old one is
+    // taken out of use
+    assert_eq!(st["call"], json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } }), "{:#}", st);
+    assert!(!call(addr, &gpt, "describe", st["call"]["args"].clone()).1);
+    assert!(why.contains("`instances` for the keys in use") && call(addr, &gpt, "instances", json!({ "space": "acme-internal", "type": "Contact" })).0.contains("in-1"));
+    let no = call(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "op": "move", "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal", "reason": "Ours" }));
+    assert!(no.1 && no.0.contains("or write its rows there as a normal save") && !no.0.contains("in-1"), "{}", no.0);
+    save(addr, &gpt, "propose_patch", json!({ "space": "acme-internal", "reason": "Who we talk to at Globex", "op": "set_row", "type": "Contact", "key": "globex-in-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } }));
+    let there = git(&a.dir.join("acme-internal"), &["show", "drafts/priya:types/contact.yaml"]);
+    assert!(there.contains("Peter G") && there.contains("globex-in-1"), "{}", there);
+    save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "Kept in our own space", "op": "set_retired", "kind": "entity", "name": "Contact", "since": "2026-12-29", "why": "Kept in acme-internal" }));
+    assert!(!a.priya.get("/s/client-globex/api/next-steps").to_string().contains("belongs_elsewhere:Contact"));
+    // nothing like it there: a move
+    let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "What they said yes to", "ops": [
+        { "op": "add_type", "name": "Approval", "description": "One yes to one budget.", "properties": { "approval_id": { "type": "string", "key": true, "description": "Its number." }, "by_whom": { "type": "string", "description": "Who said yes." } } },
+        { "op": "set_row", "type": "Approval", "key": "ap-1", "set": { "by_whom": "Maya Ortiz" } } ] }));
+    let st = step(&s, "belongs_elsewhere:Approval");
+    assert_eq!((st["title"].as_str(), st["call"]["args"]["op"].as_str(), st["call"]["args"]["to"].as_str()), (Some("Move Approval to acme-internal"), Some("move"), Some("acme-internal")), "{:#}", st);
     let q = save(addr, &gpt, "propose_patch", st["call"]["args"].clone());
     assert!(q["suggested"].is_string(), "{:#}", q);
-    assert!(!git(&a.dir.join("acme-internal"), &["branch", "--list"]).contains("drafts/"), "nothing moved without a person");
-    // the page: the same step, with the button that does it
-    let page = a.priya.get("/s/client-globex/api/next-steps");
-    let does = page["steps"].as_array().unwrap().iter().find(|x| x["id"] == "belongs_elsewhere:Contact").unwrap_or_else(|| panic!("{:#}", page))["do"].clone();
+    let kept = |space: &str| git(&a.dir.join(space), &["ls-tree", "-r", "--name-only", "drafts/priya"]).contains("approval");
+    assert_eq!((kept("client-globex"), kept("acme-internal")), (true, false), "nothing moved without a person");
+    // (the page looks at the branches again every five seconds)
+    let on_page = || a.priya.get("/s/client-globex/api/next-steps")["steps"].as_array().unwrap().iter().find(|x| x["id"] == "belongs_elsewhere:Approval").cloned();
+    until("the page has the step", || on_page().is_some());
+    let does = on_page().unwrap()["do"].clone();
     assert_eq!(does["post"]["path"], "/api/structure/move", "{:#}", does);
-    let said = a.priya.ok(&format!("/s/client-globex{}", does["post"]["path"].as_str().unwrap()), does["post"]["body"].clone());
-    assert!(said.to_string().contains("had Contact already, so its rows went into that one"), "{:#}", said);
-    let there = git(&a.dir.join("acme-internal"), &["show", "drafts/priya:types/contact.yaml"]);
-    assert!(there.contains("Peter G") && there.contains("Maya Ortiz") && there.contains("Somebody at a client") && !there.contains("mood"), "{}", there);
-    let here = git(&a.dir.join("client-globex"), &["ls-tree", "-r", "--name-only", "drafts/priya"]);
-    assert!(!here.contains("contact"), "taken out here: {}", here);
-    assert!(git(&a.dir.join("acme-internal"), &["show", "main:types/contact.yaml"]).lines().all(|l| !l.contains("Maya")), "main waits for Publish");
+    a.priya.ok(&format!("/s/client-globex{}", does["post"]["path"].as_str().unwrap()), does["post"]["body"].clone());
+    assert_eq!((kept("client-globex"), kept("acme-internal")), (false, true));
     a.priya.ok("/api/structure/publish", json!({}));
-    assert!(git(&a.dir.join("acme-internal"), &["show", "main:types/contact.yaml"]).contains("Maya Ortiz"));
-    // a row with the same key is never written over: the move says why it can't
-    let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-initech", "reason": "Who we talk to", "ops": [
-        { "op": "add_type", "name": "Contact", "description": "Somebody at Initech.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." } } },
-        { "op": "set_row", "type": "Contact", "key": "in-1", "set": { "name": "Someone else" } } ] }));
-    // and no write is offered beside that: what differs, a question, and a call that reads (the re-check's second Blocker)
-    let st = step(&s, "belongs_elsewhere:Contact");
-    assert_eq!(st["call"], json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } }), "{:#}", st);
-    assert!(st["why"].as_str().unwrap().contains("both have a row in-1") && st["ask"].as_str().unwrap().ends_with('?'), "{:#}", st);
-    let (st, no) = a.priya.send("POST", "/s/client-initech/api/structure/move", Some(&json!({ "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal" })));
-    assert!(st >= 400 && no.to_string().contains("both have a row in-1"), "{} {}", st, no);
+    assert!(git(&a.dir.join("acme-internal"), &["grep", "-l", "ap-1", "main"]).contains("approval"));
 }
 
 /// Never name a space, or what is in it, to a caller who can't open it: Sam's AI hears of no other space.
@@ -1050,7 +1057,7 @@ fn a_correction_never_asks_for_what_another_save_took_away() {
     until("Contact is read", || a.priya.send("GET", "/s/client-globex/api/describe?name=Contact", None).0 == 200);
     let plan = |words: &str| json!({ "op": "add_type", "name": "Plan", "description": words, "properties": { "plan_id": { "type": "string", "key": true, "description": "Its number." } } });
     let first = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "What they planned", "ops": [plan("A plan.")] }));
-    let (st, said) = a.priya.send("POST", "/s/client-globex/api/structure/move", Some(&json!({ "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal" })));
+    let (st, said) = a.priya.send("POST", "/s/client-globex/api/structure/move", Some(&json!({ "names": [{ "kind": "entity", "name": "Contact" }], "to": "client-initech" })));
     assert_eq!(st, 200, "{}", said);
     let files = || git(&a.dir.join("client-globex"), &["ls-tree", "-r", "--name-only", "drafts/priya"]);
     assert!(!files().contains("contact"), "{}", files());

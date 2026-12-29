@@ -120,7 +120,7 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
 
 /// What stops a branch's structure from being published now, each in a sentence (Part 6's "refused before step 1").
 pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
-    let mut out: Vec<String> = r.clashes.iter().map(|c| super::update::clash_words(r, c)).collect();
+    let mut out: Vec<String> = r.clashes.iter().map(super::update::clash_words).collect();
     for m in &r.merges {
         for s in m.same.iter().filter(|s| s.choice.is_none()) {
             out.push(format!("{} has {} {} too: keep {}'s, take {}'s, or keep both", m.into, super::moves::a_kind(&s.kind), s.name, m.into, m.from));
@@ -157,8 +157,7 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     for m in &r.moves {
         if let Some(why) = Some(m).filter(|m| !m.merge).and_then(|m| moved_away(ws, &r.draft, m)) {
             out.push(why);
-        } else if let Some(why) = super::update::waits(ws, r, m).filter(|w| !out.contains(w)) {
-            // its rows are in another entity: what main changed since would go with the old one, in neither place
+        } else if let Some(why) = super::update::both_have(ws, &r.draft, m) {
             out.push(why);
         }
     }
@@ -433,18 +432,12 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, may: &dy
     Ok(p)
 }
 
-/// What one step waits for (`update::waits`, `update::both_have`), and whether it is a choice to make: Update my branch may
-/// have asked for one half way, and what main changed goes with the old home.
+/// What one step waits for, and whether it is a choice to make: Update my branch may have asked for one half way, and what
+/// main changed goes with the old home.
 fn waits_for(ws: &Ws, r: &Record, step: &Step) -> Option<(String, bool)> {
     let goes = matches!(step.what.as_str(), "remove" | "archive");
-    let choice = r.clashes.iter().find(|c| goes && c.from == step.space).map(|c| (super::update::clash_words(r, c), true));
-    choice.or_else(|| {
-        r.moves.iter().find_map(|m| match step.what.as_str() {
-            "remove" if m.from == step.space && !m.merge => super::update::waits(ws, r, m).map(|w| (w, false)),
-            "add" if m.to == step.space => super::update::both_have(ws, &r.draft, m).map(|w| (w, false)),
-            _ => None,
-        })
-    })
+    let choice = r.clashes.iter().find(|c| goes && c.from == step.space).map(|c| (super::update::clash_words(c), true));
+    choice.or_else(|| r.moves.iter().filter(|m| step.what == "add" && m.to == step.space).find_map(|m| super::update::both_have(ws, &r.draft, m)).map(|w| (w, false)))
 }
 
 /// Whether Update my branch wrote at a new home after its step was done (a change on main in the old one followed it): that

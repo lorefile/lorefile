@@ -272,7 +272,7 @@ impl Hub<'_> {
         let one = self.only.is_some();
         let near = crate::advice::around(self.reg, id, &|i| !one && self.may_open(i), self.voice(id));
         // one that isn't made yet, maybe under a name that is taken: nothing said of that one
-        near.map(|a| crate::advice::unanswered_in(&crate::advice::Around { said: Default::default(), marked: false, customer_key: false, is_base: false, shares_base: false, ..a })).unwrap_or_else(crate::advice::questions)
+        near.map(|a| crate::advice::unanswered_in(&crate::advice::Around { said: Default::default(), marked: false, customer_key: false, is_base: false, on_a_base: false, ..a })).unwrap_or_else(crate::advice::questions)
     }
 
     /// Whose word this caller's is in `space`: a person's by their own access, for a space an app or token was given; an

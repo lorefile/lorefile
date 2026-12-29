@@ -144,16 +144,6 @@ pub struct Move {
     /// It was checked against `from`'s data: at the new home it is graded again at Publish, and checked there again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub checked: bool,
-    /// The new home had an entity of this name, and this one's rows were added to it (0.4.38).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub joined: bool,
-    /// The rows a joined move brought, by key: what taking main's, or a second look at main, tells from the new home's own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rows: Vec<String>,
-    /// What a joined move left behind, in words: the new home keeps its own descriptions ("acme-internal keeps its own
-    /// words for Contact and role"). Empty when the two said the same.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub kept: String,
 }
 
 impl Move {
@@ -221,9 +211,7 @@ pub struct Pointed {
     pub save: String,
 }
 
-/// A moved definition changed on main and on the branch since the branch began; or one whose rows the branch put into
-/// another entity changed on main since (`Move.joined`): then `mine` is it as the branch took it, with its rows as they
-/// are at the new home, and `main` is empty when main took it out.
+/// A moved definition changed on main and on the branch since the branch began.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Clash {

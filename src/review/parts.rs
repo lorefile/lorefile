@@ -13,6 +13,9 @@ struct Parts {
     held: BTreeMap<(String, String), String>,
 }
 
+/// How many names one list in a sentence holds.
+const LISTED: usize = 6;
+
 /// Keys that say nothing of what a definition holds: where it is kept, and what is taken apart on its own.
 const NOT_A_PART: [&str; 8] = ["file", "decided", "properties", "relationships", "instances", "name", "iri", "entity"];
 
@@ -71,7 +74,7 @@ impl Parts {
             let keys = t.key_properties();
             for row in &t.instances {
                 let word = |f: &str| row.iter().find(|(k, _)| k.eq_ignore_ascii_case(f)).map(|(_, v)| crate::ontology::yaml_words(v));
-                let id = if keys.is_empty() { word("id").or_else(|| word("name")).unwrap_or_else(|| row.values().take(2).map(crate::ontology::yaml_words).collect::<Vec<_>>().join(" ")) } else { crate::join_rows::row_name(&keys, row) };
+                let id = if keys.is_empty() { word("id").or_else(|| word("name")).unwrap_or_else(|| row.values().take(2).map(crate::ontology::yaml_words).collect::<Vec<_>>().join(" ")) } else { keys.iter().map(|k| row.get(k.as_str()).map(crate::ontology::yaml_words).unwrap_or_default()).collect::<Vec<_>>().join(", ") };
                 let called = p.put(&of, format!("{} row {}", t.name, id), "a row".into());
                 for (f, v) in row.iter().filter(|(f, _)| f.as_str() != "decided" && !keys.iter().any(|k| k.eq_ignore_ascii_case(f))) {
                     let v = serde_json::to_value(v).unwrap_or(Json::Null);
@@ -131,7 +134,16 @@ fn went(was: &str, now: Option<&String>) -> Option<String> {
     let list = |t: &str| serde_json::from_str::<Vec<Json>>(t).ok();
     let (was, now) = (list(was)?, list(now?)?);
     let gone: Vec<String> = was.iter().filter(|x| !now.contains(x)).map(|x| ["value", "name", "id"].iter().find_map(|k| x.get(k)).unwrap_or(x)).map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect();
-    (now.len() < was.len() && !gone.is_empty()).then(|| crate::join_rows::listed(&gone))
+    (now.len() < was.len() && !gone.is_empty()).then(|| listed(&gone))
+}
+
+/// "a, b and 3 more".
+fn listed(names: &[String]) -> String {
+    let mut all: Vec<String> = names.iter().take(LISTED).cloned().collect();
+    if names.len() > LISTED {
+        all.push(format!("{} more", names.len() - LISTED));
+    }
+    crate::validate::and_words(&all.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// Whether a value says something: not empty, not `false`, which is what a key left out reads as.

@@ -75,33 +75,62 @@ const NOTE: (&str, &str) = ("types/note.yaml", "entity: CallNote\ndescription: W
 const INTERNAL_TOP: (&str, &str) = ("ontology.yaml", "name: acme-internal\nformat: 5\ndescription: Our own side, never shown to a customer.\n");
 const INTERNAL_CONTACT: (&str, &str) = ("types/contact.yaml", "entity: Contact\ndescription: A person we talk to.\nproperties: { email: { type: string, key: true }, name: string }\n");
 
-/// Item 7: a contact and call notes saved in a customer's space. With one space known to be the team's, both go there in
-/// one move, the contact into the entity it has.
+/// Item 7: a contact and call notes saved in a customer's space, with one space known to be the team's. What isn't there
+/// yet is moved. What is there already is never moved into: it is read first, and the AI adds the rows itself.
 #[test]
 fn our_own_notes_belong_in_the_internal_space() {
     let initech = place("client-initech", &[("ontology.yaml", "name: client-initech\nformat: 5\n"), INTERNAL_CONTACT]);
-    let wider = ("types/contact.yaml", "entity: Contact\ndescription: A person we talk to.\nproperties: { email: { type: string, key: true }, name: string, mood: string }\n");
-    let a = around("client-globex", vec![ours("acme-internal", &[INTERNAL_TOP, wider]), initech.clone()]);
+    let a = around("client-globex", vec![ours("acme-internal", &[INTERNAL_TOP]), initech.clone()]);
     let s = run(&[GLOBEX, CONTACT, NOTE], &a);
     assert_eq!((s[0].id.as_str(), s[0].title.as_str()), ("belongs_elsewhere:Contact,CallNote", "Move Contact and CallNote to acme-internal"), "{:#?}", s);
-    assert!(s[0].why.ends_with("acme-internal is your team's own space. It has Contact already, so the rows go into that one"), "{}", s[0].why);
+    assert!(s[0].why.ends_with("acme-internal is your team's own space"), "{}", s[0].why);
     assert_eq!((&s[0].call["args"]["op"], &s[0].call["args"]["to"]), (&json!("move"), &json!("acme-internal")));
     assert_eq!(s[0].ask.as_deref(), Some("Contact and CallNote look like your team's own notes. Will the customer read client-globex? If so, shall I move them to acme-internal?"));
     // never into another customer's space, whatever it holds
     assert!(!format!("{:?}", s).contains("initech"), "{:#?}", s);
-    // a field it lacks: no write is offered, only what differs, a question and a call that reads
-    let a = around("client-globex", vec![ours("acme-internal", &[INTERNAL_TOP, INTERNAL_CONTACT]), initech]);
+    // Ana is in both, and may be two people: no write is offered, and the page has no button that moves her
+    let a = around("client-globex", vec![ours("acme-internal", &[INTERNAL_TOP, CONTACT]), initech]);
     let s = run(&[GLOBEX, CONTACT, NOTE], &a);
     let x = s.iter().find(|x| x.id == "belongs_elsewhere:Contact").unwrap();
-    assert_eq!((x.title.as_str(), &x.call), ("Settle where Contact goes", &json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } })), "{:#?}", x);
-    assert!(x.why.contains("mood") && x.ask.as_deref().unwrap().contains("mood"), "{:#?}", x);
+    assert_eq!((x.title.as_str(), &x.call), ("Add the rows of Contact to acme-internal", &json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } })), "{:#?}", x);
+    assert_eq!(x.ask.as_deref(), Some("Contact looks like your team's own notes. Will the customer read client-globex? If so, acme-internal has Contact already. Shall I add these there?"));
+    for words in ["After a yes, read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use)", "with keys nobody uses there (never write over a row)", "two projects both keyed `website`", "under a key of its own (`globex-website`) and point the row at it", "say what stays in this space, and offer to take it out of use here"] {
+        assert!(x.why.contains(words), "{}: {}", words, x.why);
+    }
+    assert!(!format!("{:?}", x).contains("Ana") && !format!("{:?}", x).contains("ana@"), "{:#?}", x);
+    let page = x.page();
+    assert!(page["do"].get("post").is_none(), "{:#}", page);
+    assert_eq!(page["why"], "Once a customer reads this space, they read these too. acme-internal has Contact already: your AI can add these rows there");
     assert!(s.iter().any(|x| x.id == "belongs_elsewhere:CallNote" && x.call["args"]["op"] == "move"));
-    assert!(s.iter().filter(|x| x.kind == "belongs_elsewhere").all(|x| x.ask.as_deref().is_some_and(|a| a.ends_with('?')) && !x.call.to_string().contains("set_row")), "{:#?}", s);
+    // once the customer is known to read it, the question is the plain one
+    let known = Around { said: said(&[("purpose", ONE_CUSTOMER), ("readers", THE_CUSTOMER)]), ..a.clone() };
+    assert_eq!(run(&[GLOBEX, CONTACT], &known)[0].ask.as_deref(), Some("Contact looks like your team's own notes. acme-internal has Contact already. Shall I add these there?"));
     // no row of it here: it only goes out of use here, once they say so
     let bare = ("types/contact.yaml", "entity: Contact\ndescription: A person we talk to.\nproperties: { email: { type: string, key: true } }\n");
     let s = run(&[GLOBEX, bare], &a);
     assert_eq!((s[0].title.as_str(), &s[0].call["args"]["op"]), ("Take Contact out of use here", &json!("set_retired")), "{:#?}", s);
     assert!(s[0].ask.as_deref().unwrap().ends_with("shall I take Contact out of use here, and keep such notes in acme-internal?"));
+}
+
+/// A note about the project `website`, where the team's space has a project of its own: nobody compares the two, so the
+/// person is asked, and nothing is there to press. What the caller may not see there is not spoken of.
+#[test]
+fn rows_that_name_something_both_have_are_asked_about() {
+    let project = |more: &str, name: &str| format!("entity: Project\n{}description: A piece of work.\nproperties: {{ project_id: {{ type: string, key: true }}, name: string }}\ninstances:\n  - {{ project_id: website, name: {} }}\n", more, name);
+    let (here, there, hidden) = (project("", "Zebra site"), project("", "Quokka site"), project("private: true\n", "Quokka site"));
+    let note = ("types/note.yaml", "entity: CallNote\ndescription: What was said on a call.\nproperties: { id: { type: string, key: true }, text: string, project_id: string }\ninstances:\n  - { id: c1, text: They want to stop it, project_id: website }\n");
+    let ask = |there: &str| {
+        let a = around("client-globex", vec![ours("acme-internal", &[INTERNAL_TOP, ("types/project.yaml", there)])]);
+        run(&[GLOBEX, note, ("types/project.yaml", &here)], &a).into_iter().find(|x| x.id == "belongs_elsewhere:CallNote").unwrap()
+    };
+    let x = ask(&there);
+    assert_eq!(x.ask.as_deref(), Some("CallNote looks like your team's own notes. Will the customer read client-globex? If so, shall I move it to acme-internal? CallNote names Project, and acme-internal has a Project of its own: these rows will name the ones there. Are they the same ones?"));
+    assert_eq!(x.call, json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Project" } }));
+    assert_eq!(x.page()["why"], "Once a customer reads this space, they read these too. CallNote names Project, and acme-internal has a Project of its own: these rows will name the ones there");
+    assert!(x.page()["do"].get("post").is_none() && x.why.contains("If they are the same ones, propose_patch `move` takes it there. If not, add this space's own ones there first, each under a key nobody uses (`globex-website`, where both have a `website`), then move it and point the rows at those keys"), "{:#?}", x);
+    assert!(!format!("{:?}", x).contains("Zebra") && !format!("{:?}", x).contains("Quokka"), "{:#?}", x);
+    let x = ask(&hidden);
+    assert!(x.call["args"]["op"] == "move" && !format!("{:?}", x).contains("Project"), "{:#?}", x);
 }
 
 /// The mark is the owner's to know: anybody else is asked the same question, without the mark or that space's name.
@@ -123,7 +152,7 @@ fn a_marked_space_is_not_called_internal_to_anybody_but_the_owner() {
 #[test]
 fn nobody_said_whose_a_space_is_so_it_is_asked() {
     let others = || vec![Place { base: true, ..place("acme-base", &[("ontology.yaml", "name: acme-base\nformat: 5\n")]) }, place("acme-internal", &[INTERNAL_TOP, INTERNAL_CONTACT]), place("client-initech", &[("ontology.yaml", "name: client-initech\nformat: 5\n"), INTERNAL_CONTACT])];
-    let a = Around { id: "client-globex".into(), shares_base: true, others: others(), ..Default::default() };
+    let a = Around { id: "client-globex".into(), on_a_base: true, others: others(), ..Default::default() };
     for (me, may_make, end) in [(dana(), true, ", or shall I make an internal one?"), (eddie(), false, "?")] {
         let s = run(&[GLOBEX, CONTACT, NOTE], &Around { me, may_make, ..a.clone() });
         let x = step(&s, "belongs_elsewhere");
@@ -135,9 +164,14 @@ fn nobody_said_whose_a_space_is_so_it_is_asked() {
     }
     // a department that builds on nothing, whatever its id says, and one the team alone was said to read, hear nothing
     for id in ["customer-conversations", "customer-churn", "customer-billing", "client-intake"] {
-        assert!(sends(&run(&[GLOBEX, CONTACT, NOTE], &Around { id: id.into(), shares_base: false, me: dana(), ..a.clone() })).is_empty(), "{}", id);
+        assert!(sends(&run(&[GLOBEX, CONTACT, NOTE], &Around { id: id.into(), on_a_base: false, me: dana(), ..a.clone() })).is_empty(), "{}", id);
         let team = Around { id: id.into(), said: said(&[("readers", OUR_TEAM)]), ..a.clone() };
         assert!(sends(&run(&[GLOBEX, CONTACT, NOTE], &team)).is_empty(), "{}", id);
+    }
+    // on no base, it is asked once some space is known to be the team's, and only when its id says so
+    for (id, asked) in [("client-globex", true), ("sales", false)] {
+        let s = run(&[GLOBEX, CONTACT, NOTE], &Around { id: id.into(), on_a_base: false, others: vec![ours("acme-ops", &[INTERNAL_TOP])], ..a.clone() });
+        assert_eq!(!sends(&s).is_empty(), asked, "{}: {:#?}", id, s);
     }
     // nor does the team's own space, or one whose notes are private
     let own = Around { id: "acme-internal".into(), marked: true, me: dana(), ..a.clone() };
@@ -158,23 +192,25 @@ fn ordinary_entities_stay() {
     assert!(!kinds(&run(&[GLOBEX, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n"), bound], &a)).contains(&"belongs_elsewhere"));
 }
 
-/// The reverse: a customer's table in the internal space, once somebody said whose that other space is.
+/// The third review's second blocker: tables about Globex in the team's own space may be what the team keeps about them.
+/// Nobody is offered to hand them over, and no step names them. In another customer's space it is asked whose they are,
+/// every one by name, and no place is offered.
 #[test]
-fn a_customers_table_goes_to_its_own_space() {
-    let order = ("types/o.yaml", "entity: GlobexOrder\ndescription: x\nproperties: { id: { type: string, key: true } }\nsource: { connection: wh, table: globex_dw.orders }\n");
-    let to = |globex: Place| {
-        let mut a = around("acme-internal", vec![globex, place("client-initech", &[("ontology.yaml", "name: client-initech\nformat: 5\n")])]);
-        (a.said, a.me) = (Said::default(), dana());
-        run(&[INTERNAL_TOP, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n"), order], &a)
-    };
-    let globex = place("client-globex", &[GLOBEX]);
-    for known in [Place { said: Some(Whose::Customers), ..globex.clone() }, Place { customer_key: true, ..globex.clone() }] {
-        let s = to(known);
-        let c = step(&s, "customer_elsewhere");
-        assert_eq!((c.title.as_str(), c.why.as_str()), ("Move GlobexOrder to client-globex", "It reads a table named after globex, which has a space of its own here"));
-        assert_eq!((&c.call["args"]["to"], c.ask.is_some()), (&json!("client-globex"), true));
+fn nothing_of_ours_is_offered_to_a_customer() {
+    let e = |n: &str, table: &str| format!("entity: {}\ndescription: x\nproperties: {{ id: {{ type: string, key: true }} }}\nsource: {{ connection: wh, table: {} }}\n", n, table);
+    let ys = [e("AdSpend", "globex_dw.ad_spend"), e("Order", "globex_dw.orders"), e("Product", "globex_dw.products"), e("TeamHours", "globex_ops.team_hours")];
+    let files = |top: (&'static str, &'static str)| vec![top, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n"), ("types/a.yaml", ys[0].as_str()), ("types/o.yaml", ys[1].as_str()), ("types/p.yaml", ys[2].as_str()), ("types/t.yaml", ys[3].as_str())];
+    let globex = || vec![Place { said: Some(Whose::Customers), ..place("client-globex", &[GLOBEX]) }];
+    for me in [dana(), eddie()] {
+        for own in [Around { marked: true, ..Default::default() }, Around { said: said(&[("purpose", OUR_OWN)]), ..Default::default() }, Around::default()] {
+            let s = run(&files(INTERNAL_TOP), &Around { id: "acme-internal".into(), others: globex(), me: me.clone(), ..own });
+            assert!(sends(&s).is_empty() && !format!("{:?}", s).contains("client-globex"), "{}: {:#?}", me.name, s);
+        }
+        let s = run(&files(("ontology.yaml", "name: client-initech\nformat: 5\ndescription: Initech.\n")), &Around { me: me.clone(), ..around("client-initech", globex()) });
+        let x = step(&s, "customer_elsewhere");
+        assert_eq!(x.ask.as_deref(), Some("AdSpend, Order, Product and TeamHours read tables named after globex, in client-initech. Is that right, or were they saved here by mistake?"));
+        assert!(x.call.is_null() && x.page()["do"].get("post").is_none() && !format!("{:?}", x).contains("client-globex"), "{:#?}", x);
     }
-    assert!(sends(&to(globex)).is_empty(), "a word in its id says nothing");
 }
 
 /// Item 6 as a step, then as a leftover once the sources are there.
@@ -504,6 +540,9 @@ fn another_customers_space_is_never_taken_for_our_own() {
         Place { said: said(&[("purpose", "Globex's numbers, for their team and our own analysts"), ("readers", THE_CUSTOMER)]).whose(), ..told("globex", "x", &note) },
         // said to be the business's own, and a customer key reads it
         Place { said: Some(Whose::Ours), customer_key: true, ..told("globex", "x", &note) },
+        // marked internal, and the customer reads it: by the answer of who decides, or by its key
+        Place { marked: true, said: Some(Whose::Customers), ..told("globex", "x", &note) },
+        Place { marked: true, customer_key: true, ..told("globex", "x", &note) },
         // the business's own, and others build on it: whatever goes there, all of them read
         Place { said: Some(Whose::Ours), base: true, ..told("acme-internal", "Our own side", &note) },
     ];
@@ -540,7 +579,7 @@ fn one_of_several_of_our_own_is_only_taken_when_it_keeps_such_notes() {
     let x = step(&s, "belongs_elsewhere");
     assert!(x.ask.as_deref().unwrap().ends_with("which of your team's own spaces keeps them: finance, people and sales-notes?") && x.call.is_null(), "{:#?}", s);
     let s = run_as(vec![marked("finance", &[]), marked("people", &[INTERNAL_CONTACT]), marked("sales-notes", &[])], dana());
-    assert!(sends(&s).iter().all(|t| t.contains("people") || t.starts_with("Settle where Contact")) && s.iter().any(|x| x.call["args"]["to"] == "people"), "{:#?}", s);
+    assert!(sends(&s).iter().all(|t| t.contains("people")) && s.iter().any(|x| x.call["args"]["to"] == "people"), "{:#?}", s);
     // two keep them: asked again
     let s = run_as(vec![marked("people", &[INTERNAL_CONTACT]), marked("sales-notes", &[INTERNAL_CONTACT])], dana());
     assert!(step(&s, "belongs_elsewhere").call.is_null(), "{:#?}", s);
@@ -595,7 +634,7 @@ fn a_customers_tables_stay_at_home() {
     // one table with the business's word and another customer's: that one is the customer's
     let wrong = bound("InitechAd", "acme_dw.initech_ads");
     let s = run(&[GLOBEX, wh, ("types/a.yaml", &ad), ("types/i.yaml", &wrong)], &around("client-globex", others()));
-    assert_eq!(sends(&s), ["Move InitechAd to client-initech"], "{:#?}", s);
+    assert_eq!(sends(&s), ["Ask whose InitechAd is"], "{:#?}", s);
 }
 
 /// Review A1: writing in another space is always asked, and never while something here is to go there first (A11).
@@ -789,18 +828,29 @@ fn not_now_on_a_long_step_is_not_now_on_the_rest() {
 }
 
 /// Every save and every `needs_you` works these out, so a large space must not pay for each entity with a look at every
-/// other. 2,500 entities whose descriptions name their tables took 26 seconds here before each name was read once.
+/// other. 2,500 entities whose descriptions name their tables took 26 seconds here before each name was read once. Five
+/// times the entities may take about five times as long, never twenty-five: a limit in seconds fails on a slow machine.
 #[test]
-fn a_space_of_2500_entities_is_read_quickly() {
-    let mut files: Vec<(String, String)> = (0..2500).map(|i| (format!("types/t{:04}.yaml", i), format!("entity: Thing{:04}\ndescription: Rows of dataset proj.ads.table_{:04} by day.\nproperties: {{ k_{}: {{ type: string, key: true }}, a_{}: string }}\n", i, i, i, i))).collect();
-    // look-alikes: each is in a pair with every other
-    files.extend((0..150).map(|i| (format!("types/s{:03}.yaml", i), format!("entity: Same{:03}\ndescription: One of many alike.\nproperties: {{ alike_id: {{ type: string, key: true }}, alpha: string, beta: string, gamma: string }}\n", i))));
-    let mut f = vec![GLOBEX, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n")];
-    f.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+fn a_large_space_is_read_in_step_with_its_size() {
     let a = around("client-globex", vec![]);
-    let started = std::time::Instant::now();
-    let s = run(&f, &a);
-    let took = started.elapsed();
-    assert!(s.iter().any(|x| x.kind == "connect_tables"), "{:?}", kinds(&s));
-    assert!(took < std::time::Duration::from_secs(15), "it took {:?}", took);
+    let of = |n: usize| {
+        let mut files: Vec<(String, String)> = (0..n).map(|i| (format!("types/t{:04}.yaml", i), format!("entity: Thing{:04}\ndescription: Rows of dataset proj.ads.table_{:04} by day.\nproperties: {{ k_{}: {{ type: string, key: true }}, a_{}: string }}\n", i, i, i, i))).collect();
+        // look-alikes: each is in a pair with every other
+        files.extend((0..150).map(|i| (format!("types/s{:03}.yaml", i), format!("entity: Same{:03}\ndescription: One of many alike.\nproperties: {{ alike_id: {{ type: string, key: true }}, alpha: string, beta: string, gamma: string }}\n", i))));
+        let mut f = vec![GLOBEX, ("sources/wh.yaml", "connection: wh\nkind: bigquery\n")];
+        f.extend(files.iter().map(|(a, b)| (a.as_str(), b.as_str())));
+        let ont = ontology_of(&f);
+        let diags = validate(&ont).diags;
+        (ont, diags)
+    };
+    let took = |(ont, diags): &(Ontology, Vec<Diag>)| {
+        let started = std::time::Instant::now();
+        let s = steps(ont, diags, &a, &Wrote::default());
+        assert!(s.iter().any(|x| x.kind == "connect_tables"), "{:?}", kinds(&s));
+        started.elapsed()
+    };
+    let (small, large) = (of(500), of(2500));
+    // the quickest of five, in turns: another program may have the machine for a while
+    let (a, b) = (0..5).map(|_| (took(&small), took(&large))).reduce(|x, y| (x.0.min(y.0), x.1.min(y.1))).unwrap();
+    assert!(b < a * 14, "500 entities took {:?}, 2,500 took {:?}", a, b);
 }

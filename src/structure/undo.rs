@@ -3,7 +3,7 @@
 //! nothing does (0.4.38).
 
 use super::moves::{item_in, take_out_of, Who};
-use super::update::{rows_added, rows_changed_since, taken, text_at, without_rows};
+use super::update::{taken, text_at};
 use super::{count, errors, load, new_errors, shape, Move, Record, View, Ws, TRAILER};
 use crate::mine::{self, Save};
 use std::collections::HashMap;
@@ -40,22 +40,6 @@ fn back(ws: &Ws, who: &Who, r: &Record, moves: &[&Move], ids: &[String], space: 
     if saves.is_empty() {
         return Ok(None);
     }
-    // a row it brought that was changed there since would stay there, and be here again too. Every row it ever brought: one
-    // main's took the place of, or took out, is its too
-    let mut joined: Vec<Move> = moves.iter().filter(|m| m.joined && m.to == space).map(|m| (*m).clone()).collect();
-    for m in &mut joined {
-        for (s, _) in saves.iter().filter(|(_, id)| *id == m.id) {
-            let more = rows_added(&v, m, &s.before, s.commits.last().map(String::as_str).unwrap_or_default());
-            m.rows.extend(more);
-        }
-    }
-    for m in &joined {
-        let Some((s, _)) = saves.iter().find(|(_, id)| *id == m.id) else { continue };
-        let rows = rows_changed_since(&v, m, s.commits.last().map(String::as_str).unwrap_or_default());
-        if !rows.is_empty() {
-            return Err(format!("In {}, {} of {} changed after the move: set {} back first, then undo the move (nothing was undone)", space, rows, m.name, if rows.starts_with("row ") || rows.starts_with("1 ") { "it" } else { "them" }));
-        }
-    }
     let mut texts: HashMap<String, Option<String>> = v.repo.read(&d.tip, &saves.iter().flat_map(|(s, _)| s.files.clone()).collect::<Vec<_>>())?;
     let mut still: Vec<&Move> = r.moves.iter().filter(|m| m.from == space && !m.merge).collect();
     let mut commits: Vec<(String, Files)> = Vec::new();
@@ -80,24 +64,15 @@ fn back(ws: &Ws, who: &Who, r: &Record, moves: &[&Move], ids: &[String], space: 
                 continue;
             }
             // changed there and set back since: what the move brought comes out as it is, however its text is written now
-            let its: Vec<&&Move> = moves.iter().filter(|m| m.in_save == s.id && m.to_file == *f && !m.joined && !m.replaces).collect();
+            let its: Vec<&&Move> = moves.iter().filter(|m| m.in_save == s.id && m.to_file == *f && !m.replaces).collect();
             let (now, came) = (texts.get(f).cloned().flatten().unwrap_or_default(), after.unwrap_or_default());
             if !its.is_empty() && its.iter().all(|m| item_in(&now, &m.kind, m.new_name()).is_some_and(|i| item_in(&came, &m.kind, m.new_name()) == Some(i))) {
                 let names: Vec<(String, String)> = its.iter().map(|m| (m.kind.clone(), m.new_name().to_string())).collect();
                 texts.insert(f.clone(), take_out_of(&now, f, &names, "", &|_, _| false)?);
                 continue;
             }
-            // rows that went into an entity that was there come out of it by their keys, whatever else changed around them
-            let here: Vec<&Move> = joined.iter().filter(|m| m.to_file == *f).collect();
-            if here.is_empty() {
-                let name = moves.iter().find(|m| m.id == *id && (m.file == *f || m.to_file == *f)).or(moves.iter().find(|m| m.id == *id)).map(|m| m.name.as_str()).unwrap_or_default();
-                return Err(format!("{} changed in {} after the move, in the same lines of {}: change it back there as the move left it, then undo the move (nothing was undone)", name, space, f));
-            }
-            let mut t = texts.get(f).cloned().flatten();
-            for m in here {
-                t = t.map(|t| without_rows(&v, &t, m)).transpose()?;
-            }
-            texts.insert(f.clone(), t);
+            let name = moves.iter().find(|m| m.id == *id && (m.file == *f || m.to_file == *f)).or(moves.iter().find(|m| m.id == *id)).map(|m| m.name.as_str()).unwrap_or_default();
+            return Err(format!("{} changed in {} after the move, in the same lines of {}: change it back there as the move left it, then undo the move (nothing was undone)", name, space, f));
         }
         let (back, stay): (Vec<&Move>, Vec<&Move>) = still.iter().copied().partition(|m| m.out_save == s.id);
         if !back.is_empty() {
@@ -150,7 +125,9 @@ pub(super) fn take_out(ws: &Ws, who: &Who, r: &Record, ids: &[String]) -> Result
     for b in &backs {
         let had = crate::compose::on_branch(who.draft, || errors(&b.v.dir, &b.v.with(&[])))?;
         let now = crate::compose::on_branch(who.draft, || crate::compose::as_if_all(&after, || errors(&b.v.dir, &b.v.with(&b.files))))?;
-        if let Some(e) = new_errors(&had, &now).first() {
+        // with nothing of its own on main and none of it left on the branch, it is the empty space it was
+        let blank = || crate::edit::compile_many(&b.v.dir, &Default::default()).is_ok_and(|o| o.types.is_empty());
+        if let Some(e) = new_errors(&had, &now).iter().find(|e| e.0 != "E000" || !blank()) {
             return Err(format!("In {}, without it: {} {}. What you saved there since needs it: change that first, then undo (nothing was undone)", b.space, e.0, e.1.trim_end_matches('.')));
         }
     }
@@ -193,7 +170,7 @@ fn published(ws: &Ws, moves: &[&Move], backs: &[Back]) -> String {
         let Ok(v) = ws.repo_of(&m.to).and_then(|(_, repo)| Ok((repo.head()?, repo))) else { continue };
         let there = text_at(&v.1, &v.0, &m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name()));
         if there.is_some() {
-            out.push(if m.joined { format!("{} of {} in {}", count(m.rows.len(), "row"), m.new_name(), m.to) } else { format!("{} in {}", m.new_name(), m.to) });
+            out.push(format!("{} in {}", m.new_name(), m.to));
         }
     }
     if out.is_empty() { String::new() } else { format!(". Published already, so it stays there until somebody takes it out: {}", out.join(", ")) }

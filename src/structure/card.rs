@@ -78,14 +78,15 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
             "from": from,
             "to": to,
             "merge": these.iter().any(|m| m.merge),
-            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked, "joined": m.joined, "kept": m.kept })).collect::<Vec<_>>(),
+            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked })).collect::<Vec<_>>(),
             "words": move_words(from, to, &these),
         }));
     }
     let stubs: Vec<String> = r.moves.iter().filter(|m| m.stub).map(|m| format!("{} in {}, as a retired stub pointing at {}", m.name, m.from, m.to)).collect();
     let pointed: Vec<String> = r.pointed.iter().map(|p| format!("{} › {} now names {}", p.space, p.rule, p.now)).collect();
+    let views = views(ws, r);
     let publishing = publish::current(ws).ok().flatten().map(|(p, _)| p).filter(|p| p.draft == r.draft);
-    let (others, after) = per_space(ws, r);
+    let (others, after) = per_space(&views);
     let can = if require_review && own { false } else { may_accept };
     json!({
         "draft": r.draft,
@@ -104,6 +105,7 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
         "clashes": r.clashes,
         "touched": r.touched(),
         "problems": problems,
+        "cautions": cautions(r, &views),
         "asked": r.asked,
         "not_now": r.not_now,
         "own": own,
@@ -128,9 +130,6 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
                 Some(n) => format!("{} (as {})", m.name, n),
                 None => m.name.clone(),
             };
-            if m.joined {
-                w.push_str(&format!(" (its rows, into the {} there{})", m.name, if m.kept.is_empty() { String::new() } else { format!("; {}", m.kept) }));
-            }
             if let Some(x) = &m.with {
                 w.push_str(&format!(" (came with {})", x));
             }
@@ -154,10 +153,25 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
     out
 }
 
-/// What a Publish of this branch leaves behind, said with it: whose words are kept where rows went into an entity
-/// that was there. Empty when nothing is.
-pub fn left_behind(r: Option<&Record>) -> String {
-    r.iter().flat_map(|r| r.moves.iter()).filter(|m| !m.kept.is_empty()).map(|m| format!(". {}", m.kept)).collect()
+/// Each space the branch touches, as the branch has it.
+fn views(ws: &Ws, r: &Record) -> Vec<super::View> {
+    r.touched().iter().filter_map(|id| super::View::of(ws, id, &r.draft).ok()).collect()
+}
+
+/// What to look at before Publish (`advice::caution`), worked out from the spaces as the branch has them now.
+fn cautions(r: &Record, views: &[super::View]) -> Vec<String> {
+    let of = |id: &str| views.iter().find(|v| v.id == id).map(|v| &v.ont);
+    let one = |m: &super::Move| {
+        let gone: Vec<&str> = r.moves.iter().filter(|x| x.from == m.from && x.to == m.to).map(|x| x.new_name()).collect();
+        crate::advice::caution(of(&m.to)?, m.new_name(), &gone, of(&m.from)?, of(&m.to)?, &m.to, true)
+    };
+    r.moves.iter().filter(|m| m.kind == "entity" && !m.merge).filter_map(one).collect()
+}
+
+/// The same, after what Publish says it did: "" or ". CallNote names Project, and …".
+pub fn said_at_publish(ws: &Ws, draft: &str) -> String {
+    let Ok(Some((r, _))) = super::load(ws.records, draft) else { return String::new() };
+    cautions(&r, &views(ws, &r)).iter().map(|c| format!(". {}", c)).collect()
 }
 
 /// Whether a save's subject is one the change of structure makes itself.
@@ -170,20 +184,19 @@ const OURS: [&str; 6] = ["Moved in: ", "Moved out: ", "Pointed at the new home: 
 
 /// For each space the branch touches: how many other saves the branch holds there (page edits, an AI's), and what the
 /// space would hold after Publish (errors and warnings, as checked with the branch laid over main).
-fn per_space(ws: &Ws, r: &Record) -> (Vec<(String, usize)>, Json) {
+fn per_space(views: &[super::View]) -> (Vec<(String, usize)>, Json) {
     let mut others = Vec::new();
     let (mut errors, mut warnings) = (0usize, 0usize);
     let mut each = Vec::new();
-    for id in r.touched() {
-        let Ok(v) = super::View::of(ws, &id, &r.draft) else { continue };
+    for v in views {
         let n = v.draft.as_ref().and_then(|d| crate::mine::saves(&v.repo, d).ok()).map(|all| all.iter().filter(|s| s.live() && !OURS.iter().any(|o| s.summary.starts_with(o))).count()).unwrap_or(0);
-        others.push((id.clone(), n));
+        others.push((v.id.clone(), n));
         let report = crate::validate::validate(&v.ont);
         let e = report.diags.iter().filter(|d| d.level == crate::validate::Level::Error).count();
         let w = report.diags.iter().filter(|d| d.level == crate::validate::Level::Warning).count();
         errors += e;
         warnings += w;
-        each.push(json!({ "space": id, "errors": e, "warnings": w }));
+        each.push(json!({ "space": v.id, "errors": e, "warnings": w }));
     }
     (others, json!({ "errors": errors, "warnings": warnings, "spaces": each }))
 }
