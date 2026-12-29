@@ -72,7 +72,7 @@ spaces again after a call that made one.
 BEFORE                             AFTER
 Data                               Data
      Data Contracts                  Data Contracts
-  BrandCalendarEvent                   BrandCalendarEvent
+  LaunchEvent                          LaunchEvent
     ShopifyOrder (kind)                  ShopifyOrder (kind)
 ```
 
@@ -207,24 +207,28 @@ the same thing: two people may both be `sarah`, two projects both `website`. The
 already. Shall I add these there?" and its call only reads that entity. After a yes the AI adds the rows as an ordinary
 save, told in fixed words: read that entity, its keys and what its rows name, first; use keys nobody uses there and never
 write over a row; when a row names something whose key means another thing there, add that thing under a key of its own
-(`globex-website`) and point the row at it; then say what stays here, and offer to take it out of use.
+(`globex-website`) and point the row at it; then say what stays here, and take the rows it added out of this space: taken
+out of use is not enough, since whoever reads this space still reads its rows.
 
 **The entity isn't there, and names one that both spaces have as their own** (CallNote names Project): the step asks whether
-they are the same ones, and offers no button; if they are not, this space's own go there first under keys nobody uses. The move itself is never refused for it and no row is read. Its preview, its
-answer, the card and Publish say "CallNote names Project, and acme-internal has a Project of its own: these rows will name
-the ones there", by the entities' names alone, and only to somebody who may see that entity and the field that names it.
+they are the same ones, and offers no button; if they are not, this space's own go there first under keys nobody uses, the
+rows here are pointed at those keys, and then it moves. The move itself is never refused for it and no row is read. Its
+preview, its answer, the card and Publish say "CallNote names Project, and acme-internal has a Project of its own: these
+rows will name the ones there", by the entities' names alone, and only to somebody who may see that entity and the field
+that names it.
 
 **Into a customer's space: never.** No step offers to put something where a customer reads it. An entity's table that carries
 a word only another customer's space has (`globex_orders` in `client-initech`) is asked about, with no place offered, and only
 in a space known to be a customer's. In the business's own space, or one marked internal, nothing is said: its tables about a
 customer are its own (what the team's hours on them cost).
 
-**A move of an entity whose name the new home has** is refused, by anybody: rename one, merge the spaces and choose, or write
-the rows there as a normal save. The refusal names no row, key or value. When main gets an entity of the same name at the new
-home after the move, Update my branch and Publish hold until the move is undone. Undo is worked out in every space before
-anything is written: everything goes back, or nothing does. A thing moved twice before Publish goes to `main` in its last home
-alone. What stays behind for a link keeps its fields and no row. Nothing moves without a person's yes, and nothing is lost
-unsaid. Which space is *marked* internal is told only to the workspace's owner; an Editor gets the question without it.
+**A move of an entity whose name the new home has** is refused, by anybody: rename one, merge the spaces and choose, or add
+the rows there as a normal save, each under a key nobody uses there. The refusal names no row, key or value. When main gets
+an entity of the same name at the new home after the move, Update my branch and Publish hold until the move is undone. Undo
+is worked out in every space before anything is written: everything goes back, or nothing does. A thing moved twice before
+Publish goes to `main` in its last home alone. What stays behind for a link keeps its fields and no row. Nothing moves
+without a person's yes, and nothing is lost unsaid. Which space is *marked* internal is told only to the workspace's owner;
+an Editor gets the question without it.
 
 ## 8. Ask first, then keep recommending
 
