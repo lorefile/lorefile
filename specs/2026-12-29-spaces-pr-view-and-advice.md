@@ -174,35 +174,53 @@ list of an app's events in brackets (`invoice.paid`) is no table.
 ## 7. Which space something belongs in
 
 Worked out from the spaces the caller may open, never from another. **Wrong advice is worse than none**, so whose each
-space is comes first, from signs somebody put there:
+space is comes first. **It is said, or asked, never guessed** (two reviews found one customer's notes offered to another
+customer's space, taken for the business's own by a word in its description, then by one in its name, which that
+customer's own people may change):
 
 | A space is | when |
 | --- | --- |
-| the business's own | it is marked internal (told only to who may know the mark), or its `purpose` is the ready answer "Our own business, for our team only", or its id has the whole word `internal` |
-| a customer's | its `purpose` or `readers` is a ready answer that says so, or a customer key reads it, or its id has the whole word `client` or `customer` |
-| not known | nothing says, or two signs disagree |
+| the business's own | it is marked internal (told to the workspace's owner alone), or its `purpose` is the ready answer "Our own business, for our team only" |
+| a customer's | its `purpose` or `readers` is a ready answer that says so, or a customer key reads it (told to the owner alone) |
+| not known | nobody said, or two signs disagree |
 
-A description's words are no sign, and neither are words such as team, ops or agency in an id. An answer is a sign only
-when the owner, or somebody who edits every space, gave it. When the caller opens a space marked internal and may know it,
-only marked spaces are the business's own. Nothing is said about a space that isn't known. Two directions:
+No word in an id, a name or a description decides it. An answer is a sign only when the owner, or somebody who edits the
+space, gave it. A space others build on is read by all of them, so it is never the business's own.
 
-- **Into the business's own space**, from a customer's. An entity with no table behind it is about working with the
-  customer (contacts, emails, messages, call notes, approvals, onboarding, roadblocks, renewals), or the business's own
-  space has an entity of that name already. Marked spaces come first, then how many of the names are there.
-- **Into a customer's space**, from the business's own or another customer's. An entity's table, source or name carries a
-  word that only that customer's space has (`globex_orders` beside `client-globex`). A word is counted over every space
-  the caller opens. Never into a space others build on, and never when the table carries this space's own word too.
+**Into the business's own space**, from a customer's: an entity with no table behind it that is about working with the
+customer (contacts, emails, messages, call notes, approvals, onboarding, roadblocks, renewals), or one the business's own
+space has already.
+
+| Known to be the business's own | What the step says |
+| --- | --- |
+| one space, or one of several that keeps such notes already | "Move CallNote to acme-internal", asked, with the exact `move` |
+| several | which of them, by name, and no place filled in |
+| none | which space keeps them, and no name at all |
+
+It is asked when the space is known to be a customer's, or when its id says `client` or `customer` and it builds on a base
+that others build on too. That word is good for a question, never for an answer, and a department ("customer-care") hears
+nothing.
+
+**Into a customer's space**, from the business's own or another customer's: an entity's table, source or name carries a word
+that only that customer's space has (`globex_orders` beside `client-globex`), and that space is known to be a customer's. A
+word is counted over every space the caller opens. Never into a space others build on, and never when the table carries this
+space's own word too.
 
 Said as a next step, with the entity that is there already ("Contact is in acme-internal already: add a row there"), the
 exact `move`, and one button on the page. An entity that is in the better space already takes the rows: the move adds them to it when
 both tell rows apart the same way and nothing changes meaning. It is refused, saying what to settle first, when a field
-is missing there or differs in type, unit, format or allowed values, and when the entity they leave has decisions, open
-questions, links, guardrails, metrics or anything else of its own that the other lacks. Only descriptions and the area may
-differ: the new home keeps its own, and that is said before the move, in its answer and at Publish. A private field there
+is missing there or differs in type, unit, format or allowed values, when a number, a date or a list is described in
+another way, when a row names another thing (by a link, or a field that holds its key) that is not there or is not the same
+one, and when the entity they leave has decisions, open questions, links, guardrails, metrics or anything else of its own
+that the other lacks. No write is offered beside a refusal. Only the entity's and its text fields' descriptions and the area
+may differ: the new home keeps its own, and that is said before the move, in its answer and at Publish. A private field there
 sounds the same as a missing one. When main changes the entity after a branch put its rows elsewhere, Publish waits for a
-choice: main's (by the same rule), or the branch's, naming what is left behind. Nothing moves without a person's yes, and
-nothing is lost unsaid. Which space is *marked* internal is told
-only to somebody who owns every space, as on the page; others hear the space's name, which they open, and why it fits.
+choice: main's (by the same rule), or the branch's, naming what is left behind; one choice for each space the rows came from.
+When main gets an entity or a row of the same name at the new home, Update my branch and Publish hold until the move is undone.
+Undo is worked out in every space before anything is written: everything goes back, or nothing does. A thing moved twice before
+Publish goes to `main` in its last home alone. What stays behind for a link keeps its fields and no row. Nothing moves without a
+person's yes, and nothing is lost unsaid. Which space is *marked* internal is told only to the workspace's owner; an Editor
+gets the question without it.
 
 ## 8. Ask first, then keep recommending
 
@@ -215,8 +233,9 @@ on the page.
 **Whose word counts.** An answer by the owner, or by somebody who edits the space, counts for everybody; one by somebody
 who may only suggest is shown with their name and counts for them and their AI. The same holds for Not now. Nobody's words
 are put inside another person's step: it says who answered and when, and where to read it. "What must stay with your
-team" is shown to whoever opens every space, and to who wrote it. Only a ready answer, or a whole "no", "none", "nothing"
-or "not sure", is acted on; other words are kept and shown.
+team" is shown to whoever opens every space, and to who wrote it. Only a ready answer (also with something beside it: "One
+customer's data and numbers: Globex"), or a whole "no", "none", "nothing" or "not sure", is acted on; other words are kept
+and shown. When neither `purpose` nor `readers` holds a ready answer, `setup_answers` says so and gives the words to send.
 
 **At most three next steps** after each save, in `needs_you` (which counts the rest, `next_steps_more`), and on Home: each with `why`, `ask` (the question for the
 person, if there is one) and `call` (what to send). Ranked: what leaks or misleads first, then what stops an answer, then
@@ -225,7 +244,8 @@ tidying.
 | Step | When |
 | --- | --- |
 | `belongs_elsewhere`, `customer_elsewhere` | item 7, each way |
-| `make_internal`, `mark_internal` | there is no space of the business's own yet; one is, and isn't marked (the owner only) |
+| `mark_internal` | a space is said to be the business's own and isn't marked (the owner only) |
+| `keep_inside` | they said what must stay with the team, and the business's own space says nothing of this customer |
 | `ask_first` | nobody said what a new space is for |
 | `notes_as_sources`, `leftover_audit` | item 6; the note is still there once the sources are |
 | `connect_tables` | a source whose description names tables no entity reads (the exact ops come back), a source nothing reads, or entities with no table |
