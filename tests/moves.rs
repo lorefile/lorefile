@@ -899,3 +899,43 @@ fn a_stub_on_the_way_never_becomes_the_thing_again() {
     assert_eq!(["acme-internal", "client-globex", "client-initech"].map(|s| a.holds(s, "deal_id: d-1")), ["", "", "main:types/deal.yaml"].map(String::from));
     a.server.stop().unwrap();
 }
+
+/// Visit, with its link to Order and a word on who keeps it, leaves client-globex while Ad comes in, and the Publish stops
+/// at a step after that. Half way it is as main had it, to the letter: "Update my branch" carries no loss to its new home,
+/// and Cancel and Undo give it back whole. So with a link in a file of its own.
+#[test]
+fn a_link_is_kept_when_a_publish_stops_half_way() {
+    if !has_git() {
+        return;
+    }
+    let visit = format!("# Kept by the sales desk\n{}", entity("Visit", "One visit.", &format!("{}  order_id: {{ type: string, description: Which order. }}\n", NAMED), "v-1, order_id: o-1", "relationships:\n  to_order: { to: Order, cardinality: many-to-one, via: order_id }\n"));
+    let at_order = "relationship: at_order\nfrom: Visit\nto: Order # what it was about\ncardinality: many-to-many\nresolved: elsewhere\ndescription: What the visit was about.\n";
+    for how in ["update", "undo"] {
+        let a = acme_with(&format!("links-{}", how), &[MEETING], &[("types/visit.yaml", &visit), ("relationships/at_order.yaml", at_order)], Some(&[("types/ad.yaml", &entity("Ad", "One ad.", NAMED, "ad-1", "")), ("types/lead.yaml", &entity("Lead", "One lead.", NAMED, "l-1", ""))]));
+        a.goes("Ad", "client-initech", "client-globex");
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-internal", "names": [{ "kind": "entity", "name": "Visit" }, { "kind": "entity", "name": "Order" }, { "kind": "link", "name": "at_order" }] }));
+        a.goes("Lead", "client-initech", "acme-sales");
+        a.priya.ok("/s/acme-sales/api/patch", json!({ "op": "set_type_description", "type": "Meeting", "text": "One meeting of ours." }));
+        a.sam_publishes("acme-sales", json!({ "op": "set_property_description", "type": "Meeting", "property": "meeting_id", "text": "The number in the calendar." }));
+        let no = a.priya.no("/api/structure/publish", json!({}));
+        assert!(no.contains("Step 3 of 5") && no.contains("Update my branch") && !a.holds("client-globex", "ad-1").is_empty(), "{}", no);
+        let there = |space: &str| (a.main(space, "types/visit.yaml"), a.main(space, "relationships/at_order.yaml"));
+        let was = (visit.trim().to_string(), at_order.trim().to_string());
+        assert_eq!(there("client-globex"), was, "after the stop");
+        if how == "undo" {
+            a.priya.ok("/api/structure/cancel", json!({}));
+            a.priya.ok("/api/structure/discard", json!({}));
+            assert_eq!(there("client-globex"), was, "after Cancel and Undo");
+            assert_eq!((a.each("client-globex", "types/visit.yaml").len(), a.priya.get("/s/client-globex/api/draft")["files"].to_string().contains("visit")), (1, false));
+        } else {
+            let said = a.update();
+            assert!(!said.contains("Visit"), "nobody changed Visit: {}", said);
+            assert_eq!((there("acme-internal"), a.branch("acme-internal", "types/visit.yaml")), (was.clone(), String::new()), "after Update nothing more waits there");
+            a.publishes();
+            assert_eq!((there("acme-internal"), a.holds("client-globex", "to_order")), (was, String::new()), "after Publish");
+            let (d, _) = call(a.server.addr(), AGENT, "describe", json!({ "space": "acme-internal", "name": "Visit" }));
+            assert!(d.contains("to_order") && d.contains("at_order"), "{}", d);
+        }
+        a.server.stop().unwrap();
+    }
+}
