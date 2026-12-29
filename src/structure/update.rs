@@ -355,7 +355,12 @@ pub fn settle(ws: &Ws, who: &Who, name: &str, kind: &str, from: &str, take: &str
         many => return Err(format!("{} waits for {} choices ({}): say which with `kind` and `from`", name, many.len(), many.iter().map(|c| format!("the {} from {}", kind_words(&c.kind), c.from)).collect::<Vec<_>>().join(", "))),
     };
     // it may have moved on, or been renamed or taken out there, on the branch since
-    let gone = r.moves.iter().find(|m| m.name == c.name && m.kind == c.kind && m.from == c.from).is_some_and(|m| View::of(ws, &m.to, who.draft).is_ok_and(|v| v.text(&m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name())).is_none()));
+    // (the stub it left there when it moved on is no home of it: main's text over that would be one thing in two spaces)
+    let there = |m: &Move| {
+        let item = View::of(ws, &m.to, who.draft).ok()?.text(&m.to_file).and_then(|t| item_in(&t, &m.kind, m.new_name()));
+        Some(item.filter(|i| super::publish::moved_on(&r, m).is_none_or(|n| strip_stub(i.clone(), &n.to) == *i)))
+    };
+    let gone = r.moves.iter().find(|m| m.name == c.name && m.kind == c.kind && m.from == c.from).is_some_and(|m| there(m).is_some_and(|i| i.is_none()));
     let words = match take {
         "main" if gone => return Err(format!("{} isn't in {} any more: undo your move of it, or keep yours (nothing was written)", name, c.to)),
         "mine" if gone => format!("Kept your branch as it is: {} isn't in {} any more, and what {} has of it on main goes when you publish", name, c.to, c.from),

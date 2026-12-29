@@ -873,3 +873,29 @@ fn what_cant_be_right_half_way_is_refused_before_the_first_step() {
     assert_eq!((a.holds("acme-internal", "deal_id: d-1").as_str(), a.holds("client-globex", "deal_id: d-1").as_str()), ("main:types/deal.yaml", ""));
     a.server.stop().unwrap();
 }
+
+/// A thing that moved on and left a stub on the way is not there any more: what main changed at its first home is never
+/// written over the stub, which would be the whole thing again, in two spaces.
+#[test]
+fn a_stub_on_the_way_never_becomes_the_thing_again() {
+    if !has_git() {
+        return;
+    }
+    let deal = entity("Deal", "One contract.", NAMED, "d-1", "");
+    let note = entity("CallNote", "What was said.", &format!("{}  deal_id: {{ type: string, description: Which deal. }}\n", NAMED), "n-1", "relationships:\n  about: { to: Deal, cardinality: many-to-one }\n");
+    let a = acme_with("stub-on-the-way", &[MEETING, ("types/deal.yaml", &deal), ("types/note.yaml", &note)], &[ORDER], Some(&[("types/team.yaml", &entity("Team", "One team.", NAMED, "t-1", ""))]));
+    a.priya.ok("/s/acme-internal/api/structure/move", json!({ "to": "client-globex", "names": [{ "kind": "entity", "name": "CallNote" }, { "kind": "entity", "name": "Deal" }] }));
+    a.goes("Deal", "client-globex", "client-initech");
+    let home = a.dir.join("acme-internal");
+    std::fs::write(home.join("types/deal.yaml"), deal.replace("One contract.", "One signed contract.")).unwrap();
+    git(&home, &["commit", "-q", "-am", "Said better"]);
+    a.update();
+    let c = a.mine()["clashes"][0].clone();
+    assert_eq!((c["name"].as_str(), c["from"].as_str()), (Some("Deal"), Some("acme-internal")), "{}", c);
+    let no = a.priya.no("/api/structure/settle", json!({ "name": "Deal", "take": "main" }));
+    assert!(no.contains("Deal isn't in client-globex any more: undo your move of it, or keep yours"), "{}", no);
+    a.priya.ok("/api/structure/settle", json!({ "name": "Deal", "take": "mine" }));
+    a.publishes();
+    assert_eq!(["acme-internal", "client-globex", "client-initech"].map(|s| a.holds(s, "deal_id: d-1")), ["", "", "main:types/deal.yaml"].map(String::from));
+    a.server.stop().unwrap();
+}

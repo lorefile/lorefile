@@ -411,3 +411,5 @@ Three independent reviews of the 0.3.0 candidate (engineering, security, ontolog
 36. **Somebody who only reads the other space** is asked "Shall I add these there?" and is then refused.
 37. **Nothing says what a moved row names** when no link says it and the other entity's key is `id`, or the field is called `project`.
 38. **W199 speaks on a few lists that are real rows**: a software company's `Integrations`, an IT team's `SystemInventory`.
+39. **`main` holds a broken link of its own, in the same file as something that moves** (put there by hand, as every save is checked): Publish does the other spaces and is then refused at that one ("points to unknown type"). Way out: mend it on `main`, press Update my branch, then Finish. (Older.)
+40. **`main` changes something that moved on twice:** Update my branch asks about the space in the middle ("on your branch in client-globex"), where it isn't any more, and only "keep yours" goes: the change doesn't follow it to its last home. Way out: undo both moves, update, move again. (Older.)
