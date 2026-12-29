@@ -421,6 +421,58 @@ fn name_of(list: &str, item: &Yaml) -> Option<String> {
     Some(if list == "terms" { name.trim().to_lowercase() } else { name })
 }
 
+/// The lists whose things a file is kept for (`nothing_gone`): the definitions, and what they stand on.
+const KEPT: [&str; 12] = ["terms", "questions", "entities", "actions", "constraints", "metrics", "functions", "field_sets", "sources", "relationships", "areas", "uses"];
+
+/// The one thing a file is about (`entity: Order` at its top): its list and its name.
+fn own_name(doc: &Yaml) -> Option<(&'static str, String)> {
+    NAMED.iter().filter(|(l, f, _)| KEPT.contains(l) && f.len() == 1 && *l != "areas").find_map(|(l, _, _)| Some((*l, name_of(l, doc)?)))
+}
+
+fn listed(doc: &Yaml, list: &str) -> Vec<Yaml> {
+    doc.get(list).and_then(|l| l.as_sequence()).cloned().unwrap_or_default()
+}
+
+/// Every named thing a file holds: its list and its name.
+pub(crate) fn things(text: &str) -> Vec<(&'static str, String)> {
+    let Ok(doc) = serde_yaml::from_str::<Yaml>(text) else { return Vec::new() };
+    own_name(&doc).into_iter().chain(KEPT.iter().flat_map(|l| listed(&doc, l).iter().filter_map(|i| Some((*l, name_of(l, i)?))).collect::<Vec<_>>())).collect()
+}
+
+/// A file on its way from `was` to `now` (`None`: it goes) when nothing is taken away yet: `now`, and what of `was` isn't
+/// in it, as it was. `elsewhere`: what has its place in another file by then. `stub`: what is there in name only by then.
+pub(crate) fn nothing_gone(was: &str, now: Option<&str>, elsewhere: &[(&str, String)], stub: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
+    let read = |t: &str| serde_yaml::from_str::<Yaml>(t).map_err(|e| e.to_string());
+    let (old, new) = (read(was)?, now.map(read).transpose()?.unwrap_or(Yaml::Mapping(Mapping::new())));
+    let away = |list: &'static str, n: &String| elsewhere.contains(&(list, n.clone()));
+    let only_name = |list: &str, n: &str, item: &Yaml| stub(list, n) && item.get("retired").is_some();
+    // a file of one thing that goes is as it was
+    let whole = own_name(&old).is_some_and(|(l, n)| !away(l, &n) && (own_name(&new) != Some((l, n.clone())) || only_name(l, &n, &new)));
+    let mut doc = if whole { old.clone() } else { new.clone() };
+    for list in KEPT {
+        let mut items = if whole { Vec::new() } else { listed(&new, list) };
+        for (at, item) in listed(&old, list).into_iter().enumerate() {
+            let name = name_of(list, &item);
+            let there = name.as_ref().and_then(|n| items.iter().position(|i| name_of(list, i).as_ref() == Some(n)));
+            match (name, there) {
+                (Some(n), Some(i)) if only_name(list, &n, &items[i]) => items[i] = item,
+                (Some(n), None) if !away(list, &n) => items.insert(at.min(items.len()), item),
+                _ => {}
+            }
+        }
+        match doc.as_mapping_mut() {
+            Some(m) if !items.is_empty() => drop(m.insert(Yaml::String(list.into()), Yaml::Sequence(items))),
+            Some(m) if whole => drop(m.shift_remove(list)),
+            _ => {}
+        }
+    }
+    Ok(match doc {
+        d if d == old => Some(was.to_string()),
+        d if d == new => now.map(str::to_string),
+        d => Some(crate::patch::write_yaml(was, &d)?),
+    })
+}
+
 /// What an item is matched by: its name, else its whole value; a second one of the same gets a number.
 fn keys(list: &str, items: &[Yaml]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();

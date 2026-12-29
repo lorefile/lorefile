@@ -103,7 +103,8 @@ pub(super) fn both_have(ws: &Ws, draft: &str, m: &Move) -> Option<String> {
     let began = crate::history::current().merge_base(&repo.top, &d.head, &save.before).ok()?;
     let (_, item) = item_on(&repo, &d.head, &there, &began)?;
     // one the move took the place of was there before it; the very same one is no other
-    if m.replaces || at_rev(&repo, &save.before, &there).is_some() || at_rev(&repo, save.commits.last()?, &there).as_ref() == Some(&item) {
+    let same = |rev: &str| at_rev(&repo, rev, &there).as_ref() == Some(&item);
+    if m.replaces || at_rev(&repo, &save.before, &there).is_some() || same(save.commits.last()?) || same(&d.tip) {
         return None;
     }
     Some(format!("{} has {} {} on main too, added after your branch put {}'s there: undo the {}, settle which is which, and move it again", m.to, moves::a_kind(&m.kind), m.new_name(), m.from, if m.merge { "merge" } else { "move" }))

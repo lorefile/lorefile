@@ -655,29 +655,49 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
         Err(f) => return crate::edit::Outcome::refuse(&f, format!("{} changed on {} in the same lines as these saves since the branch began: press Update my branch, then publish again.", f, repo.main)),
     };
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
-    let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
-    let body = said_of(&chosen, loaded);
+    join_main(root, cfg, repo, d, &chosen, &files, before, by, author, loaded, line, &|now, words| {
+        // first, said on the branch: which saves joined main, whatever lining it up says after
+        commit_on(repo, now, &[], by, &format!("Joined {}: {}\n\n{}", repo.main, words, trailer(PUBLISHED, &ids)))?;
+        // then what is left, read again: a save that came in meanwhile is never thrown away
+        let Some(now) = branch::draft(repo, &now.id)? else { return Ok(()) };
+        let left = saves(repo, &now)?.iter().filter(|s| s.live()).count();
+        if left == 0 { branch::discard(repo, &now) } else { branch::update(repo, &now, by).map(|_| ()) }
+    })
+}
+
+/// Part of a branch joins main by what it writes, not by its saves (0.4.38, a space that gains and loses in one change of
+/// spaces): `files` go to main, and the branch goes on from there with `rest`, its own texts. `whole`: the saves nothing
+/// is left of on the branch; `named`: those its commit names.
+#[allow(clippy::too_many_arguments)] // as `publish_some`
+pub fn publish_texts(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: &Repo, d: &Draft, files: &[(String, Option<String>)], rest: &[(String, Option<String>)], named: &[&Save], whole: &[String], before: &crate::validate::Report, by: &str, loaded: &crate::ontology::Ontology, line: &str) -> crate::edit::Outcome {
+    join_main(root, cfg, repo, d, named, files, before, by, by, loaded, line, &|now, _| {
+        if now.tip != d.tip {
+            return Err("your branch changed while this was done".into());
+        }
+        // its own texts as they are, and its grades as Update my branch lines them up
+        let mut grades = now.clone();
+        grades.files.retain(|(f, _)| crate::edit::is_trust_file(f));
+        let mut all = branch::lined_up(repo, &grades)?.files;
+        all.extend(rest.iter().cloned());
+        let said = if whole.is_empty() { String::new() } else { format!("\n\n{}", trailer(PUBLISHED, whole)) };
+        let c = repo.commit(&now.head, &[&now.tip, &now.head], &all, by, None, &format!("Update the branch with {}{}", repo.main, said))?;
+        repo.set(&now.refname, &c, Some(&now.tip))
+    })
+}
+
+/// `files` written to main through the save gate as one commit that names `chosen`, then `then`: what the branch is after.
+#[allow(clippy::too_many_arguments)] // as `publish_some`
+fn join_main(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: &Repo, d: &Draft, chosen: &[&Save], files: &[(String, Option<String>)], before: &crate::validate::Report, by: &str, author: &str, loaded: &crate::ontology::Ontology, line: &str, then: &dyn Fn(&Draft, &str) -> Result<(), String>) -> crate::edit::Outcome {
+    let via = chosen.first().map(|s| s.via.clone()).filter(|v| chosen.iter().all(|s| s.via == *v)).unwrap_or_else(|| author.to_string());
+    let body = said_of(chosen, loaded);
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
-    let mut out = crate::edit::apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
+    let mut out = crate::edit::apply_files(root, cfg, before, files, &note, Some(("publish", &words)));
     if !out.written {
         return out;
     }
-    let id = repo.id_of(&d.branch);
-    // first, said on the branch: which saves joined main, whatever lining it up says after
-    let said = branch::draft(repo, &id).and_then(|now| match now {
-        Some(now) => commit_on(repo, &now, &[], by, &format!("Joined {}: {}\n\n{}", repo.main, words, trailer(PUBLISHED, &ids))).map(|_| ()),
-        None => Ok(()),
-    });
-    // then what is left, read again: a save that came in meanwhile is never thrown away
-    let lined = said.and_then(|_| branch::draft(repo, &id)).and_then(|now| match now {
-        Some(now) => {
-            let left = saves(repo, &now)?.iter().filter(|s| s.live()).count();
-            if left == 0 { branch::discard(repo, &now) } else { branch::update(repo, &now, by).map(|_| ()) }
-        }
-        None => Ok(()),
-    });
+    let lined = branch::draft(repo, &repo.id_of(&d.branch)).and_then(|now| now.map_or(Ok(()), |now| then(&now, &words)));
     if let Err(e) = lined {
         out.git_error = Some(format!("{} joined main; the rest of the branch could not be lined up with it ({}): its person presses Update my branch", words, e));
     }

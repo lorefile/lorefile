@@ -64,6 +64,7 @@ struct Acme {
     server: Server,
     priya: Browser,
     sam: Browser,
+    links: [String; 2],
     _f: Folder,
 }
 
@@ -97,7 +98,7 @@ fn acme_on(tag: &str, uses: &str, internal: &[(&str, &str)], globex: &[(&str, &s
     let sam = team.add_with("Sam", &Access::every(Role::Editor)).unwrap();
     let server = Server::start(&top, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
     let addr = server.addr();
-    Acme { priya: Browser::open(addr, &priya), sam: Browser::open(addr, &sam), dir: top.clone(), server, _f: Folder(top) }
+    Acme { priya: Browser::open(addr, &priya), sam: Browser::open(addr, &sam), links: [priya, sam], dir: top.clone(), server, _f: Folder(top) }
 }
 
 /// One Contact in client-globex, gx-1, and none in acme-internal.
@@ -232,6 +233,24 @@ impl Acme {
     }
     fn mine(&self) -> Json {
         self.priya.get("/api/structure")["mine"].clone()
+    }
+    /// Priya moves this one from a space to another on her branch.
+    fn goes(&self, name: &str, from: &str, to: &str) {
+        self.priya.ok(&format!("/s/{}/api/structure/move", from), json!({ "names": [{ "kind": "entity", "name": name }], "to": to }));
+    }
+    fn publishes(&self) -> String {
+        self.priya.ok("/api/structure/publish", json!({}))["summary"].as_str().unwrap().to_string()
+    }
+    /// Which files of a space's main hold this.
+    fn holds(&self, space: &str, what: &str) -> String {
+        git(&self.dir.join(space), &["grep", "-l", what, "main"])
+    }
+    /// The texts of a file on a space's main, one after the other, from the first: what whoever read it at each moment got.
+    fn each(&self, space: &str, file: &str) -> Vec<String> {
+        let d = self.dir.join(space);
+        let mut all: Vec<String> = git(&d, &["rev-list", "--reverse", "--first-parent", "main"]).lines().map(|c| git(&d, &["show", &format!("{}:{}", c, file)])).collect();
+        all.dedup();
+        all
     }
     fn update(&self) -> String {
         self.priya.ok("/api/structure/update", json!({}))["summary"].as_str().unwrap().to_string()
@@ -633,5 +652,224 @@ fn a_row_set_back_lets_the_move_be_undone() {
     a.priya.ok("/api/structure/undo", json!({ "move": id }));
     assert_eq!(a.branch("acme-internal", "types/contact.yaml"), "");
     assert_eq!(a.branch("client-globex", "types/contact.yaml"), a.main("client-globex", "types/contact.yaml"));
+    a.server.stop().unwrap();
+}
+
+const SAID: &str = "  said: { type: string, description: What was said. }\n";
+
+/// Fourth check of 0.4.38: a call note Priya's AI saved in the customer's space and she moved to acme-internal stayed on
+/// main in the customer's space, when an ad table moved in there on the same branch, and Publish said it had worked. The
+/// customer read the note. Now main there never holds it, not for a moment; what the same save made and she left is there.
+#[test]
+fn a_note_saved_in_a_customers_space_and_moved_out_is_never_on_main_there() {
+    if !has_git() {
+        return;
+    }
+    let ads = entity("GlobexAd", "One day of Globex's ads.", "  spend: { type: number, description: What it cost. }\n", "ad-1, spend: 5", "");
+    let a = acme_with("note-out", &[MEETING], &[], Some(&[("types/globex_ad.yaml", &ads)]));
+    let (addr, gpt) = (a.server.addr(), a.priya.chatgpt());
+    let made = |name: &str, field: &str| json!({ "op": "add_type", "name": name, "description": "One of them.", "properties": { "id": { "type": "string", "key": true, "description": "Its number." }, field: { "type": "string", "description": "The words." } } });
+    let (said, bad) = call(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "From the call", "ops": [
+        made("Campaign", "name"), { "op": "set_row", "type": "Campaign", "key": "c-1", "set": { "name": "Spring" } },
+        made("CallNote", "said"), { "op": "set_row", "type": "CallNote", "key": "n-1", "set": { "said": "They may leave us" } } ] }));
+    assert!(!bad, "{}", said);
+    a.goes("CallNote", "client-globex", "acme-internal");
+    a.goes("GlobexAd", "client-initech", "client-globex");
+    let done = a.publishes();
+    assert!(done.contains("4 steps"), "{}", done);
+    assert_eq!(a.holds("client-globex", "CallNote") + &a.holds("client-initech", "GlobexAd"), "");
+    assert!(a.holds("acme-internal", "They may leave us").contains("call_note") && a.holds("client-globex", "Spring").contains("campaign") && a.holds("client-globex", "ad-1").contains("globex_ad"));
+    let globex = a.dir.join("client-globex");
+    assert_eq!(git(&globex, &["log", "--first-parent", "-m", "--format=%s", "-SThey may leave us", "main"]), "", "no version of main there ever held it");
+    // nor do its commits there say it
+    assert!(!git(&globex, &["log", "--first-parent", "--format=%B", "main"]).contains("They may"), "nor its messages");
+    let (told, bad) = call(addr, AGENT, "describe", json!({ "space": "client-globex", "name": "CallNote" }));
+    assert!(bad, "{}", told);
+    assert!(a.mine().is_null(), "{:#}", a.mine());
+    a.server.stop().unwrap();
+}
+
+/// What leaves a space is on main there as main had it, word for word, until it goes: Priya's changes of it are in its new
+/// home alone, and what stays behind for a link is a stub without a row.
+#[test]
+fn her_changes_of_what_leaves_are_never_on_main_in_the_old_home() {
+    if !has_git() {
+        return;
+    }
+    let deal = entity("Deal", "One contract.", "  contact_id: { type: string, description: Who signs. }\n", "d-1", "relationships:\n  signed_by: { to: Contact, cardinality: many-to-one, via: contact_id, description: Who signs. }\n");
+    for (tag, more) in [("leaves", None), ("leaves-stub", Some(("types/deal.yaml", deal.as_str())))] {
+        let contact = entity("Contact", "Somebody we talk to.", NAMED, "gx-1, name: Kit", "");
+        let globex: Vec<(&str, &str)> = [("types/contact.yaml", contact.as_str())].into_iter().chain(more).collect();
+        let a = acme_with(tag, &[MEETING], &globex, Some(&[("types/ad.yaml", &entity("Ad", "One ad.", NAMED, "ad-1", ""))]));
+        let patch = |op: Json| a.priya.ok("/s/client-globex/api/patch", op);
+        patch(json!({ "op": "set_row", "type": "Contact", "key": "gx-1", "set": { "name": "Kit, hard to deal with" } }));
+        patch(json!({ "op": "set_row", "type": "Contact", "key": "gx-2", "set": { "name": "Nour" } }));
+        patch(json!({ "op": "set_type_description", "type": "Order", "text": "One order, paid or not." }));
+        a.goes("Contact", "client-globex", "acme-internal");
+        a.goes("Ad", "client-initech", "client-globex");
+        let done = a.publishes();
+        assert!(done.contains("4 steps"), "{}", done);
+        let was = contact.trim();
+        let each = a.each("client-globex", "types/contact.yaml");
+        assert_eq!((each.len(), each[0].as_str()), (2, was), "{}: as it was, then gone: {:#?}", tag, each);
+        assert!(if more.is_some() { each[1].contains("retired:") && !each[1].contains("gx-") } else { each[1].is_empty() }, "{}: {}", tag, each[1]);
+        let there = a.main("acme-internal", "types/contact.yaml");
+        assert!(there.contains("hard to deal with") && there.contains("Nour"), "{}", there);
+        assert!(a.main("client-globex", "types/order.yaml").contains("paid or not") && a.holds("client-globex", "ad-1").contains("ad.yaml"));
+        assert!(a.mine().is_null(), "{:#}", a.mine());
+        a.server.stop().unwrap();
+    }
+}
+
+/// Two moved together, one changed in the space between and the other moved on: each is in its last home alone. And two
+/// that swapped places with one that came and went: nothing is asked that nobody changed.
+#[test]
+fn each_of_two_moved_together_is_in_its_last_home() {
+    if !has_git() {
+        return;
+    }
+    let (visit, deal) = (entity("Visit", "One visit.", NAMED, "v-1", ""), entity("Deal", "One contract.", NAMED, "d-1", ""));
+    let both = json!({ "names": [{ "kind": "entity", "name": "Visit" }, { "kind": "entity", "name": "Deal" }], "to": "client-initech" });
+    let a = acme_with("together", &[MEETING], &[("types/visit.yaml", &visit), ("types/deal.yaml", &deal)], Some(&[]));
+    a.priya.ok("/s/client-globex/api/structure/move", both);
+    a.priya.ok("/s/client-initech/api/patch", json!({ "op": "set_row", "type": "Deal", "key": "d-1", "set": { "name": "Signed" } }));
+    a.goes("Visit", "client-initech", "acme-internal");
+    a.publishes();
+    let where_is = |what: &str| ["acme-internal", "client-globex", "client-initech"].into_iter().filter(|s| !a.holds(s, what).is_empty()).collect::<Vec<_>>();
+    assert_eq!((where_is("entity: Visit"), where_is("entity: Deal"), where_is("Signed")), (vec!["acme-internal"], vec!["client-initech"], vec!["client-initech"]));
+    assert_eq!(a.each("client-initech", "types/visit.yaml"), [""], "never on main in the space between");
+    a.server.stop().unwrap();
+    // Contact goes to acme-internal and back home, where she writes about it; Deal, which she changed, goes there with it
+    let one = entity("Contact", "Somebody we talk to.", NAMED, "gx-1, name: Kit", "");
+    let a = acme_with("came-and-went", &[MEETING, ("types/deal.yaml", &deal)], &[("types/contact.yaml", &one), ("types/visit.yaml", &visit)], Some(&[]));
+    a.priya.ok("/s/client-globex/api/structure/move", json!({ "names": [{ "kind": "entity", "name": "Contact" }, { "kind": "entity", "name": "Visit" }], "to": "acme-internal" }));
+    a.priya.ok("/s/acme-internal/api/patch", json!({ "op": "set_row", "type": "Deal", "key": "d-1", "set": { "name": "Signed" } }));
+    a.priya.ok("/s/acme-internal/api/structure/move", json!({ "names": [{ "kind": "entity", "name": "Deal" }, { "kind": "entity", "name": "Contact" }], "to": "client-globex" }));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Contact", "text": "Hers." }));
+    a.publishes();
+    let where_is = |what: &str| ["acme-internal", "client-globex"].into_iter().filter(|s| !a.holds(s, what).is_empty()).collect::<Vec<_>>();
+    assert_eq!((where_is("entity: Contact"), where_is("description: Hers."), where_is("Signed"), where_is("entity: Visit")), (vec!["client-globex"], vec!["client-globex"], vec!["client-globex"], vec!["acme-internal"]));
+    a.server.stop().unwrap();
+}
+
+/// Several entities in one file: moved away and back home, it was refused for a second Visit; and one that leaves waits in
+/// the file, as main has it, while another in it is published as she changed it.
+#[test]
+fn a_file_of_several_loses_one_at_the_last_step() {
+    if !has_git() {
+        return;
+    }
+    let one = |name: &str, about: &str| format!("  - entity: {name}\n    description: {about}\n    properties:\n      id: {{ type: string, key: true, description: Its number. }}\n      a: {{ type: string, description: One word. }}\n    instances:\n      - {{ id: {name}-1, a: one }}\n");
+    let all = format!("entities:\n{}{}", one("Visit", "One visit."), one("Deal", "One contract."));
+    let a = acme("several-back", &[MEETING], &[("types/all.yaml", &all)]);
+    a.goes("Visit", "client-globex", "acme-internal");
+    a.goes("Visit", "acme-internal", "client-globex");
+    a.publishes();
+    assert_eq!((a.holds("client-globex", "Visit-1").lines().count(), a.holds("acme-internal", "Visit-1")), (1, String::new()));
+    a.server.stop().unwrap();
+    let a = acme_with("several", &[MEETING], &[("types/all.yaml", &all)], Some(&[("types/ad.yaml", &entity("Ad", "One ad.", NAMED, "ad-1", ""))]));
+    let set = |name: &str| a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_row", "type": name, "key": format!("{}-1", name), "set": { "a": "hers" } }));
+    set("Visit");
+    a.goes("Visit", "client-globex", "acme-internal");
+    set("Deal");
+    a.goes("Ad", "client-initech", "client-globex");
+    let before = a.each("client-globex", "types/all.yaml").len();
+    a.publishes();
+    let each = a.each("client-globex", "types/all.yaml");
+    assert_eq!(each.len(), before + 2, "{:#?}", each);
+    let (half, last) = (&each[before], &each[before + 1]);
+    assert!(half.matches("hers").count() == 1 && half.contains("Visit-1") && half.contains("Deal-1"), "her Deal, and main's Visit: {}", half);
+    assert!(last.contains("hers") && !last.contains("Visit"), "{}", last);
+    assert_eq!(a.holds("acme-internal", "hers").lines().count(), 1);
+    a.server.stop().unwrap();
+}
+
+/// Stopped after things came in to client-globex and before what leaves it left, while Sam changes what leaves on main
+/// there: another server finishes it, and Cancel and Publish does as well. Neither asks about what the first half wrote.
+#[test]
+fn a_publish_stopped_between_coming_in_and_going_out_is_finished() {
+    if !has_git() {
+        return;
+    }
+    for how in ["finish", "publish"] {
+        let contact = entity("Contact", "Somebody we talk to.", NAMED, "gx-1, name: Kit", "");
+        let a = acme_with(&format!("between-{}", how), &[MEETING], &[("types/contact.yaml", &contact)], Some(&[]));
+        for (name, id) in [("Ad", "ad-1"), ("Promo", "promo-1"), ("Lead", "lead-1")] {
+            a.sam.ok("/s/acme-sales/api/create", json!({ "kind": "type", "name": name, "content": entity(name, "One of ours.", NAMED, id, "") }));
+        }
+        a.sam.ok("/s/acme-sales/api/draft/publish", json!({}));
+        // Ad and Promo come in together, and Promo moves on
+        a.priya.ok("/s/acme-sales/api/structure/move", json!({ "names": [{ "kind": "entity", "name": "Ad" }, { "kind": "entity", "name": "Promo" }], "to": "client-globex" }));
+        a.goes("Promo", "client-globex", "acme-internal");
+        a.goes("Lead", "acme-sales", "client-initech");
+        a.priya.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "CallNote", "content": entity("CallNote", "What was said on a call.", SAID, "n-1, said: Hard to deal with", "") }));
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "names": [{ "kind": "entity", "name": "Contact" }, { "kind": "entity", "name": "CallNote" }], "to": "acme-internal" }));
+        a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_row", "type": "Ad", "key": "ad-1", "set": { "name": "Spring" } }));
+        // Priya and Sam each change a line of Initech's Order: that step stops, after client-globex got its Ad
+        a.priya.ok("/s/client-initech/api/patch", json!({ "op": "set_type_description", "type": "Order", "text": "One order of theirs." }));
+        a.sam_publishes("client-initech", json!({ "op": "set_property_description", "type": "Order", "property": "order_id", "text": "The number on the box." }));
+        let no = a.priya.no("/api/structure/publish", json!({}));
+        assert!(no.contains("Step 3 of 5") && no.contains("Update my branch"), "{}", no);
+        assert!(a.holds("client-globex", "Spring").contains("ad.yaml") && a.main("client-globex", "types/contact.yaml") == contact.trim(), "{}", a.main("client-globex", "types/contact.yaml"));
+        a.sam_sets("gx-7", "Sam's");
+        let Acme { dir, server, links, _f, .. } = a;
+        server.stop().unwrap();
+        let server = Server::start(&dir, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+        let a = Acme { priya: Browser::open(server.addr(), &links[0]), sam: Browser::open(server.addr(), &links[1]), dir, server, links, _f };
+        if how == "publish" {
+            a.priya.ok("/api/structure/cancel", json!({}));
+        }
+        let said = a.update();
+        assert!(said.contains("followed it to acme-internal"), "{}", said);
+        a.priya.ok(&format!("/api/structure/{}", how), json!({}));
+        let there = a.main("acme-internal", "types/contact.yaml");
+        assert!(there.contains("gx-1") && there.contains("gx-7") && !a.holds("acme-internal", "Hard to deal").is_empty(), "{}", there);
+        let each = a.each("client-globex", "types/contact.yaml");
+        assert!(each.len() == 3 && each[1].contains("gx-7") && each[2].is_empty(), "as Sam left it, then gone: {:#?}", each);
+        assert_eq!(git(&a.dir.join("client-globex"), &["log", "--first-parent", "-m", "--format=%s", "-SHard to deal", "main"]), "");
+        assert_eq!((a.holds("client-globex", "ad-1").lines().count(), a.holds("acme-sales", "ad-1").as_str(), a.holds("client-initech", "lead-1").lines().count()), (1, "", 1));
+        assert_eq!((a.holds("client-globex", "promo-1").as_str(), a.holds("acme-internal", "promo-1").lines().count(), a.holds("acme-sales", "promo-1").as_str()), ("", 1, ""));
+        assert!(a.mine().is_null(), "{:#}", a.mine());
+        a.server.stop().unwrap();
+    }
+}
+
+/// What can't be right in between is refused before the first step, with a way out that works: what leaves is an entity
+/// Deal on main, and she made a metric of that name meanwhile;
+/// and main gave its file another name.
+#[test]
+fn what_cant_be_right_half_way_is_refused_before_the_first_step() {
+    if !has_git() {
+        return;
+    }
+    let deal = entity("Deal", "One contract.", NAMED, "d-1", "");
+    let a = acme_with("half-wrong", &[MEETING], &[("types/deal.yaml", &deal)], Some(&[("types/ad.yaml", &entity("Ad", "One ad.", NAMED, "ad-1", "")), ("types/lead.yaml", &entity("Lead", "One lead.", NAMED, "l-1", ""))]));
+    a.goes("Deal", "client-globex", "acme-internal");
+    a.priya.ok("/s/client-globex/api/create", json!({ "kind": "metric", "name": "Deal", "content": "metrics:\n  - metric: Deal\n    description: What a contract is worth.\n    sql: select 1\n" }));
+    a.goes("Ad", "client-initech", "client-globex");
+    let tips = || ["acme-internal", "client-globex", "client-initech"].map(|s| git(&a.dir.join(s), &["rev-parse", "main"]));
+    let was = tips();
+    let no = a.priya.no("/api/structure/publish", json!({}));
+    assert!(no.contains("client-globex both gains and loses, and in between it wouldn't check") && no.contains("the one into client-globex, publish, then make them again"), "{}", no);
+    assert_eq!((tips(), a.priya.get("/api/structure")["publishing"].is_null()), (was, true), "nothing was published: {}", no);
+    let last = || a.mine()["moves"].as_array().unwrap().last().unwrap()["id"].as_str().unwrap().to_string();
+    a.priya.ok("/api/structure/undo", json!({ "move": last() }));
+    a.publishes();
+    a.goes("Ad", "client-initech", "client-globex");
+    a.publishes();
+    assert_eq!(a.holds("client-globex", "ad-1"), "main:types/ad.yaml");
+    // main renames the file of what leaves meanwhile: taken out of the old one alone it would stay there
+    a.goes("Ad", "client-globex", "acme-internal");
+    a.goes("Lead", "client-initech", "client-globex");
+    let globex = a.dir.join("client-globex");
+    git(&globex, &["mv", "types/ad.yaml", "types/adverts.yaml"]);
+    git(&globex, &["commit", "-q", "-m", "A better name"]);
+    let was = tips();
+    let no = a.priya.no("/api/structure/publish", json!({}));
+    assert!(no.contains("main has Ad of client-globex in another file since your branch began, types/adverts.yaml: press Update my branch") && tips() == was, "{}", no);
+    a.update();
+    a.publishes();
+    assert_eq!((a.holds("acme-internal", "ad-1").lines().count(), a.holds("client-globex", "ad-1").as_str()), (1, ""));
+    assert_eq!((a.holds("acme-internal", "deal_id: d-1").as_str(), a.holds("client-globex", "deal_id: d-1").as_str()), ("main:types/deal.yaml", ""));
     a.server.stop().unwrap();
 }
