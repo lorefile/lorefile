@@ -476,10 +476,11 @@ fn renamed_in(text: &str, kind: &str, def: &str, name: &str, new: &str) -> Optio
     crate::patch::write_yaml(text, &doc).ok()
 }
 
-/// A free file name in a space as its branch has it: `types/order.yaml`, else `types/order-2.yaml` …
-fn free(v: &View, taken: &[String], want: &str) -> String {
+/// A free file name in a space as its branch has it: `types/order.yaml`, else `types/order-2.yaml` … One main has is taken
+/// too, until the last step of a Publish, unless what comes is what is in it: it came home.
+fn free(v: &View, taken: &[String], want: &str, kind: &str, name: &str) -> String {
     let (stem, ext) = want.rsplit_once('.').map(|(s, e)| (s.to_string(), format!(".{}", e))).unwrap_or((want.to_string(), String::new()));
-    std::iter::once(want.to_string()).chain((2..200).map(|n| format!("{}-{}{}", stem, n, ext))).find(|f| !taken.contains(f) && v.text(f).is_none()).unwrap_or_else(|| want.to_string())
+    std::iter::once(want.to_string()).chain((2..200).map(|n| format!("{}-{}{}", stem, n, ext))).find(|f| !taken.contains(f) && v.text(f).is_none() && crate::store::read(&v.dir, f).ok().is_none_or(|t| alone_in(&t, kind, name))).unwrap_or_else(|| want.to_string())
 }
 
 /// Plan the files of a move: (the files at the new home, the files at the old home, each move's own file).
@@ -536,8 +537,9 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
             // the whole file, comments and all, where it was, when that name is free at the new home; else it joins
             // the file of its kind there (a word the glossary, a guardrail the rules) or gets a file of its own
             if whole && new_name.is_none() && vt.text(file).is_none() && !to_files.iter().any(|(f, _)| f == file) {
-                to_files.push((file.clone(), Some(text.clone())));
-                at.insert((kind.clone(), name.clone()), file.clone());
+                let f = if folder.is_empty() { file.clone() } else { free(vt, &to_files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(), file, kind, name) };
+                to_files.push((f.clone(), Some(text.clone())));
+                at.insert((kind.clone(), name.clone()), f);
                 continue;
             }
             if folder.is_empty() {
@@ -554,7 +556,7 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
             } else {
                 let slug = snake(&shown).replace('_', "-");
                 let taken: Vec<String> = to_files.iter().map(|(f, _)| f.clone()).collect();
-                let f = free(vt, &taken, &format!("{}/{}.yaml", folder, slug));
+                let f = free(vt, &taken, &format!("{}/{}.yaml", folder, slug), kind, &shown);
                 let t = crate::patch::write_yaml("", &item_yaml)?;
                 to_files.push((f.clone(), Some(t)));
                 at.insert((kind.clone(), name.clone()), f);

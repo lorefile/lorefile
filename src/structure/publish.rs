@@ -159,6 +159,8 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
             out.push(why);
         } else if let Some(why) = super::update::both_have(ws, &r.draft, m) {
             out.push(why);
+        } else if let Some(why) = Some(m).filter(|m| !m.merge && !m.stub && !back_home(r, m)).and_then(|m| left_behind(ws, &r.draft, m)) {
+            out.push(why);
         }
     }
     // a save a space's policy holds would stop a step half way: said now, before any step (security review, S5)
@@ -289,6 +291,16 @@ pub fn moved_away(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
     }
 }
 
+/// Whether main would still have what a move took out after the last step: in a file the branch, begun before it, says
+/// nothing of. Update my branch takes it out of there too, and then the branch is behind no more.
+fn left_behind(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
+    let (_, repo) = ws.repo_of(&m.from).ok()?;
+    let d = branch::draft(&repo, draft).ok()?.filter(|d| d.behind())?;
+    let (file, _) = super::update::item_on(&repo, &d.head, m, &m.base)?;
+    let says = d.files.iter().any(|(f, t)| *f == file || t.as_deref().is_some_and(|t| super::moves::item_in(t, &m.kind, &m.name).is_some()));
+    (!says).then(|| format!("{} would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", m.from, m.name))
+}
+
 /// The steps of a branch's Publish, in their order.
 pub fn plan(ws: &Ws, r: &Record) -> Vec<Step> {
     let mut steps: Vec<Step> = Vec::new();
@@ -321,8 +333,12 @@ pub fn plan(ws: &Ws, r: &Record) -> Vec<Step> {
     for s in into.iter().copied().chain(r.moves.iter().filter(|m| !m.merge).map(|m| &m.from)) {
         out_of(r, s, &mut order, &mut Vec::new());
     }
-    for t in order.iter().filter(|s| into.contains(s)) {
-        put("add", t, &mut steps);
+    // nothing is taken out at these steps, so all their order must keep is a space's bases before it
+    let mut adds: Vec<&String> = order.iter().filter(|s| into.contains(s)).collect();
+    let bases: std::collections::HashMap<&String, Vec<String>> = adds.iter().map(|s| (*s, ws.dir_of(s).map(|d| crate::compose::base_dirs(&d)).unwrap_or_default().iter().filter_map(|b| Some(b.file_name()?.to_str()?.to_string())).collect())).collect();
+    while !adds.is_empty() {
+        let next = adds.iter().position(|s| !adds.iter().any(|b| b != s && bases[*s].contains(b))).unwrap_or(0);
+        put("add", adds.remove(next), &mut steps);
     }
     for f in order.iter().filter(|s| loses(r, s)) {
         put("remove", f, &mut steps);
@@ -536,6 +552,11 @@ pub(super) fn moved_on<'r>(r: &'r Record, m: &super::Move) -> Option<&'r super::
     r.moves.iter().skip_while(|n| !std::ptr::eq(*n, m)).skip(1).find(|n| !n.merge && n.from == m.to && n.kind == m.kind && n.name == m.new_name())
 }
 
+/// Whether what a move took out came home again on the same branch.
+fn back_home(r: &Record, m: &super::Move) -> bool {
+    std::iter::successors(moved_on(r, m), |n| moved_on(r, n)).any(|n| n.to == m.from && n.new_name() == m.name)
+}
+
 /// Whether the branch takes something out of this space.
 fn loses(r: &Record, space: &str) -> bool {
     r.moves.iter().any(|m| m.from == space && !m.merge)
@@ -571,18 +592,22 @@ fn first_half(r: &Record, repo: &branch::Repo, d: &branch::Draft, space: &str) -
         let new: Vec<String> = repo.changed(&d.base, &d.head)?.into_iter().filter(|(f, gone)| !gone && !all.contains(f) && (f.ends_with(".yaml") || f.ends_with(".yml"))).map(|(f, _)| f).collect();
         for (f, t) in repo.read(&d.head, &new)? {
             if let Some((_, name)) = crate::lineup::things(t.as_deref().unwrap_or_default()).iter().find(|x| began.contains(x)) {
-                return Err(format!("main has {} of {} in another file since your branch began, {}: press Update my branch, then publish again", name, space, f));
+                return Err(format!("main has {} of {} in another file since your branch began, {}: press Update my branch, then publish again", name.replace('\u{1f}', "."), space, f));
             }
         }
     }
-    let stub = |list: &str, name: &str| r.moves.iter().any(|m| m.stub && m.from == space && m.name == name && super::moves::kind_of(&m.kind).is_ok_and(|k| k.1 == list));
+    // what a move takes out for good: whatever the branch has under that name now (a stub, a new thing) waits for step 3
+    let leaves = |list: &str, name: &str| r.moves.iter().any(|m| m.from == space && !m.merge && super::moves::kind_of(&m.kind).is_ok_and(|k| k.1 == list) && crate::lineup::called(list, name, &m.name) && !back_home(r, m));
+    let leaving: std::collections::HashSet<_> = main.values().flatten().flat_map(|t| crate::lineup::things(t)).filter(|(l, n)| leaves(l, n)).collect();
     let mut half = Half { files: Vec::new(), last: Vec::new(), waits: Vec::new() };
-    for (f, t) in &last {
+    for ((f, t), (_, has)) in last.iter().zip(&holds) {
         let was = main.get(f).cloned().flatten();
+        let had = was.as_deref().map(crate::lineup::things).unwrap_or_default();
         let text = match &was {
+            _ if has.iter().any(|x| leaving.contains(x) && !had.contains(x)) => was.clone(),
             Some(w) if f.ends_with(".yaml") || f.ends_with(".yml") => {
-                let elsewhere: Vec<_> = holds.iter().filter(|(g, _)| *g != f).flat_map(|(_, h)| h.iter().map(|(l, n)| (*l, n.clone()))).collect();
-                crate::lineup::nothing_gone(w, t.as_deref(), &elsewhere, &stub).map_err(|e| format!("{} in {}: {}", f, space, e))?
+                let elsewhere: Vec<_> = holds.iter().filter(|(g, _)| *g != f).flat_map(|(_, h)| h.iter().filter(|x| !leaving.contains(x)).map(|(l, n)| (*l, n.clone()))).collect();
+                crate::lineup::nothing_gone(w, t.as_deref(), &elsewhere, &leaves).map_err(|e| format!("{} in {}: {}", f, space, e))?
             }
             Some(w) if t.is_none() => Some(w.clone()),
             _ => t.clone(),

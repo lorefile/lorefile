@@ -252,6 +252,12 @@ impl Acme {
         all.dedup();
         all
     }
+    /// Which of `also` a space's main held in its first commit that had this.
+    fn once(&self, space: &str, had: &str, also: &[&str]) -> Vec<bool> {
+        let d = self.dir.join(space);
+        let first = git(&d, &["rev-list", "--reverse", "--first-parent", "main"]).lines().find(|c| !git(&d, &["grep", "-l", had, c]).is_empty()).unwrap_or_else(|| panic!("{} never had {}", space, had)).to_string();
+        also.iter().map(|x| !git(&d, &["grep", "-l", x, &first]).is_empty()).collect()
+    }
     fn update(&self) -> String {
         self.priya.ok("/api/structure/update", json!({}))["summary"].as_str().unwrap().to_string()
     }
@@ -866,7 +872,7 @@ fn what_cant_be_right_half_way_is_refused_before_the_first_step() {
     git(&globex, &["commit", "-q", "-m", "A better name"]);
     let was = tips();
     let no = a.priya.no("/api/structure/publish", json!({}));
-    assert!(no.contains("main has Ad of client-globex in another file since your branch began, types/adverts.yaml: press Update my branch") && tips() == was, "{}", no);
+    assert!(no.contains("client-globex would still have Ad afterwards, as main changed there since your branch began: press Update my branch") && tips() == was, "{}", no);
     a.update();
     a.publishes();
     assert_eq!((a.holds("acme-internal", "ad-1").lines().count(), a.holds("client-globex", "ad-1").as_str()), (1, ""));
@@ -938,4 +944,82 @@ fn a_link_is_kept_when_a_publish_stops_half_way() {
         }
         a.server.stop().unwrap();
     }
+}
+
+/// A space is published after the base it builds on, when what comes in names what goes to the base: refused at the first
+/// step, for ever, as the base's own Project goes to a space that something leaves for the first one.
+#[test]
+fn a_base_is_published_before_what_builds_on_it() {
+    if !has_git() {
+        return;
+    }
+    let note = entity("Note", "What was said.", &format!("{}  team_id: {{ type: string, description: Which team. }}\n", NAMED), "n-1", "relationships:\n  to_team: { to: Team, cardinality: many-to-one, via: team_id }\n");
+    let a = acme_on("base-first", "uses:\n  - { space: acme-base }\n", &[MEETING], &[], Some(&[TEAM, ("types/note.yaml", &note)]));
+    for (name, from, to) in [("Team", "client-initech", "acme-base"), ("Note", "client-initech", "client-globex"), ("Project", "acme-base", "acme-sales"), ("Meeting", "acme-sales", "client-globex")] {
+        a.goes(name, from, to);
+    }
+    assert_eq!(a.mine()["problems"], json!([]));
+    a.publishes();
+    assert_eq!(["One team of ours", "n-1", "Office move", "One meeting"].map(|x| ["acme-base", "client-globex", "acme-sales"].iter().filter(|s| !a.holds(s, x).is_empty()).copied().collect::<Vec<_>>()), [["acme-base"], ["client-globex"], ["acme-sales"], ["client-globex"]]);
+    a.server.stop().unwrap();
+}
+
+/// Nothing is in neither place for a moment: what comes in under a file name main still has gets one of its own, and a new
+/// thing under the name of one that left waits until that one is gone from main.
+#[test]
+fn nothing_is_in_neither_place_for_a_moment() {
+    if !has_git() {
+        return;
+    }
+    let ad = entity("Ad", "One ad.", NAMED, "ad-1", "");
+    let (person, staff) = (entity("Person", "Somebody of theirs.", NAMED, "p-1", ""), format!("# Ours\n{}", entity("Staff", "One of us.", NAMED, "s-1", "")));
+    // two of one file name change places
+    let a = acme_with("change-places", &[MEETING, ("types/people.yaml", &staff)], &[("types/people.yaml", &person)], Some(&[("types/ad.yaml", &ad)]));
+    a.goes("Ad", "client-initech", "client-globex");
+    a.goes("Person", "client-globex", "acme-internal");
+    a.goes("Staff", "acme-internal", "client-globex");
+    a.publishes();
+    assert_eq!(a.once("client-globex", "ad-1", &["s-1", "p-1"]), [true, true], "Staff came in with Ad, before it left");
+    assert_eq!((a.holds("client-globex", "s-1").as_str(), a.main("client-globex", "types/people-2.yaml").as_str()), ("main:types/people-2.yaml", staff.trim()));
+    assert_eq!((a.holds("acme-internal", "p-1").lines().count(), a.holds("acme-internal", "s-1").as_str(), a.holds("client-globex", "p-1").as_str()), (1, "", ""));
+    // it goes home under the name it had there
+    a.goes("Ad", "client-globex", "client-initech");
+    a.goes("Ad", "client-initech", "client-globex");
+    assert_eq!(a.branch("client-globex", "types/ad.yaml"), ad.trim());
+    a.server.stop().unwrap();
+    // their own Contact, in the file ours was in, and in another
+    for file in ["contact", "client-contact"] {
+        let a = acme_with(&format!("new-{}", file), &[MEETING, ("types/ad.yaml", &ad)], &[("types/contact.yaml", &entity("Contact", "Somebody we talk to.", NAMED, "ours-1", ""))], None);
+        a.goes("Contact", "client-globex", "acme-internal");
+        let (said, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_change", json!({ "space": "client-globex", "file": format!("types/{}.yaml", file), "content": entity("Contact", "Somebody of theirs.", NAMED, "theirs-1", ""), "reason": "Their own" }));
+        assert!(!bad, "{}", said);
+        a.goes("Ad", "acme-internal", "client-globex");
+        a.publishes();
+        assert_eq!(a.once("client-globex", "ad-1", &["ours-1", "theirs-1"]), [true, false], "{}: ours is there until acme-internal has it", file);
+        assert_eq!((a.holds("client-globex", "ours-1").as_str(), a.holds("client-globex", "theirs-1").lines().count(), a.holds("acme-internal", "ours-1").lines().count(), a.holds("acme-internal", "theirs-1").as_str()), ("", 1, 1, ""));
+        a.server.stop().unwrap();
+    }
+}
+
+/// Sam publishes a new Ad in client-globex after Priya's branch began there, and Priya moves it away: Publish said it
+/// worked, and Ad was still there. It asks for Update my branch first, before any step, and then Ad is gone from there.
+#[test]
+fn what_main_added_since_leaves_only_after_an_update() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("added-since", &[MEETING], &[]);
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Order", "text": "One order of theirs." }));
+    a.sam.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "Ad", "content": entity("Ad", "One ad.", NAMED, "ad-1", "") }));
+    a.sam.ok("/s/client-globex/api/draft/publish", json!({}));
+    a.moved("Ad");
+    let says = "client-globex would still have Ad afterwards, as main changed there since your branch began: press Update my branch, then publish again";
+    assert_eq!(a.mine()["problems"], json!([says]));
+    let no = a.priya.no("/api/structure/publish", json!({}));
+    assert!(no.contains(says) && a.holds("acme-internal", "ad-1").is_empty(), "{}", no);
+    a.update();
+    assert_eq!(a.mine()["problems"], json!([]));
+    a.publishes();
+    assert_eq!((a.holds("client-globex", "ad-1").as_str(), a.holds("acme-internal", "ad-1").lines().count(), a.holds("client-globex", "One order of theirs").lines().count()), ("", 1, 1));
+    a.server.stop().unwrap();
 }

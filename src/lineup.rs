@@ -421,6 +421,13 @@ fn name_of(list: &str, item: &Yaml) -> Option<String> {
     Some(if list == "terms" { name.trim().to_lowercase() } else { name })
 }
 
+/// Whether an item's name in the list `list` (`things`) is the one a person says: a word in any capitals, a link without
+/// the entity it starts from.
+pub(crate) fn called(list: &str, item: &str, name: &str) -> bool {
+    let own = item.rsplit('\u{1f}').next().unwrap_or(item);
+    own == name || (list == "terms" && own == name.trim().to_lowercase())
+}
+
 /// The lists whose things a file is kept for (`nothing_gone`): the definitions, and what they stand on.
 const KEPT: [&str; 12] = ["terms", "questions", "entities", "actions", "constraints", "metrics", "functions", "field_sets", "sources", "relationships", "areas", "uses"];
 
@@ -444,15 +451,15 @@ fn things_of(doc: &Yaml) -> Vec<(&'static str, String)> {
 }
 
 /// A file on its way from `was` to `now` (`None`: it goes) when nothing is taken away yet: `now`, and what of `was` isn't
-/// in it, as it was. `elsewhere`: what has its place in another file by then. `stub`: what is there in name only by then.
-pub(crate) fn nothing_gone(was: &str, now: Option<&str>, elsewhere: &[(&str, String)], stub: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
+/// in it, as it was. `elsewhere`: what has its place in another file by then. `leaves`: what is taken out of the space,
+/// whatever is there under its name by then.
+pub(crate) fn nothing_gone(was: &str, now: Option<&str>, elsewhere: &[(&str, String)], leaves: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
     let read = |t: &str| serde_yaml::from_str::<Yaml>(t).map_err(|e| e.to_string());
     let (old, new) = (read(was)?, now.map(read).transpose()?.unwrap_or(Yaml::Mapping(Mapping::new())));
     let away = |list: &'static str, n: &String| elsewhere.contains(&(list, n.clone()));
-    let only_name = |list: &str, n: &str, item: &Yaml| stub(list, n) && item.get("retired").is_some();
-    // a file that goes, and one whose one thing goes or stays in name only: as it was, to the letter
+    // a file that goes, and one whose one thing goes: as it was, to the letter
     let goes = match own_name(&old) {
-        Some((l, n)) => !away(l, &n) && (own_name(&new) != Some((l, n.clone())) || only_name(l, &n, &new)),
+        Some((l, n)) => !away(l, &n) && (own_name(&new) != Some((l, n.clone())) || leaves(l, &n)),
         None => now.is_none() && !things_of(&old).iter().any(|(l, n)| away(l, n)),
     };
     if goes {
@@ -465,7 +472,7 @@ pub(crate) fn nothing_gone(was: &str, now: Option<&str>, elsewhere: &[(&str, Str
             let name = name_of(list, &item);
             let there = name.as_ref().and_then(|n| items.iter().position(|i| name_of(list, i).as_ref() == Some(n)));
             match (name, there) {
-                (Some(n), Some(i)) if only_name(list, &n, &items[i]) => items[i] = item,
+                (Some(n), Some(i)) if leaves(list, &n) => items[i] = item,
                 (Some(n), None) if !away(list, &n) => items.insert(at.min(items.len()), item),
                 _ => {}
             }
@@ -1326,7 +1333,7 @@ mod tests {
                 let Some(kind) = [("entities", "entity"), ("terms", "term"), ("metrics", "metric"), ("actions", "action"), ("functions", "function")].iter().find(|(l, _)| *l == list).map(|(_, k)| k.to_string()) else { continue };
                 let Ok(stub) = crate::structure::moves::take_out_of(&was, "f.yaml", &[(kind, name.clone())], "acme-internal", &|_, _| true) else { continue };
                 assert!(stub.as_ref().is_some_and(|s| s.contains("retired:")), "{}: {:?}", at.display(), stub);
-                assert_eq!(nothing_gone(&was, stub.as_deref(), &[], &|l, n| l == list && n == name).unwrap().as_deref(), Some(was.as_str()), "{}: {}", at.display(), name);
+                assert_eq!(nothing_gone(&was, stub.as_deref(), &[], &|l, n| l == list && called(l, n, &name)).unwrap().as_deref(), Some(was.as_str()), "{}: {}", at.display(), name);
                 stubs += 1;
             }
         }
@@ -1334,6 +1341,7 @@ mod tests {
         // a link in a file of its own leaves too, and what stays beside something that leaves is as the branch has it
         let link = "relationship: at_order\nfrom: Visit\nto: Order # what it was about\n";
         assert_eq!(things(link), [("relationships", "Visit\u{1f}at_order".to_string())]);
+        assert!(called("relationships", "Visit\u{1f}at_order", "at_order") && called("terms", "mrr", "MRR") && !called("entities", "ad", "Ad"));
         let (was, now) = ("entities:\n  - entity: Ad\n  - entity: Zz\n", "entities:\n  - entity: Zz\n    description: The last one.\n");
         assert_eq!(nothing_gone(was, Some(now), &[], &|_, n| n == "Ad").unwrap().unwrap(), "entities:\n  - entity: Ad\n  - entity: Zz\n    description: The last one.\n");
     }
