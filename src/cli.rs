@@ -3225,7 +3225,8 @@ fn space_structure(op: &SpaceCmd, dir: &Path, json_out: bool) -> Result<()> {
         SpaceCmd::Publish { by: who_by, .. } => {
             let by = format!("{} via CLI", crate::trust::who_said(who_by));
             // the command line is the folder's owner: every space is theirs to publish in
-            structure::publish::start(&ws, &draft, &by, &cfg_for, &|_: &str| true).map(|p| format!("Published {}'s branch in {}: every agent reads it now", p.person, structure::count(p.steps.len(), "step")))
+            let left = structure::card::left_behind(structure::load(&recs, &draft).ok().flatten().map(|(r, _)| r).as_ref());
+            structure::publish::start(&ws, &draft, &by, &cfg_for, &|_: &str| true).map(|p| format!("Published {}'s branch in {}: every agent reads it now{}", p.person, structure::count(p.steps.len(), "step"), left))
         }
         _ => unreachable!(),
     };

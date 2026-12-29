@@ -110,6 +110,10 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
 pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in &r.clashes {
+        if super::update::joined_of(r, c).is_some() {
+            out.push(super::update::joined_words(c));
+            continue;
+        }
         out.push(format!("{} was changed on main in {} and on your branch in {}: keep yours, or take main's", c.name, c.from, c.to));
     }
     for m in &r.merges {
@@ -147,6 +151,9 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     // a definition another branch moved away first: the second to publish gets the clash (Part 8)
     for m in r.moves.iter().filter(|m| !m.merge) {
         if let Some(why) = moved_away(ws, &r.draft, m) {
+            out.push(why);
+        } else if let Some(why) = super::update::joined_waits(ws, r, m).filter(|w| !out.contains(w)) {
+            // its rows are in another entity: what main changed since would go with the old one, in neither place
             out.push(why);
         }
     }
@@ -362,6 +369,9 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, may: &dy
             Ok(())
         } else if !may(&step.space) {
             Err(format!("{} may not publish in {}: an Editor or an Owner there finishes it", crate::trust::who_said(by), step.space))
+        } else if let Some(why) = rec.as_ref().filter(|_| step.what == "remove").and_then(|r| r.moves.iter().filter(|m| m.from == step.space && !m.merge).find_map(|m| super::update::joined_waits(ws, r, m).map(|w| (w, r.clashes.iter().any(|c| c.name == m.name && c.from == m.from))))) {
+            // main changed what this step takes out, since its rows went elsewhere: it waits, whatever is done already
+            Err(if why.1 { format!("{}. Cancel the publish, choose, then publish again", why.0) } else { why.0 })
         } else {
             ws.save(|| run(ws, &p, rec.as_ref(), &step, by, cfg_for))
         };

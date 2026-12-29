@@ -146,6 +146,7 @@
 #[cfg(feature = "serve")]
 mod access;
 mod advice;
+mod join_rows;
 mod answer;
 mod api;
 pub use api::*;

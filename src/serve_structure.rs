@@ -307,7 +307,10 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         // Finish: the publish in progress, never a branch the body names, by its person, the workspace's owner or
         // whoever may accept it; anybody else is told there is none (security review, B3)
         "/api/structure/finish" => match structure::publish::current(&ws).ok().flatten() {
-            Some((p, _)) if sees(&p, &draft) => structure::publish::finish(&ws, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch: {} steps, every space live", p.person, p.steps.len())),
+            Some((p, _)) if sees(&p, &draft) => {
+                let left = structure::card::left_behind(structure::load(&recs, &p.draft).ok().flatten().map(|(r, _)| r).as_ref());
+                structure::publish::finish(&ws, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch: {} steps, every space live{}", p.person, p.steps.len(), left))
+            }
             _ => Err("no publish is in progress".into()),
         },
         "/api/structure/publish" | "/api/structure/accept" | "/api/structure/not_now" => {
@@ -349,7 +352,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
                         // (security re-check, N2)
                         Err("Another publish is in progress in this workspace: try again shortly.".to_string())
                     } else {
-                        structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now", p.person, p.steps.len()))
+                        structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now{}", p.person, p.steps.len(), structure::card::left_behind(Some(&r))))
                     }
                 }
             }

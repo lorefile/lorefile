@@ -353,7 +353,7 @@ fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
     let addr = a.server.addr();
     let gpt = a.priya.chatgpt();
     let s = save(addr, &gpt, "propose_patch", json!({ "space": "client-globex", "reason": "Who we talk to", "ops": [
-        { "op": "add_type", "name": "Contact", "description": "Somebody at Globex.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." }, "role": { "type": "string", "description": "Their job." }, "mood": { "type": "string", "description": "Nobody wrote one yet." } } },
+        { "op": "add_type", "name": "Contact", "description": "Somebody at Globex.", "properties": { "contact_id": { "type": "string", "key": true, "description": "Our number." }, "name": { "type": "string", "description": "Their name." }, "role": { "type": "string", "description": "Their job." } } },
         { "op": "set_row", "type": "Contact", "key": "gx-1", "set": { "name": "Maya Ortiz", "role": "Head of growth" } } ] }));
     let st = step(&s, "belongs_elsewhere:Contact");
     assert!(st["title"].as_str().unwrap().contains("Add Contact to acme-internal"), "{:#}", st);
@@ -383,7 +383,7 @@ fn a_contact_in_a_clients_space_goes_into_the_internal_ones_in_one_move() {
         { "op": "set_row", "type": "Contact", "key": "in-1", "set": { "name": "Someone else" } } ] }));
     assert_eq!(step(&s, "belongs_elsewhere:Contact")["call"]["args"]["op"], "set_row", "{:#}", s["next_steps"]);
     let (st, no) = a.priya.send("POST", "/s/client-initech/api/structure/move", Some(&json!({ "names": [{ "kind": "entity", "name": "Contact" }], "to": "acme-internal" })));
-    assert!(st >= 400 && no.to_string().contains("it has a row with the same key"), "{} {}", st, no);
+    assert!(st >= 400 && no.to_string().contains("both have a row in-1"), "{} {}", st, no);
 }
 
 /// Never name a space, or what is in it, to a caller who can't open it: Sam's AI hears of no other space.

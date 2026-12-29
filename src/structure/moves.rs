@@ -626,7 +626,8 @@ pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &
     match plan_move(ws, who, items, from, to, &How::default()) {
         Ok(p) => json!({
             "ok": true,
-            "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with })).collect::<Vec<_>>(),
+            "moves": p.moved.iter().map(moves_json).collect::<Vec<_>>(),
+            "kept": p.moved.iter().filter(|m| !m.kept.is_empty()).map(|m| m.kept.clone()).collect::<Vec<_>>(),
             "copied": p.moved.iter().flat_map(|m| m.copied.clone()).collect::<Vec<_>>(),
             "areas": p.moved.iter().filter_map(|m| m.area.as_ref().map(|a| format!("{} in {}", m.renamed.as_deref().unwrap_or(&m.name), a))).collect::<Vec<_>>(),
             "checked": p.moved.iter().filter(|m| m.checked).map(|m| m.name.clone()).collect::<Vec<_>>(),
@@ -644,6 +645,11 @@ pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &
             needs_of(ws, who, items, from, &e)
         }
     }
+}
+
+/// One definition of a plan, as the preview and Look first list it.
+fn moves_json(m: &Move) -> serde_json::Value {
+    serde_json::json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with, "joined": m.joined, "kept": m.kept })
 }
 
 /// Plan a move: every file of every space it touches, and its entries, checked; nothing written.
@@ -915,7 +921,8 @@ fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &
     json!({
         "ok": true,
         "spaces": out_spaces,
-        "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with })).collect::<Vec<_>>(),
+        "moves": p.moved.iter().map(moves_json).collect::<Vec<_>>(),
+        "kept": p.moved.iter().filter(|m| !m.kept.is_empty()).map(|m| m.kept.clone()).collect::<Vec<_>>(),
         "copied": p.moved.iter().flat_map(|m| m.copied.clone()).collect::<Vec<_>>(),
         "stubs": p.moved.iter().filter(|m| m.stub).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "stays": p.held,
@@ -950,6 +957,8 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let mut found: Vec<(String, String, String)> = Vec::new();
     // entities whose rows go into the one of their name at the new home (0.4.38)
     let mut joined: Vec<String> = Vec::new();
+    // what the change moves by name: a metric that goes with its entity isn't left behind
+    let going: Vec<(String, String)> = items.iter().filter_map(|(k, n)| Some((kind_of(k).ok()?.0.to_string(), n.trim().to_string()))).collect();
     for (k, n) in items {
         let &(kind, ..) = kind_of(k)?;
         let (name, file) = find(&vf.ont, kind, n).ok_or_else(|| format!("{} has no {} `{}` (nothing was written)", from, kind_words(kind), n.trim()))?;
@@ -969,11 +978,18 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         if !how.replaces.contains(&(kind.to_string(), name.clone())) {
             if let Some((there, f)) = find(&vt.ont, kind, &at_home) {
                 let whose = vt.ont.layer_of(&f).map(|b| format!(" (from {})", b)).unwrap_or_default();
-                // the same entity is kept there: its rows go into it, and nothing is described twice (0.4.38)
-                let why = if kind == "entity" && !how.merge && !how.as_base { crate::advice::rows_may_join(&vf.ont, &vt.ont, &name, who.private) } else { Err(String::new()) };
-                match why {
-                    Ok(()) => joined.push(name.clone()),
-                    Err(why) => return Err(format!("{} has {} {} already{}{}: rename one first, or merge the spaces and choose (nothing was written)", to, a_kind(kind), there, whose, if why.is_empty() { why } else { format!(", and its rows can't go into that one ({})", why) })),
+                // the same entity is kept there: its rows go into it, and nothing is described twice (0.4.38). Only when
+                // nothing of this one is lost or changes its meaning on the way (`join_rows`)
+                let may = kind == "entity" && !how.merge && !how.as_base;
+                match crate::join_rows::stops(&vf.ont, &vt.ont, &name, who.private).filter(|_| may) {
+                    None if may => {
+                        let list = crate::join_rows::differ(&vf.ont, &vt.ont, &name, who.private, &going);
+                        if !list.is_empty() {
+                            return Err(format!("{} Settle these first, or give one of them another name. (nothing was written)", crate::join_rows::refusal(from, to, &name, &list)));
+                        }
+                        joined.push(name.clone());
+                    }
+                    why => return Err(format!("{} has {} {} already{}{}: rename one first, or merge the spaces and choose (nothing was written)", to, a_kind(kind), there, whose, why.map(|w| format!(", and its rows can't go into that one ({})", w)).unwrap_or_default())),
                 }
             }
         }
@@ -1021,7 +1037,10 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         }
     }
     let id = super::new_id("m");
-    let base = vf.repo.head()?;
+    let head = vf.repo.head()?;
+    // what a change on main is measured from: main as this branch has the definition, which is where the branch began
+    // when it changed that file since and main moved on (what main added there isn't in what moves)
+    let base_of = |file: &str| vf.draft.as_ref().filter(|d| d.files.iter().any(|(f, _)| f == file)).map(|d| d.base.clone()).unwrap_or_else(|| head.clone());
     let (mut to_files, by_file, at) = plan(vf, vt, &found, how, &joined)?;
     // keep both, renamed: what this merge moved before follows the new name, in the same save (so taking the choice
     // back takes this back too)
@@ -1409,12 +1428,14 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
             at: at_now.clone(),
             in_save: String::new(),
             out_save: String::new(),
-            base: base.clone(),
+            base: base_of(f),
             with: with.get(&(k.clone(), n.clone())).cloned(),
             copied: if i == 0 { copied.clone() } else { Vec::new() },
             area: if k == "entity" { area_of.get(n).cloned() } else { None },
             checked: !(k == "entity" && joined.contains(n)) && vf.ont.grade_of(trust_kind(k), n).grade == Some(crate::schema::Grade::Checked),
             joined: k == "entity" && joined.contains(n),
+            rows: if k == "entity" && joined.contains(n) { crate::join_rows::row_names(&vf.ont, n) } else { Vec::new() },
+            kept: if k == "entity" && joined.contains(n) { crate::join_rows::kept(&vf.ont, &vt.ont, n, to) } else { String::new() },
         })
         .collect();
     let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as {}, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, if stubs.len() == 1 { "a retired stub" } else { "retired stubs" }, if stubs.len() == 1 { "it" } else { "them" }) };
@@ -1441,7 +1462,9 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
-    let join_words = if joined.is_empty() { String::new() } else { format!("; {} had {} already, so {} rows went into {}", to, joined.join(", "), if joined.len() == 1 { "its" } else { "their" }, if joined.len() == 1 { "that one" } else { "those" }) };
+    // what stays behind is said with it: whose words are kept
+    let kept: String = moved.iter().filter(|m| !m.kept.is_empty()).map(|m| format!("; {}", m.kept)).collect();
+    let join_words = if joined.is_empty() { String::new() } else { format!("; {} had {} already, so {} rows went into {}{}", to, joined.join(", "), if joined.len() == 1 { "its" } else { "their" }, if joined.len() == 1 { "that one" } else { "those" }, kept) };
     let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, join_words, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() });
     Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
 }
@@ -1591,6 +1614,40 @@ pub(crate) fn private_kind(kind: &str) -> crate::private::Kind {
     }
 }
 
+/// The saves on the person's branch in one space that a change of structure made for the move `id` (each ends
+/// `Lorefile-Move: <id>`), the latest first.
+fn made_for(ws: &Ws, draft: &str, space: &str, id: &str) -> Result<Vec<String>, String> {
+    let (_, repo) = ws.repo_of(space)?;
+    let Some(d) = crate::branch::draft(&repo, draft)? else { return Ok(Vec::new()) };
+    let range = format!("{}..{}", d.base, d.tip);
+    let rows = crate::history::current().log(&repo.top, &crate::history::LogAsk { rev: &range, no_merges: true, ..Default::default() }, crate::history::How::Plumb)?;
+    let mark = format!("{}: {}", TRAILER, id);
+    Ok(rows.iter().filter(|e| e.body.lines().any(|l| l.trim() == mark)).map(|e| crate::mine::id_of(&e.id)).collect())
+}
+
+/// What main changed, in the files a move's save took definitions out of, between the move and the branch's last Update
+/// my branch: taking the save out puts back what the branch had before, without it, and publishing that would undo it on
+/// main. Each such file as it should be instead; `Err` names one both changed in the same lines.
+fn mains_since(repo: &crate::branch::Repo, d: &crate::branch::Draft, s: &crate::mine::Save) -> Result<Vec<(String, Option<String>)>, String> {
+    let began = crate::history::current().merge_base(&repo.top, &d.base, &s.before)?;
+    if began == d.base {
+        return Ok(Vec::new());
+    }
+    let (was, now) = (repo.read(&began, &s.files)?, repo.read(&d.base, &s.files)?);
+    let text = |all: &HashMap<String, Option<String>>, f: &str| all.get(f).cloned().flatten();
+    let mut out = Vec::new();
+    for (f, back) in crate::mine::without(repo, d, s)? {
+        let (was, now) = (text(&was, &f), text(&now, &f));
+        if was != now {
+            let both = crate::mine::lay(now.as_deref(), was.as_deref(), back.as_deref(), &f)?;
+            if both != back {
+                out.push((f, both));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Undo one move (every definition moved in that change): its commits taken out of the person's branch in each
 /// space, the old home's first, and its entries gone from the record.
 pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
@@ -1609,8 +1666,41 @@ pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
             saves.push((p.space.clone(), p.save.clone()));
         }
     }
-    saves.push((first.to.clone(), first.in_save.clone()));
     super::shape::busy(ws, who.draft)?;
+    // at the new home: what Update my branch or a choice wrote for this move after it came in ("Followed main",
+    // "Took main's"), the latest first, then the save that brought it in. What other saves added there stays.
+    let mut there = made_for(ws, who.draft, &first.to, id)?;
+    there.retain(|s| *s != first.in_save);
+    there.push(first.in_save.clone());
+    // the latest of them checked first, so a later save that changed the same rows is named before anything is undone
+    {
+        let (_, repo) = ws.repo_of(&first.to)?;
+        if let Some(d) = crate::branch::draft(&repo, who.draft)? {
+            let all = crate::mine::saves(&repo, &d)?;
+            if let Some(s) = there.iter().find_map(|id| all.iter().find(|s| s.id == *id && s.live())) {
+                crate::mine::without(&repo, &d, s).map_err(|f| format!("{} changed in {} after the move, in the same lines of {}: take that save out first, then undo the move (nothing was undone)", first.name, first.to, f))?;
+                // a row it brought that was changed there since would stay there, and be here again too
+                for m in moved.iter().filter(|m| m.joined) {
+                    let rows = super::update::rows_changed_since(ws, who.draft, m, s.commits.last().map(String::as_str).unwrap_or_default())?;
+                    if !rows.is_empty() {
+                        return Err(format!("In {}, {} of {} changed after the move: set {} back first, then undo the move (nothing was undone)", m.to, rows, m.name, if rows.starts_with("row ") || rows.starts_with("1 ") { "it" } else { "them" }));
+                    }
+                }
+            }
+        }
+    }
+    saves.extend(there.into_iter().map(|s| (first.to.clone(), s)));
+    // and what main changed in the old home since goes with what is put back there
+    let live_out = |repo: &crate::branch::Repo, d: &crate::branch::Draft| -> Result<Option<crate::mine::Save>, String> { Ok(crate::mine::saves(repo, d)?.into_iter().find(|s| s.id == first.out_save && s.live())) };
+    let mut mains: Vec<(String, Option<String>)> = Vec::new();
+    {
+        let (_, repo) = ws.repo_of(&first.from)?;
+        if let Some(d) = crate::branch::draft(&repo, who.draft)? {
+            if let Some(s) = live_out(&repo, &d)? {
+                mains = mains_since(&repo, &d, &s).map_err(|f| format!("{} changed on main in {} and on your branch, in the same lines of {}: this move can't be undone by itself (nothing was undone)", first.name, first.from, f))?;
+            }
+        }
+    }
     // one save for each space, the old home's first
     for (space, save) in &saves {
         ws.save(|| {
@@ -1619,6 +1709,16 @@ pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
             let all = crate::mine::saves(&repo, &d)?;
             if all.iter().any(|s| s.id == *save && s.live()) {
                 crate::mine::take_out(&repo, &d, save, who.by)?;
+                if *save == first.out_save && !mains.is_empty() {
+                    // as Update my branch writes it: no save of anybody's
+                    let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
+                    let mut files: Vec<(String, Option<String>)> = d.files.iter().filter(|(f, _)| !mains.iter().any(|(m, _)| m == f)).cloned().collect();
+                    files.extend(mains.iter().cloned());
+                    let lock = crate::edit::repo_lock(&repo.top);
+                    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let c = repo.commit(&d.base, &[&d.tip, &d.base], &files, who.by, None, &format!("Update the branch with {}, what moved back as it is there now", repo.main))?;
+                    repo.set(&d.refname, &c, Some(&d.tip))?;
+                }
             }
             Ok(())
         })?;
@@ -1628,6 +1728,9 @@ pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
     ws.record(who.draft, who.person, |r| {
         r.moves.retain(|m| m.id != id);
         r.pointed.retain(|p| p.move_id != id);
+        // a choice about what isn't moved any more waits for nobody
+        let left: Vec<(String, String, String)> = r.moves.iter().map(|m| (m.kind.clone(), m.name.clone(), m.from.clone())).collect();
+        r.clashes.retain(|c| left.contains(&(c.kind.clone(), c.name.clone(), c.from.clone())));
         Ok(())
     })?;
     Ok(format!("Undid the move of {} from {} to {}: they are where they were, on your branch too", count(n, "definition"), from, to))

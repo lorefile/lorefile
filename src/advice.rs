@@ -1189,42 +1189,7 @@ impl<'a> Steps<'a> {
     }
 }
 
-/// Whether the rows of `here`'s entity can go into the one of the same name `there` (0.4.38): both keep their rows in
-/// their own files, by the same key, and that one has every field these rows fill. Nothing hidden here is shown there,
-/// and no row of it is written over. Otherwise why not.
-pub fn rows_may_join(here: &Ontology, there: &Ontology, name: &str, sees_private: bool) -> Result<(), String> {
-    let find = |o: &Ontology| o.types.values().find(|t| t.name.eq_ignore_ascii_case(name)).cloned();
-    let (Some(a), Some(b)) = (find(here), find(there)) else { return Err("one of them isn't there".into()) };
-    if there.layer_of(&b.file).is_some() || !live(&b) || crate::private::under_private(&b.file) || (!sees_private && PrivateSet::of(there).is_private(Kind::Entity, &b.name)) {
-        return Err("it isn't that space's own to add to".into());
-    }
-    if a.instances.is_empty() {
-        return Err("it has no rows here".into());
-    }
-    if [&a, &b].iter().any(|t| t.source.is_some() || t.sample.is_some() || t.rows_of.is_some()) {
-        return Err("one of them reads its rows from a table".into());
-    }
-    let keys = b.key_properties();
-    if keys.is_empty() || keys != a.key_properties() {
-        return Err("their rows aren't told apart the same way".into());
-    }
-    let filled: std::collections::BTreeSet<&String> = a.instances.iter().flat_map(|r| r.keys()).filter(|k| k.as_str() != "decided").collect();
-    let missing: Vec<&str> = filled.iter().filter(|k| !b.properties.contains_key(k.as_str())).map(|k| k.as_str()).collect();
-    if !missing.is_empty() {
-        return Err(format!("that one has no field {}: add it there first", missing.join(", ")));
-    }
-    let hidden = b.masked_fields();
-    let shown: Vec<String> = a.masked_fields().into_iter().filter(|f| !hidden.contains(f)).collect();
-    if !shown.is_empty() {
-        return Err(format!("{} is hidden here and not there: hide it there first", shown.join(", ")));
-    }
-    let key = |r: &indexmap::IndexMap<String, serde_yaml::Value>| -> Vec<String> { keys.iter().map(|k| r.get(k.as_str()).map(crate::ontology::yaml_words).unwrap_or_default().to_lowercase()).collect() };
-    let have: Vec<Vec<String>> = b.instances.iter().map(key).collect();
-    if a.instances.iter().any(|r| have.contains(&key(r))) {
-        return Err("it has a row with the same key".into());
-    }
-    Ok(())
-}
+pub use crate::join_rows::rows_may_join;
 
 #[cfg(test)]
 #[path = "advice_tests.rs"]

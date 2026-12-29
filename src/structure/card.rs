@@ -78,7 +78,7 @@ pub fn card(ws: &Ws, r: &Record, may_accept: bool, own: bool, require_review: bo
             "from": from,
             "to": to,
             "merge": these.iter().any(|m| m.merge),
-            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked, "joined": m.joined })).collect::<Vec<_>>(),
+            "names": these.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "as": m.renamed, "replaces": m.replaces, "stub": m.stub, "with": m.with, "area": m.area, "checked": m.checked, "joined": m.joined, "kept": m.kept })).collect::<Vec<_>>(),
             "words": move_words(from, to, &these),
         }));
     }
@@ -129,7 +129,7 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
                 None => m.name.clone(),
             };
             if m.joined {
-                w.push_str(&format!(" (its rows, into the {} there)", m.name));
+                w.push_str(&format!(" (its rows, into the {} there{})", m.name, if m.kept.is_empty() { String::new() } else { format!("; {}", m.kept) }));
             }
             if let Some(x) = &m.with {
                 w.push_str(&format!(" (came with {})", x));
@@ -152,6 +152,12 @@ fn move_words(from: &str, to: &str, these: &[&super::Move]) -> String {
         out.push_str(&format!(" · {} {} checked against {}'s data: graded again at Publish, and checked in {} again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to));
     }
     out
+}
+
+/// What a Publish of this branch leaves behind, said with it: whose words are kept where rows went into an entity
+/// that was there. Empty when nothing is.
+pub fn left_behind(r: Option<&Record>) -> String {
+    r.iter().flat_map(|r| r.moves.iter()).filter(|m| !m.kept.is_empty()).map(|m| format!(". {}", m.kept)).collect()
 }
 
 /// Whether a save's subject is one the change of structure makes itself.
