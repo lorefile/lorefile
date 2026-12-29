@@ -94,7 +94,7 @@ fn our_own_notes_belong_in_the_internal_space() {
     let x = s.iter().find(|x| x.id == "belongs_elsewhere:Contact").unwrap();
     assert_eq!((x.title.as_str(), &x.call), ("Add the rows of Contact to acme-internal", &json!({ "tool": "describe", "args": { "space": "acme-internal", "name": "Contact" } })), "{:#?}", x);
     assert_eq!(x.ask.as_deref(), Some("Contact looks like your team's own notes. Will the customer read client-globex? If so, acme-internal has Contact already. Shall I add these there?"));
-    for words in ["After a yes, read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use)", "with keys nobody uses there (never write over a row)", "two projects both keyed `website`", "under a key of its own (`globex-website`) and point the row at it", "Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space): taken out of use is not enough"] {
+    for words in ["After a yes, read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use)", "with keys nobody uses there (never write over a row)", "two projects both keyed `website`", "under a key of its own (`globex-website`) and point the row at it", "Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `title` and a `reason` that don't name the other space): taken out of use is not enough"] {
         assert!(x.why.contains(words), "{}: {}", words, x.why);
     }
     assert!(!format!("{:?}", x).contains("Ana") && !format!("{:?}", x).contains("ana@"), "{:#?}", x);

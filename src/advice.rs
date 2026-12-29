@@ -38,7 +38,7 @@ const IN_CALL: usize = 40;
 /// How many ops with something left to fill in a call writes out.
 const TO_FILL: usize = 4;
 /// What an AI does once a person says yes to rows going where such an entity is already: a normal save, never a move.
-const ADD_THERE: &str = "read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use). Add the rows there with keys nobody uses there (never write over a row). When a row names something whose key means another thing there (two projects both keyed `website`, one Globex's and one Initech's), add that thing under a key of its own (`globex-website`) and point the row at it. Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space): taken out of use is not enough, whoever reads this space still reads its rows";
+const ADD_THERE: &str = "read that entity there, and what its rows name, first (`describe`, then `instances` for the keys in use). Add the rows there with keys nobody uses there (never write over a row). When a row names something whose key means another thing there (two projects both keyed `website`, one Globex's and one Initech's), add that thing under a key of its own (`globex-website`) and point the row at it. Say what stays in this space. Then take the rows you added out of this space (`propose_change` with the file without them, a `title` and a `reason` that don't name the other space): taken out of use is not enough, whoever reads this space still reads its rows";
 
 /// The most a person's own list sets aside in one space, the longest name in it, and how many people's own words a space keeps.
 const ASIDE_OWN_MAX: usize = 80;

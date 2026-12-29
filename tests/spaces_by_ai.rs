@@ -374,7 +374,7 @@ fn a_contact_in_a_clients_space_is_added_to_the_internal_ones_by_the_ai() {
     let st = step(&s, "belongs_elsewhere:Contact");
     assert_eq!((st["title"].as_str(), st["ask"].as_str()), (Some("Add the rows of Contact to acme-internal"), Some("Contact looks like your team's own notes. acme-internal has Contact already. Shall I add these there?")), "{:#}", st);
     let why = st["why"].as_str().unwrap();
-    for words in ["keys nobody uses there (never write over a row)", "two projects both keyed `website`, one Globex's and one Initech's", "add that thing under a key of its own (`globex-website`)", "Then take the rows you added out of this space (`propose_change` with the file without them, a `reason` that doesn't name the other space)"] {
+    for words in ["keys nobody uses there (never write over a row)", "two projects both keyed `website`, one Globex's and one Initech's", "add that thing under a key of its own (`globex-website`)", "Then take the rows you added out of this space (`propose_change` with the file without them, a `title` and a `reason` that don't name the other space)"] {
         assert!(why.contains(words), "{}: {}", words, why);
     }
     // the owner decides who hears a space is internal: Priya's AI is not told that word; nor any row of either space
