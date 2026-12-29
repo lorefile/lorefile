@@ -3,12 +3,17 @@
 //! the dataset as text. The space then has no source at all, nothing can be connected, and no check says so. The same
 //! facts belong in sources (`add_source`) and bindings (`set_source`), which every other part of Lorefile reads.
 //!
-//! It goes by evidence, not by one field name: a row that names a data store or writes a table's path, fields named for
-//! where data lives, a name that says it is a list of sources. An ordinary business entity has one of these at most (a
-//! trip's destination, a study's dataset, a lead's source, the tools a company pays for), so one alone never speaks.
+//! It takes two signs. A field named for where data lives (`system`, `dataset`, `table`…) holds a data store or a
+//! table's name; and another such field says which place inside it, or the entity's name says it is a list of sources.
+//! An ordinary business entity has one of them at most (a service's database, a customer's own warehouse, a ticket that
+//! mentions a spreadsheet), so one alone never speaks. When it can't tell, it is silent: wrong advice is worse than none.
+//!
+//! Also here, for the steps after a save (`advice`): the systems a text names (`systems_in`) and the tables it writes
+//! out (`tables_named`). Neither ever makes a name of an ordinary word.
 
 use crate::ontology::Ontology;
-use crate::schema::TypeDef;
+use crate::schema::{SourceDef, TypeDef};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 /// What an entity keeps as a note.
@@ -16,44 +21,83 @@ use std::sync::OnceLock;
 pub struct Note {
     pub entity: String,
     pub file: String,
-    /// The data stores it names, as a source's `kind` says each: `bigquery`, `google_sheets`.
+    /// The data stores it names, as a source's `kind` says each: `bigquery`, `google_sheets`. When it names none, the
+    /// other systems it lists (`shopify`, `mcp`), which take a source too.
     pub stores: Vec<&'static str>,
-    /// The tables it writes out: `globex_dw.ads_insights`.
+    /// The tables it writes out: `globex_dw.ads_insights`, or `WorkOrders` in a field called `table`.
     pub tables: Vec<String>,
-    /// Its fields named for where data lives.
+    /// The other places it writes out (a dataset, a database, a folder): never a table, so never offered as one.
+    pub places: Vec<String>,
+    /// The apps its fields for where data lives name beside its stores, in a person's words: `Shopify`, `Meta Ads`.
+    pub apps: Vec<String>,
+    /// Its fields named for where data lives that hold something.
     pub fields: Vec<String>,
     /// Only its description says so: its own rows' table, most likely, and not a list of sources.
     pub in_words: bool,
-    /// The space's sources say it already: each store it names has a source, or each table it writes out is connected. A
-    /// second copy is then something to take out (a next step), never a warning.
+    /// Every store and every table it names is in a source or a binding (`recorded`). A second copy is then something to
+    /// take out (a next step), never a warning.
     pub covered: bool,
 }
 
-/// The most rows of an entity that are read, and the most tables a note quotes.
+/// The rows of an entity that are read to tell whether it is a note. Once it is one, every row is read.
 const ROWS: usize = 200;
-const TABLES: usize = 5;
-/// How much evidence makes a note of sources, and what each piece is worth.
-const ENOUGH: usize = 5;
 
-/// Fields that say where data lives and nothing else (2 points each), and ones that say it beside another (1).
-const STRONG: &[&str] = &[
-    "dataset", "datasets", "destination_dataset", "destination_table", "destination_tables", "target_dataset", "target_table", "connections", "connection_name", "connection_id", "data_source", "data_sources", "source_system", "source_systems", "source_table", "source_tables", "table_name", "table_names", "full_table_name", "schema_name", "database_name",
-    "spreadsheet", "spreadsheets", "spreadsheet_id", "spreadsheet_url", "sheet_id", "sheet_url", "sheet_name", "bigquery_project", "gcp_project", "sync_frequency", "sync_schedule", "warehouse_tables", "bigquery_dataset", "bigquery_table",
-];
-const WEAK: &[&str] = &["source", "sources", "system", "systems", "table", "tables", "schema", "connection", "connector", "connectors", "warehouse", "database", "destination", "platform", "platforms", "sheet", "tab", "project", "pipeline", "etl", "refresh", "refresh_frequency", "last_synced", "last_sync", "sync_status", "freshness"];
+/// What a system is to a business's data: rows are kept or copied there, or it is an app the business works in.
+#[derive(Clone, Copy, PartialEq)]
+enum Holds {
+    Rows,
+    Apps,
+}
 
-/// Two words of an entity's name, side by side, that say it lists sources (2 points).
-const NAMES: &[(&str, &str)] = &[
-    ("source", "audit"), ("source", "inventory"), ("source", "catalog"), ("source", "catalogue"), ("source", "list"), ("source", "map"), ("source", "mapping"), ("source", "register"), ("source", "registry"), ("source", "summary"), ("source", "status"), ("source", "system"), ("source", "note"), ("source", "overview"),
-    ("data", "source"), ("data", "audit"), ("data", "connection"), ("data", "connector"), ("data", "inventory"), ("data", "pipeline"), ("data", "location"), ("data", "destination"), ("connection", "audit"), ("connector", "audit"), ("connection", "inventory"), ("connector", "inventory"), ("integration", "audit"), ("table", "mapping"), ("table", "inventory"), ("table", "catalog"), ("warehouse", "table"), ("dataset", "audit"),
-];
+/// How a system's name is read in a sentence: in any case; written as a name and not a part of a longer one ("Oracle",
+/// never "Oracle Park", nor "we excel at it"); or only where it stands alone or after "in", "from", "use" ("athena").
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    Any,
+    Name,
+    Alone,
+}
 
-/// A data store by the words a person uses, with the `kind` a source takes. Only where rows are kept or copied from, never
-/// an ad platform or an app a business sells through: those are ordinary values of ordinary rows.
-const STORES: &[(&str, &str)] = &[
-    ("bigquery", "bigquery"), ("big query", "bigquery"), ("snowflake", "snowflake"), ("redshift", "redshift"), ("databricks", "databricks"), ("postgres", "postgres"), ("postgresql", "postgres"), ("mysql", "mysql"),
-    ("google sheet", "google_sheets"), ("google sheets", "google_sheets"), ("gsheet", "google_sheets"), ("gsheets", "google_sheets"), ("spreadsheet", "google_sheets"), ("fivetran", "fivetran"), ("airbyte", "airbyte"),
-];
+/// The systems people keep data in, once for all of Lorefile: the words a person uses (lower case, `_` and `-` as
+/// spaces), the name as its maker writes it, the `kind` a source takes, and the two above. The longest words win.
+const SYSTEMS: &[(&str, &str, &str, Holds, Read)] = &{
+    use Holds::{Apps, Rows};
+    use Read::{Alone, Any, Name};
+    [
+        ("bigquery", "BigQuery", "bigquery", Rows, Any), ("big query", "BigQuery", "bigquery", Rows, Any), ("google bigquery", "BigQuery", "bigquery", Rows, Any),
+        ("snowflake", "Snowflake", "snowflake", Rows, Name), ("redshift", "Redshift", "redshift", Rows, Name), ("amazon redshift", "Redshift", "redshift", Rows, Any), ("databricks", "Databricks", "databricks", Rows, Any),
+        ("postgres", "Postgres", "postgres", Rows, Any), ("postgresql", "PostgreSQL", "postgres", Rows, Any), ("mysql", "MySQL", "mysql", Rows, Any), ("mariadb", "MariaDB", "mariadb", Rows, Any),
+        ("sqlserver", "SQL Server", "sqlserver", Rows, Any), ("sql server", "SQL Server", "sqlserver", Rows, Any), ("microsoft sql server", "SQL Server", "sqlserver", Rows, Any), ("ms sql server", "SQL Server", "sqlserver", Rows, Any), ("ms sql", "SQL Server", "sqlserver", Rows, Any), ("mssql", "SQL Server", "sqlserver", Rows, Any),
+        ("oracle", "Oracle", "oracle", Rows, Name), ("oracle database", "Oracle", "oracle", Rows, Any), ("oracle db", "Oracle", "oracle", Rows, Any), ("clickhouse", "ClickHouse", "clickhouse", Rows, Any),
+        ("synapse", "Azure Synapse", "synapse", Rows, Alone), ("azure synapse", "Azure Synapse", "synapse", Rows, Any), ("azure synapse analytics", "Azure Synapse", "synapse", Rows, Any),
+        ("athena", "Athena", "athena", Rows, Alone), ("amazon athena", "Athena", "athena", Rows, Any), ("aws athena", "Athena", "athena", Rows, Any),
+        ("mongodb", "MongoDB", "mongodb", Rows, Any), ("mongodb atlas", "MongoDB", "mongodb", Rows, Any), ("mongo db", "MongoDB", "mongodb", Rows, Any), ("mongo", "MongoDB", "mongodb", Rows, Alone),
+        ("sap", "SAP", "sap", Rows, Name), ("sap s4hana", "SAP", "sap", Rows, Any), ("sap hana", "SAP", "sap", Rows, Any), ("sap erp", "SAP", "sap", Rows, Any), ("s4hana", "SAP", "sap", Rows, Any),
+        ("duckdb", "DuckDB", "duckdb", Rows, Any), ("sqlite", "SQLite", "sqlite", Rows, Any), ("firestore", "Firestore", "firestore", Rows, Any), ("dynamodb", "DynamoDB", "dynamodb", Rows, Any), ("elasticsearch", "Elasticsearch", "elasticsearch", Rows, Any),
+        ("google sheets", "Google Sheets", "google_sheets", Rows, Any), ("google sheet", "Google Sheets", "google_sheets", Rows, Any), ("googlesheets", "Google Sheets", "google_sheets", Rows, Any), ("gsheets", "Google Sheets", "google_sheets", Rows, Any), ("gsheet", "Google Sheets", "google_sheets", Rows, Any), ("google spreadsheet", "Google Sheets", "google_sheets", Rows, Any), ("google spreadsheets", "Google Sheets", "google_sheets", Rows, Any),
+        ("excel", "Excel", "excel", Rows, Name), ("microsoft excel", "Excel", "excel", Rows, Any), ("ms excel", "Excel", "excel", Rows, Any), ("excel on onedrive", "Excel on OneDrive", "excel", Rows, Any), ("excel in onedrive", "Excel on OneDrive", "excel", Rows, Any), ("excel on sharepoint", "Excel on SharePoint", "excel", Rows, Any), ("excel in sharepoint", "Excel on SharePoint", "excel", Rows, Any),
+        ("sharepoint", "SharePoint", "sharepoint", Rows, Any), ("sharepoint online", "SharePoint", "sharepoint", Rows, Any), ("onedrive", "OneDrive", "onedrive", Rows, Any), ("google drive", "Google Drive", "google_drive", Rows, Any), ("gdrive", "Google Drive", "google_drive", Rows, Any), ("dropbox", "Dropbox", "dropbox", Rows, Any),
+        ("airtable", "Airtable", "airtable", Rows, Any), ("notion", "Notion", "notion", Rows, Name),
+        ("salesforce", "Salesforce", "salesforce", Apps, Any), ("hubspot", "HubSpot", "hubspot", Apps, Any), ("shopify", "Shopify", "shopify", Apps, Any), ("stripe", "Stripe", "stripe", Apps, Name), ("netsuite", "NetSuite", "netsuite", Apps, Any), ("oracle netsuite", "NetSuite", "netsuite", Apps, Any), ("quickbooks", "QuickBooks", "quickbooks", Apps, Any),
+        ("google analytics", "Google Analytics", "google_analytics", Apps, Any), ("google analytics 4", "Google Analytics", "google_analytics", Apps, Any), ("ga4", "Google Analytics", "google_analytics", Apps, Any), ("google ads", "Google Ads", "google_ads", Apps, Any), ("google adwords", "Google Ads", "google_ads", Apps, Any),
+        ("meta ads", "Meta Ads", "meta_ads", Apps, Any), ("facebook ads", "Meta Ads", "meta_ads", Apps, Any), ("tiktok ads", "TikTok Ads", "tiktok_ads", Apps, Any), ("klaviyo", "Klaviyo", "klaviyo", Apps, Any),
+    ]
+};
+
+/// A source's `kind` as its maker writes it, when it is one of these: `sqlserver` and `mssql` are "SQL Server".
+pub(crate) fn system_name(kind: &str) -> Option<&'static str> {
+    let k = kind.trim().to_lowercase().replace(['_', '-'], " ");
+    SYSTEMS.iter().find(|s| s.0 == k).or_else(|| SYSTEMS.iter().find(|s| s.2.replace('_', " ") == k)).map(|s| s.1)
+}
+
+/// The one word for a kind that has several: `postgresql` is `postgres`, `gsheets` `google_sheets`.
+fn one_kind(kind: &str) -> String {
+    let k = kind.trim().to_lowercase().replace(['_', '-'], " ");
+    match k.as_str() {
+        "sheets" => "google_sheets".into(),
+        _ => SYSTEMS.iter().find(|s| s.0 == k).map(|s| s.2.to_string()).unwrap_or_else(|| k.replace(' ', "_")),
+    }
+}
 
 /// The words of a camel-case or snake-case name, lower case and singular: `SourceAudits` → source, audit.
 pub(crate) fn words(name: &str) -> Vec<String> {
@@ -76,87 +120,348 @@ pub(crate) fn words(name: &str) -> Vec<String> {
     out.into_iter().filter(|w| !w.is_empty()).map(|w| if w.len() > 3 && w.ends_with('s') && !w.ends_with("ss") && !w.ends_with("us") { w[..w.len() - 1].to_string() } else { w }).collect()
 }
 
-/// The data stores a text names.
-pub(crate) fn stores_in(text: &str) -> Vec<&'static str> {
-    let t = format!(" {} ", text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
-    let mut out: Vec<&'static str> = Vec::new();
-    for (w, kind) in STORES {
-        if t.contains(&format!(" {} ", w)) && !out.contains(kind) {
-            out.push(kind);
-        }
-    }
-    out
+// ---------------------------------------------------------------------------
+// The systems a text names
+// ---------------------------------------------------------------------------
+
+/// One word of a text, with the part of the sentence it is in: a comma, a bracket, "and" or "or" starts another.
+struct Word<'t> {
+    text: &'t str,
+    low: String,
+    part: usize,
+    /// Only a space or a hyphen before it, so the two may be one name.
+    joined: bool,
 }
 
-/// The tables a text writes out: `globex-data.ads.insights`, `globex_dw.ads_insights`. Two or three parts, at least one
-/// with an underscore or three in all, never a website, a file or a version.
-fn tables_in(text: &str) -> Vec<String> {
-    dotted(text, |parts| parts.len() == 3 || parts.iter().any(|p| p.contains('_')))
-}
-
-fn dotted(text: &str, reads: impl Fn(&[&str]) -> bool) -> Vec<String> {
+fn split_words(text: &str) -> Vec<Word<'_>> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| regex::Regex::new(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_]*){1,2}").unwrap());
-    const NOT: &[&str] = &["com", "org", "net", "io", "dev", "co", "ai", "app", "example", "csv", "xlsx", "xls", "pdf", "json", "yaml", "yml", "md", "txt", "html", "js", "py", "sql", "parquet", "png", "jpg", "doc", "docx", "test", "uk", "eu", "us"];
-    let mut out: Vec<String> = Vec::new();
+    // a name with a dot or an underscore in it is one word: `stripe.charges` is a table, and names no app
+    let re = RE.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}]+(?:[_.][\p{L}\p{N}_]+)*").unwrap());
+    let mut out: Vec<Word> = Vec::new();
+    let (mut part, mut end) = (0, 0);
     for m in re.find_iter(text) {
-        // part of an address, an email or a longer path
-        let before = text[..m.start()].chars().next_back();
-        let after = text[m.end()..].chars().next();
-        if before.is_some_and(|c| matches!(c, '@' | '/' | '.' | ':' | '{')) || after.is_some_and(|c| matches!(c, '@' | '/' | '}')) {
-            continue;
+        let gap = &text[end..m.start()];
+        let low = m.as_str().to_lowercase();
+        let own = matches!(low.as_str(), "and" | "or" | "plus" | "but" | "then");
+        if own || gap.contains([',', ';', '.', ':', '(', ')', '[', ']', '/', '+', '&', '\n', '|', '→', '–', '—', '!', '?']) {
+            part += 1;
         }
-        let parts: Vec<&str> = m.as_str().split('.').collect();
-        let last = parts[parts.len() - 1].to_lowercase();
-        if NOT.contains(&last.as_str()) || !reads(&parts) {
-            continue;
+        if !own {
+            let joined = !out.is_empty() && matches!(gap, " " | "-") && out.last().is_some_and(|w| w.part == part);
+            // `google_sheets`, written as a source's kind is
+            out.push(Word { text: m.as_str(), low: if low.contains('.') { low } else { low.replace('_', " ") }, part, joined });
+        } else {
+            part += 1;
         }
-        let t = m.as_str().to_string();
-        if !out.contains(&t) {
-            out.push(t);
-        }
+        end = m.end();
     }
     out
 }
 
-/// The tables a description says its rows are in: one that follows a word which says so ("the BigQuery table `a.b_c`",
-/// "from a.b_c"), and the ones listed right after it. A list of an app's events (`invoice.payment_failed`) follows none.
-fn tables_said_in(text: &str) -> Vec<String> {
-    const LEADS: &[&str] = &["in", "from", "table", "tables", "dataset", "view", "is", "are", "to", "called", "named", "bigquery", "snowflake", "redshift", "databricks", "postgres", "postgresql", "mysql"];
-    let mut out: Vec<String> = Vec::new();
+/// The systems a text names, in its order: (the name, its kind, whether rows are kept there).
+fn systems(text: &str) -> Vec<(String, &'static str, Holds)> {
+    // "SAP S/4HANA" is one name
+    let text = text.replace("S/4", "S4").replace("s/4", "s4");
+    let w = split_words(&text);
+    let mut out: Vec<(String, &'static str, Holds)> = Vec::new();
+    let mut add = |name: String, kind: &'static str, holds: Holds| {
+        if !out.iter().any(|(n, k, _)| *k == kind && (kind != "mcp" || n.eq_ignore_ascii_case(&name))) {
+            out.push((name, kind, holds));
+        }
+    };
+    let mut i = 0;
+    while i < w.len() {
+        let found = (1..=4usize).rev().filter(|n| i + n <= w.len() && w[i + 1..i + n].iter().all(|x| x.joined)).find_map(|n| {
+            let said = w[i..i + n].iter().map(|x| x.low.as_str()).collect::<Vec<_>>().join(" ");
+            SYSTEMS.iter().find(|s| s.0 == said).map(|s| (n, s))
+        });
+        let (n, name) = match found {
+            Some((n, s)) if reads_as(&w, i, n, s.4) => (n, Some(s)),
+            Some((n, _)) => (n, None),
+            None => (1, None),
+        };
+        let mcp = |at: usize| w.get(at).is_some_and(|x| x.joined && matches!(x.low.as_str(), "mcp" | "mcps"));
+        if let Some(s) = name.filter(|_| !denied(&w, i)) {
+            // "the Shopify MCP" is that server, not the app beside it
+            if mcp(i + n) {
+                add(format!("{} MCP", s.1), "mcp", Holds::Apps);
+                i += n + 1;
+                continue;
+            }
+            add(s.1.to_string(), s.2, s.3);
+        } else if name.is_none() && w[i].low == "mcp" && !denied(&w, i) {
+            // "the numbers MCP", "an MCP server"; "another MCP" names none
+            const NO_NAME: &[&str] = &["a", "an", "the", "another", "other", "any", "our", "their", "some", "each", "every", "this", "that", "one", "of", "for", "new", "no", "own", "by", "via", "through", "from", "in", "with", "use", "using", "to", "is", "lorefile"];
+            match w[..i].last().filter(|x| w[i].joined && x.part == w[i].part && !NO_NAME.contains(&x.low.as_str())) {
+                Some(x) => add(format!("{} MCP", x.text), "mcp", Holds::Apps),
+                None if w.get(i + 1).is_some_and(|x| x.joined && x.low.starts_with("server")) => add("MCP server".into(), "mcp", Holds::Apps),
+                None => {}
+            }
+        }
+        i += n;
+    }
+    out
+}
+
+/// Whether the words `i..i+n` are the system's name here, and not an ordinary word or a part of a longer name.
+fn reads_as(w: &[Word], i: usize, n: usize, how: Read) -> bool {
+    if how == Read::Any {
+        return true;
+    }
+    /// What a person writes after a system's name and still means the system.
+    const GOES_ON: &[&str] = &["database", "databases", "db", "cloud", "erp", "fusion", "ebs", "warehouse", "warehouses", "server", "online", "billing", "payments", "sheet", "sheets", "file", "files", "workbook", "workbooks", "table", "tables", "account", "accounts", "workspace", "workspaces", "crm", "export", "exports", "instance", "project", "schema", "dataset", "data", "mcp", "api", "spreadsheet", "spreadsheets"];
+    let after = w.get(i + n).filter(|x| x.joined);
+    let goes_on = after.is_none_or(|x| GOES_ON.contains(&x.low.as_str()) || matches!(x.low.as_str(), "for" | "as" | "with" | "via" | "through" | "by" | "since" | "where" | "which" | "while" | "every" | "now" | "today" | "yet" | "too"));
+    let capital = w[i].text.starts_with(|c: char| c.is_uppercase()) && (w[i].low != "sap" || w[i].text == "SAP");
+    if how == Read::Name && capital {
+        // "Oracle Park", "Excel Fitness", "Excel at", "Notion of" are none; "Snowflake BOOKINGS.APPOINTMENTS" is
+        return goes_on || after.is_some_and(|x| if x.text.starts_with(|c: char| c.is_uppercase()) { x.text.contains(['.', '_']) } else { !matches!(x.low.as_str(), "at" | "of" | "that") });
+    }
+    let lead = |x: &Word| matches!(x.low.as_str(), "in" | "from" | "into" | "to" | "on" | "via" | "use" | "uses" | "using" | "with" | "through" | "is" | "are");
+    let small = |x: &Word| lead(x) || matches!(x.low.as_str(), "a" | "an" | "the" | "our" | "their" | "we" | "they" | "also" | "mostly" | "just" | "only" | "have" | "has");
+    let alone = w[..i].iter().rev().take_while(|x| x.part == w[i].part).all(small);
+    goes_on && (alone || w[..i].last().is_some_and(|x| x.part == w[i].part && lead(x)))
+}
+
+/// "not in Snowflake", "we don't use Salesforce", "moved off Redshift": the system is named, and holds nothing.
+fn denied(w: &[Word], i: usize) -> bool {
+    let mut before = w[..i].iter().rev().take_while(|x| x.part == w[i].part).map(|x| x.low.as_str()).skip_while(|x| matches!(*x, "the" | "a" | "an" | "any" | "our" | "their" | "use" | "using" | "in" | "on" | "yet"));
+    match before.next() {
+        // "don't" is two words here
+        Some("no" | "not" | "without" | "never" | "longer" | "t" | "dont" | "off") => true,
+        Some("of") => before.next() == Some("instead"),
+        Some("than") => before.next() == Some("rather"),
+        Some("from") => matches!(before.next(), Some("away" | "moved" | "migrated")),
+        _ => false,
+    }
+}
+
+/// The systems a text names, each as a person says it and with the `kind` `add_source` takes, in the text's order:
+/// "SAP and a SQL Server database" → SAP (`sap`), SQL Server (`sqlserver`). Whole names only, each once. A source of kind
+/// `mcp` also needs its `server`.
+pub fn systems_in(text: &str) -> Vec<(String, String)> {
+    systems(text).into_iter().map(|(name, kind, _)| (name, kind.to_string())).collect()
+}
+
+/// The data stores among them: where rows are kept, never an app a business works in or sells through.
+pub(crate) fn stores_in(text: &str) -> Vec<&'static str> {
+    systems(text).into_iter().filter(|s| s.2 == Holds::Rows).map(|s| s.1).collect()
+}
+
+// ---------------------------------------------------------------------------
+// The tables a text writes out
+// ---------------------------------------------------------------------------
+
+/// How far a dotted name reads as a table's: not at all, as one only beside a word that says so, or by its own look
+/// (`globex_dw.orders`, `BOOKINGS.APPOINTMENTS`, `dbo.WorkOrders`, `globex-data.ads.insights`).
+#[derive(Clone, Copy, PartialEq)]
+enum Looks {
+    No,
+    Plain,
+    Sure,
+}
+
+fn looks(name: &str) -> Looks {
+    const FILE: &[&str] = &["csv", "tsv", "xlsx", "xls", "xlsm", "xlsb", "pdf", "json", "jsonl", "yaml", "yml", "md", "txt", "rtf", "html", "htm", "js", "ts", "jsx", "tsx", "py", "rb", "php", "sh", "css", "sql", "parquet", "avro", "orc", "png", "jpg", "jpeg", "gif", "svg", "webp", "heic", "tif", "tiff", "bmp", "psd", "eps", "indd", "doc", "docx", "ppt", "pptx", "odt", "ods", "mp3", "mp4", "m4a", "m4v", "wav", "mov", "avi", "mkv", "webm", "zip", "gz", "tar", "rar", "dwg", "dxf", "stp", "step", "stl", "obj", "skp", "rvt", "dcm", "xml", "log", "ini", "cfg", "bak", "tmp", "ics", "vcf", "eml", "msg", "ipynb", "exe", "dmg", "apk"];
+    const WEB: &[&str] = &["com", "org", "net", "io", "dev", "co", "ai", "app", "uk", "eu", "us", "de", "fr", "es", "it", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "pl", "pt", "ie", "cz", "ca", "au", "nz", "jp", "cn", "in", "br", "mx", "za", "ru", "tv", "me", "to", "is", "ly", "gg", "info", "biz", "shop", "store", "online", "site", "cloud", "tech", "agency", "studio", "health", "clinic", "school", "edu", "gov", "mil", "xyz", "blog", "link", "page", "test", "example", "local", "localhost", "invalid"];
+    const SHORT: &[&str] = &["www", "information_schema", "st", "dr", "mr", "mrs", "ms", "prof", "no", "nr", "vs", "inc", "ltd", "corp", "co", "jr", "sr", "ave", "rd", "blvd", "fig", "approx", "dept", "est", "vol", "ed", "pp", "sec", "ch", "art", "eg", "ie", "etc", "al", "node", "next", "vue", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec"];
+    let parts: Vec<&str> = name.split('.').collect();
+    let low: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
+    let (first, last) = (low[0].as_str(), low[low.len() - 1].as_str());
+    let snake = parts.iter().any(|p| p.trim_matches('_').contains('_'));
+    if parts.len() > 3 || parts.iter().any(|p| p.len() < 2 || p.ends_with(['_', '-'])) || FILE.contains(&last) || (WEB.contains(&last) && !snake) || SHORT.contains(&first) {
+        return Looks::No;
+    }
+    // a warehouse's project and its dataset, and no table yet
+    if parts.len() == 2 && parts[0].contains('-') {
+        return Looks::No;
+    }
+    let caps = parts.iter().all(|p| p.len() > 2 && !p.contains(|c: char| c.is_lowercase()));
+    let inner = parts[parts.len() - 1].char_indices().any(|(i, c)| i > 0 && c.is_uppercase()) && parts[parts.len() - 1].contains(|c: char| c.is_lowercase());
+    if parts.len() == 3 || snake || caps || inner { Looks::Sure } else { Looks::Plain }
+}
+
+/// `order.total_price`, `customer.id`, `invoice.payment_failed`: a field of a row, or something that happened.
+fn a_field_or_an_event(name: &str) -> bool {
+    const LAST: &[&str] = &["id", "at", "date", "price", "amount", "total", "name", "status", "email", "type", "count", "key", "created", "updated", "deleted", "paid", "failed", "canceled", "cancelled", "completed", "succeeded", "refunded", "opened", "closed", "sent", "received", "started", "ended", "changed", "up", "micros", "cents", "usd", "eur", "gbp", "seconds", "rate", "percent", "url", "code", "value", "flag"];
+    name.rsplit(['.', '_']).next().is_some_and(|l| LAST.contains(&l.to_lowercase().as_str()))
+}
+
+/// What stands right before a name, and lets it be read as a table's.
+#[derive(Clone, Copy, PartialEq)]
+enum Lead {
+    None,
+    /// "from", "in": a dotted name alone, since so much else follows them (`in placed_at`).
+    From,
+    /// A warehouse, by its name or that word, "dataset", "schema": a dotted name.
+    Place,
+    /// "table", "tab", "view", "sheet", "collection".
+    Table,
+}
+
+fn lead(before: &str) -> Lead {
+    let before = before.trim_end_matches([' ', '\n', ':', '(', '`', '"', '\'', '“', '‘']);
+    let mut said = before.rsplit(|c: char| !c.is_alphanumeric()).map(|w| w.to_lowercase());
+    // a full stop or a comma before it ends what was said
+    let Some(mut word) = said.next().filter(|w| !w.is_empty()) else { return Lead::None };
+    let named = matches!(word.as_str(), "called" | "named");
+    if named {
+        word = said.next().unwrap_or_default();
+    }
+    let prev = said.next().unwrap_or_default();
+    match word.as_str() {
+        // "to view order_totals"
+        "view" if matches!(prev.as_str(), "" | "to" | "can" | "may" | "must" | "you" | "they" | "and" | "or" | "will") => Lead::None,
+        "table" | "tables" | "tab" | "tabs" | "view" | "views" | "sheet" | "sheets" | "worksheet" | "worksheets" | "collection" | "collections" => Lead::Table,
+        _ if named => Lead::None,
+        "dataset" | "datasets" | "schema" | "schemas" | "warehouse" | "warehouses" => Lead::Place,
+        // "access from priya.kit" is a person
+        "from" if matches!(prev.as_str(), "access" | "approval" | "ask" | "asked" | "word" | "email" | "emails" | "message" | "messages" | "note" | "request" | "hear" | "heard" | "permission" | "login" | "key" | "quote" | "reply" | "answer") => Lead::None,
+        "from" | "in" | "into" => Lead::From,
+        _ => {
+            let low = before.to_lowercase();
+            let ends = |s: &str| low.strip_suffix(s).is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric()));
+            if SYSTEMS.iter().any(|s| s.3 == Holds::Rows && ends(s.0)) { Lead::Place } else { Lead::None }
+        }
+    }
+}
+
+/// The names a text writes out that could be tables: (where it starts, where it ends, the name, whether it is quoted).
+fn names_written(text: &str) -> Vec<(usize, usize, String, bool)> {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"["“`'‘][^"“”`'‘’\n]{1,60}["”`'’]|[A-Za-z_][A-Za-z0-9-]*(?:[._]+[A-Za-z0-9-]+)+_*|[A-Za-z][A-Za-z0-9]*_+"#).unwrap());
+    static NAME: OnceLock<regex::Regex> = OnceLock::new();
+    let one = NAME.get_or_init(|| regex::Regex::new(r"^[A-Za-z_][A-Za-z0-9_-]*(\.[A-Za-z_][A-Za-z0-9_]*)*$").unwrap());
+    let mut out = Vec::new();
     let mut at = 0;
-    for t in tables_in(text) {
-        let Some(i) = text[at..].find(&t).map(|i| at + i) else { continue };
-        let before = text[..i].trim_end_matches(['`', '"', '\'', ' ', ':', '\n']);
-        let word = before.rsplit(|c: char| !c.is_alphanumeric()).next().unwrap_or("").to_lowercase();
-        // directly after the last one taken: "a.b_c, a.d_e and a.f_g"
-        let next = !out.is_empty() && text[at..i].split(|c: char| !c.is_alphanumeric()).all(|w| w.is_empty() || w == "and" || w == "or");
-        if next || (LEADS.contains(&word.as_str()) && before.ends_with(|c: char| c.is_alphanumeric())) {
-            at = i + t.len();
-            out.push(t);
+    while let Some(m) = re.find_at(text, at) {
+        let (before, after) = (text[..m.start()].chars().next_back(), text[m.end()..].chars().next());
+        let first = m.as_str().chars().next().unwrap_or(' ');
+        if !first.is_ascii_alphabetic() && first != '_' {
+            let inner = &m.as_str()[first.len_utf8()..m.as_str().len() - m.as_str().chars().next_back().map_or(0, char::len_utf8)];
+            // a possessive is no quote: "Globex's orders and Initech's"
+            if before.is_some_and(char::is_alphanumeric) || after.is_some_and(char::is_alphanumeric) || inner.trim() != inner {
+                at = m.start() + first.len_utf8();
+                continue;
+            }
+            out.push((m.start(), m.end(), inner.to_string(), true));
+        } else if !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '@' | '/' | '.' | '{' | '$' | '\\' | '-' | '_')) && !after.is_some_and(|c| matches!(c, '@' | '/' | '}' | '(' | '*' | '\\')) && one.is_match(m.as_str()) {
+            out.push((m.start(), m.end(), m.as_str().to_string(), false));
+        }
+        at = m.end();
+    }
+    out
+}
+
+/// The tables a text says rows are in, as it writes them: a dotted name (`shop.orders`) after "from", "in", a warehouse's
+/// name or a word such as "table"; one with an underscore, or a quoted one, right after "table", "tab", "view" or "sheet";
+/// and the ones listed right after it. Never an ordinary word ("table stakes", "in progress"), a file or a website: a
+/// table nobody named is worse than none.
+pub(crate) fn tables_named(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // where the last one taken ended, and whether it was dotted, had an underscore, or was a quoted word
+    let mut last: Option<(usize, u8)> = None;
+    for (start, end, name, quoted) in names_written(text) {
+        let dotted = name.contains('.') && !name.contains(' ');
+        let snake = !dotted && name.contains('_') && !name.contains(' ');
+        let form = if dotted { 0 } else if snake { 1 } else { 2 };
+        let follows = last.is_some_and(|(e, f)| f == form && only_lists(&text[e..start]));
+        let from = lead(&text[..start]);
+        let look = if dotted { looks(&name) } else { Looks::No };
+        let takes = if dotted {
+            look != Looks::No
+                && match from {
+                    Lead::Table => true,
+                    Lead::Place => !a_field_or_an_event(&name),
+                    // a missed space after a full stop ("in progress.Later"), a place ("in St.Louis")
+                    Lead::From => !a_field_or_an_event(&name) && (look == Looks::Sure || !name.contains(|c: char| c.is_uppercase())),
+                    Lead::None => follows && !a_field_or_an_event(&name),
+                }
+        } else if snake {
+            !name.starts_with('_') && !name.ends_with('_') && !name.contains('-') && (from == Lead::Table || follows) && !a_field_or_an_event(&name)
+        } else {
+            quoted && (from == Lead::Table || follows) && name.chars().filter(|c| c.is_alphabetic()).count() > 1
+        };
+        if takes {
+            last = Some((end, form));
+            if !out.contains(&name) {
+                out.push(name);
+            }
         }
     }
     out
 }
 
-/// The tables a source's own description names, as a person writes them there: `ads.meta_insights`, "tab promos".
-pub(crate) fn tables_named(text: &str) -> Vec<String> {
-    static TAB: OnceLock<regex::Regex> = OnceLock::new();
-    let tab = TAB.get_or_init(|| regex::Regex::new(r#"(?i)\b(?:tab|table)\s+["'`“]?([A-Za-z][A-Za-z0-9_]*)\b"#).unwrap());
-    const NOT: &[&str] = &["is", "are", "was", "of", "for", "that", "which", "with", "in", "on", "and", "or", "per", "holds", "called", "named", "names", "name", "has", "each", "to", "by", "from", "we", "they", "it", "a", "the", "one", "not", "yet"];
-    // a source's own words are about its tables, so `shop.orders` is one there
-    let mut out: Vec<(usize, String)> = dotted(text, |parts| parts.iter().all(|p| p.len() > 2)).into_iter().map(|t| (text.find(&t).unwrap_or(0), t)).collect();
-    for c in tab.captures_iter(text) {
-        let Some(m) = c.get(1).filter(|m| !NOT.contains(&m.as_str().to_lowercase().as_str())) else { continue };
-        // the first part of a longer name is that name's; a full stop only ends the sentence
-        let longer = text[m.end()..].strip_prefix('.').and_then(|r| r.chars().next()).is_some_and(|c| c.is_alphanumeric() || c == '_');
-        if !longer && !out.iter().any(|(_, t)| t == m.as_str()) {
-            out.push((m.start(), m.as_str().to_string()));
-        }
-    }
-    out.sort();
-    out.into_iter().map(|(_, t)| t).collect()
+/// Whether only a list's own words stand between two names: ", ", " and ", or what one holds in brackets.
+fn only_lists(between: &str) -> bool {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"(?i)^["”`'’]?\s*(\([^()]*\))?\s*(,|;|&|\+|,?\s*\b(and|or|plus)\b)\s*$"#).unwrap());
+    re.is_match(between)
 }
+
+/// The table a text writes out under the entity's own name (`BOOKINGS.APPOINTMENTS` for Appointment), wherever in the
+/// sentence it stands, when there is only one.
+pub(crate) fn own_table_in(text: &str, entity: &str) -> Option<String> {
+    let own = words(entity);
+    let mut found: Vec<String> = names_written(text).into_iter().map(|n| n.2).filter(|n| n.contains('.') && !n.contains(' ') && looks(n) != Looks::No && words(n.rsplit('.').next().unwrap_or(n)).last() == own.last()).collect();
+    found.dedup();
+    if found.len() == 1 { found.pop() } else { None }
+}
+
+// ---------------------------------------------------------------------------
+// The note itself
+// ---------------------------------------------------------------------------
+
+/// What a field named for where data lives says: which system, which place inside one (a dataset, a table), or where in
+/// looser words that ordinary rows use too (a location, a platform), read only on an entity that is a list of sources.
+#[derive(Clone, Copy, PartialEq)]
+enum Says {
+    System,
+    /// A source or a destination: a system, on a row that may as well be about a lead or a shipment.
+    End,
+    /// A dataset, a database, a schema.
+    Place,
+    Table,
+    Loose,
+}
+
+fn says(field: &str) -> Option<Says> {
+    let ws = words(field);
+    let mut last = ws.last()?.as_str();
+    // `table_name`, `sheet_url`, `connection_id`
+    if matches!(last, "name" | "id" | "url" | "names") && ws.len() > 1 {
+        last = ws[ws.len() - 2].as_str();
+    }
+    Some(match last {
+        "connection" | "connector" | "system" | "warehouse" | "server" | "storage" => Says::System,
+        "source" | "destination" => Says::End,
+        "dataset" | "database" | "schema" | "db" => Says::Place,
+        "table" | "collection" | "sheet" | "spreadsheet" | "tab" | "worksheet" | "workbook" => Says::Table,
+        "location" | "where" | "platform" | "path" | "folder" => Says::Loose,
+        "in" if ws.len() > 1 => Says::Loose,
+        _ => return None,
+    })
+}
+
+/// Whether an entity's name says it is a list of sources: `SourceAudit`, `DataInventory`, `SystemMap`, `WhereDataLives`.
+fn lists_sources(ws: &[String]) -> bool {
+    const LISTS: &[&str] = &["audit", "inventory", "catalog", "catalogue", "list", "map", "mapping", "register", "registry", "overview", "index", "landscape"];
+    const ALSO: &[&str] = &["summary", "status", "note", "source", "system", "location", "connection", "connector", "destination", "platform", "pipeline", "home", "setup", "guide"];
+    let pair = |a: &str, b: &str| match a {
+        "source" | "data" | "dataset" | "connection" | "connector" | "mcp" => LISTS.contains(&b) || ALSO.contains(&b),
+        "system" | "integration" | "database" | "table" | "storage" => LISTS.contains(&b) || (b == "location" || b == "note") && a != "system",
+        "document" => b == "library",
+        "of" => b == "truth",
+        _ => false,
+    };
+    ws.windows(2).any(|w| pair(&w[0], &w[1])) || (ws.len() > 1 && ws[0] == "where") || (ws.len() == 1 && matches!(ws[0].as_str(), "source" | "datasource" | "connection"))
+}
+
+/// Entities whose rows are about systems and are not where this business's rows live, whatever their fields are called: an
+/// incident, a licence, a service.
+const ABOUT: &[&str] = &["incident", "ticket", "bug", "issue", "migration", "licence", "license", "backup", "service", "deployment", "alert", "outage", "change", "job", "run", "event", "course", "training", "engagement", "contract", "subscription", "tool", "permission", "role", "grant", "webhook", "error", "query", "test", "task", "request", "project", "product", "feature", "asset", "host", "machine", "dashboard", "report", "booking", "reservation", "order", "document", "policy"];
+/// Entities about somebody else: the systems on their rows are theirs. Only a table's own name says more.
+const SOMEBODY: &[&str] = &["customer", "client", "account", "prospect", "lead", "candidate", "partner", "vendor", "supplier", "competitor", "member", "user", "patient", "tenant", "applicant", "company"];
 
 fn texts(v: &serde_yaml::Value, out: &mut Vec<String>) {
     match v {
@@ -172,88 +477,266 @@ fn unbound(t: &TypeDef) -> bool {
     t.source.is_none() && t.sample.is_none() && t.rows_of.is_none() && !t.rows_are_kinds()
 }
 
-/// The note one entity keeps, when it keeps one. `known`: the tables the space's own entities are bound to, lower case.
-fn note_of(ont: &Ontology, t: &TypeDef, known: &std::collections::HashSet<String>) -> Option<Note> {
-    let mut n = Note { entity: t.name.clone(), file: t.file.clone(), ..Default::default() };
-    let mut points = 0;
-    let mut strong = 0;
-    for (f, _) in t.local_properties() {
-        let low = f.to_lowercase();
-        if STRONG.contains(&low.as_str()) {
-            strong += 1;
-            points += 2;
-            n.fields.push(f.clone());
-        } else if WEAK.contains(&low.as_str()) {
-            points += 1;
-            n.fields.push(f.clone());
+/// What a field holds that isn't a place: "none", "TBD", a table's number in a restaurant.
+fn holds_nothing(v: &str) -> bool {
+    let t = v.trim().to_lowercase();
+    t.chars().filter(|c| c.is_alphabetic()).count() < 3 || matches!(t.as_str(), "none" | "n/a" | "tbd" | "tbc" | "todo" | "unknown" | "not known" | "various" | "several" | "many" | "all" | "other" | "nothing" | "not yet" | "yes" | "true" | "false")
+}
+
+/// The dotted names in a row of a list of sources, by their own look or after a word that says so.
+fn tables_in_row(v: &str) -> Vec<String> {
+    let mut out: Vec<String> = names_written(v).into_iter().map(|n| n.2).filter(|n| n.contains('.') && !n.contains(' ') && looks(n) == Looks::Sure && !a_field_or_an_event(n)).collect();
+    out.extend(tables_named(v));
+    out
+}
+
+/// The names a field called `table`, `dataset` and the like lists: "VBAK, VBAP", "globex_dw in BigQuery".
+fn listed(v: &str, says: Says) -> Vec<String> {
+    let mut out = Vec::new();
+    for piece in v.split([',', ';', '\n', '|']).flat_map(|p| p.split(" and ")).map(|p| p.trim().trim_matches(['`', '"', '\'', '.'])).filter(|p| !holds_nothing(p)) {
+        if !piece.contains(char::is_whitespace) {
+            let file = piece.contains('.') && looks(piece) == Looks::No && !piece.split('.').next().is_some_and(|f| f.contains('-'));
+            if !file && !piece.contains(['/', '\\', '@', ':']) && system_name(piece).is_none() {
+                out.push(piece.to_string());
+            }
+        } else if says == Says::Table {
+            out.extend(tables_in_row(piece));
+        } else {
+            // "globex-data.marketing in BigQuery"
+            out.extend(names_written(piece).into_iter().map(|n| n.2).filter(|n| !n.contains(' ')));
         }
     }
-    let ws = words(&t.name);
-    let named = ws.windows(2).any(|w| NAMES.iter().any(|(a, b)| *a == w[0] && *b == w[1]));
-    if named {
-        points += 2;
+    out
+}
+
+/// Whether one row's fields for where data lives carry the signs (see the top of this file).
+fn row_says(row: &[(Says, String)], list: bool, theirs: bool) -> bool {
+    let held: Vec<&(Says, String)> = row.iter().filter(|(_, v)| !holds_nothing(v)).collect();
+    let table = |s: Says, v: &str| match s {
+        Says::Table | Says::Place => listed(v, s).iter().any(|n| n.contains(['.', '_'])),
+        _ => !tables_in_row(v).is_empty(),
+    };
+    let named = held.iter().any(|(s, v)| *s != Says::Loose && table(*s, v));
+    if theirs && !named {
+        return false;
     }
+    let inside = |s: Says| matches!(s, Says::Place | Says::Table);
+    if list {
+        // a store or a table anywhere, an app in a field called `system` or `connections`, or two places
+        return named || held.iter().any(|(s, v)| !stores_in(v).is_empty() || (*s == Says::System && !systems(v).is_empty())) || held.iter().filter(|(s, v)| inside(*s) && !listed(v, *s).is_empty()).count() > 1;
+    }
+    // a store, and beside it the place inside it: "MongoDB" and the collection `visits`
+    held.iter().enumerate().any(|(i, (s, v))| *s != Says::Loose && !stores_in(v).is_empty() && held.iter().enumerate().any(|(k, (s2, v2))| k != i && inside(*s2) && !listed(v2, *s2).is_empty()))
+}
+
+/// The note one entity keeps, when it keeps one.
+fn note_of(ont: &Ontology, t: &TypeDef, known: &Known) -> Option<Note> {
+    let mut n = Note { entity: t.name.clone(), file: t.file.clone(), ..Default::default() };
+    let ws = words(&t.name);
     // a personal or restricted field's value is quoted nowhere
     let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
-    let mut said: Vec<String> = Vec::new();
-    for row in t.instances.iter().take(ROWS) {
-        row.iter().filter(|(f, _)| !masked.contains(&f.to_lowercase()) && f.as_str() != "decided").for_each(|(_, v)| texts(v, &mut said));
-    }
-    for s in &said {
-        for k in stores_in(s) {
-            if !n.stores.contains(&k) {
-                n.stores.push(k);
+    let fields: Vec<(&String, Says)> = t.local_properties().filter(|(f, _)| !masked.contains(&f.to_lowercase())).filter_map(|(f, _)| says(f).map(|s| (f, s))).collect();
+    if !t.instances.is_empty() && !fields.is_empty() && !ws.last().is_some_and(|w| ABOUT.contains(&w.as_str())) {
+        let list = lists_sources(&ws);
+        let theirs = ws.iter().any(|w| SOMEBODY.contains(&w.as_str()));
+        let about = !list && ws.iter().any(|w| ABOUT.contains(&w.as_str()));
+        let held = |row: &indexmap::IndexMap<String, serde_yaml::Value>| -> Vec<(String, Says, String)> {
+            let mut out = Vec::new();
+            for (f, s) in &fields {
+                let mut said = Vec::new();
+                row.get(*f).into_iter().for_each(|v| texts(v, &mut said));
+                out.extend(said.into_iter().map(|v| ((*f).clone(), *s, v)));
             }
-        }
-        for x in tables_in(s) {
-            if !n.tables.contains(&x) {
-                n.tables.push(x);
+            out
+        };
+        let speaks = !about && t.instances.iter().take(ROWS).any(|row| row_says(&held(row).into_iter().map(|(_, s, v)| (s, v)).collect::<Vec<_>>(), list, theirs));
+        if speaks {
+            let push = |list: &mut Vec<String>, x: String| if !list.iter().any(|y| y.eq_ignore_ascii_case(&x)) { list.push(x) };
+            let mut apps: Vec<(String, &'static str)> = Vec::new();
+            for row in &t.instances {
+                for (f, s, v) in held(row).into_iter().filter(|(_, _, v)| !holds_nothing(v)) {
+                    if !n.fields.contains(&f) {
+                        n.fields.push(f);
+                    }
+                    for (name, kind, _) in systems(&v).into_iter().filter(|x| x.2 == Holds::Apps) {
+                        if !apps.iter().any(|(x, _)| *x == name) {
+                            apps.push((name, kind));
+                        }
+                    }
+                    match s {
+                        Says::Table => listed(&v, s).into_iter().for_each(|x| push(&mut n.tables, x)),
+                        // `acme_prod.marketing` in a field called `dataset` is one; with three parts it is a table
+                        Says::Place => listed(&v, s).into_iter().for_each(|x| if x.matches('.').count() > 1 { push(&mut n.tables, x) } else { push(&mut n.places, x) }),
+                        Says::Loose if stores_in(&v).is_empty() && reads_as_place(&v) => push(&mut n.places, v.trim().to_string()),
+                        _ => {}
+                    }
+                }
+                // the rest of the row is about the same thing
+                for (f, v) in row.iter().filter(|(f, _)| !masked.contains(&f.to_lowercase()) && f.as_str() != "decided") {
+                    let mut said: Vec<String> = Vec::new();
+                    texts(v, &mut said);
+                    for v in &said {
+                        stores_in(v).into_iter().for_each(|k| if !n.stores.contains(&k) { n.stores.push(k) });
+                        if says(f) != Some(Says::Place) {
+                            tables_in_row(v).into_iter().for_each(|x| push(&mut n.tables, x));
+                        }
+                    }
+                }
             }
+            if n.stores.is_empty() {
+                apps.iter().for_each(|(_, k)| if !n.stores.contains(k) { n.stores.push(k) });
+            }
+            n.apps = apps.into_iter().map(|a| a.0).collect();
+            n.covered = !ont.sources.is_empty() && n.stores.iter().all(|k| known.store(k)) && n.tables.iter().all(|x| known.table(x));
+            return Some(n);
         }
-    }
-    if !n.stores.is_empty() {
-        points += 3;
-    }
-    if !n.tables.is_empty() {
-        points += 4;
-    }
-    let evidence = named || !n.stores.is_empty() || !n.tables.is_empty() || strong >= 3;
-    if evidence && points >= ENOUGH && (!n.fields.is_empty() || named) {
-        n.covered = !ont.sources.is_empty() && if n.stores.is_empty() { !n.tables.is_empty() && n.tables.iter().all(|x| known.contains(&x.to_lowercase())) } else { n.missing(ont).is_empty() };
-        n.tables.truncate(TABLES);
-        return Some(n);
     }
     // its description names the table its rows are in, and no binding does
     if t.instances.is_empty() {
-        let about = t.description.clone();
-        let tables: Vec<String> = tables_said_in(&about).into_iter().filter(|x| !ont.types.contains_key(x.split('.').next().unwrap_or("")) && !known.contains(&x.to_lowercase())).collect();
-        let stores = stores_in(&about);
+        let about = &t.description;
+        let mut tables = tables_named(about);
+        tables.extend(own_table_in(about, &t.name).filter(|x| !tables.contains(x)));
+        // `order.total_price`: an entity here and its field
+        let ours = |x: &str| x.split_once('.').is_some_and(|(first, field)| ont.types.values().any(|k| words(&k.name) == words(first) && k.properties.keys().any(|p| p.eq_ignore_ascii_case(field))));
+        tables.retain(|x| !ours(x) && !known.table(x));
         let low = about.to_lowercase();
-        if !tables.is_empty() && (!stores.is_empty() || low.contains("table") || low.contains("dataset")) {
-            return Some(Note { tables: tables.into_iter().take(TABLES).collect(), stores, fields: Vec::new(), in_words: true, ..n });
+        if !tables.is_empty() && (low.contains("table") || low.contains("dataset") || !stores_in(about).is_empty()) {
+            return Some(Note { tables, stores: stores_in(about), in_words: true, ..n });
         }
     }
     None
 }
 
+/// Whether a value in looser words (`location`) is a place in a system: a folder, a file, a list on a site.
+fn reads_as_place(v: &str) -> bool {
+    v.contains(['/', '\\']) || (!v.contains(' ') && v.contains('.'))
+}
+
 /// Every entity of the space's own, in use and not private, that keeps where data lives as a note.
 pub fn all(ont: &Ontology) -> Vec<Note> {
     let set = crate::private::PrivateSet::of(ont);
-    let known: std::collections::HashSet<String> = ont.types.values().filter_map(|t| t.source.as_ref()).map(|s| s.table.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+    let known = Known::of(ont, &set);
     ont.types.values().filter(|t| crate::validate::live(t) && !t.file.starts_with("uses/") && unbound(t) && !set.is_private(crate::private::Kind::Entity, &t.name)).filter_map(|t| note_of(ont, t, &known)).collect()
 }
 
+// ---------------------------------------------------------------------------
+// What the sources and the bindings say already
+// ---------------------------------------------------------------------------
+
+/// Where rows live as the space says it properly: its sources, and the tables its entities and metrics read. What is
+/// retired or private counts for nothing: a note is only over when everybody who reads it can find the same elsewhere.
+struct Known<'a> {
+    sources: Vec<&'a SourceDef>,
+    /// Each table something reads, lower case, with the source it is on.
+    tables: Vec<(String, &'a str)>,
+    /// Those tables again, and every last part of one, so a name is found at once.
+    names: HashSet<String>,
+}
+
+impl<'a> Known<'a> {
+    fn of(ont: &'a Ontology, set: &crate::private::PrivateSet) -> Known<'a> {
+        use crate::private::Kind;
+        let mut tables: Vec<(String, &str)> = Vec::new();
+        for t in ont.types.values().filter(|t| crate::validate::live(t) && !set.is_private(Kind::Entity, &t.name)) {
+            tables.extend(t.source.iter().map(|s| (s.table.trim().to_lowercase(), s.connection.as_str())));
+            tables.extend(t.copies.iter().map(|c| (c.table.trim().to_lowercase(), c.connection.as_str())));
+        }
+        tables.extend(ont.metrics.values().filter(|m| m.retired.is_none() && !set.is_private(Kind::Metric, &m.name)).filter_map(|m| m.source.as_ref()).map(|s| (s.table.trim().to_lowercase(), s.connection.as_str())));
+        tables.retain(|(t, _)| !t.is_empty());
+        let names = tables.iter().flat_map(|(t, _)| t.match_indices('.').map(|(i, _)| t[i + 1..].to_string()).chain([t.clone()])).collect();
+        Known { sources: ont.sources.values().filter(|s| s.retired.is_none() && !set.is_private(Kind::Source, &s.connection)).collect(), tables, names }
+    }
+
+    /// A store has a source of its kind, or one whose name or description says it.
+    fn store(&self, kind: &str) -> bool {
+        self.sources.iter().any(|s| one_kind(&s.kind) == kind || systems_in(&format!("{}; {}", s.connection.replace('_', " "), s.description)).iter().any(|x| x.1 == kind))
+    }
+
+    /// An app or an MCP server, by its name: "Shopify", "numbers MCP".
+    fn app(&self, name: &str) -> bool {
+        let bare = name.strip_suffix(" MCP").unwrap_or(name);
+        if bare == "MCP server" {
+            return self.store("mcp");
+        }
+        self.sources.iter().any(|s| system_name(&s.kind) == Some(bare) || mentions(&format!("{} ; {} ; {}", s.connection.replace('_', " "), s.server.as_deref().unwrap_or("").replace(['_', '-'], " "), s.description), bare))
+    }
+
+    /// A table something reads, by its whole name or the part after its dataset; or one a source's description writes out.
+    fn table(&self, name: &str) -> bool {
+        let n = name.trim().to_lowercase();
+        if self.names.contains(&n) {
+            return true;
+        }
+        // `globex_dw.orders` beside a binding that says `orders`, on a source of that dataset or of none it names
+        let by_tail = n.rsplit_once('.').is_some_and(|(before, last)| {
+            let dataset = before.rsplit('.').next().unwrap_or(before);
+            self.names.contains(last) && self.tables.iter().filter(|(t, _)| t == last).any(|(_, c)| {
+                let said: Vec<String> = self.sources.iter().filter(|s| s.connection == *c).flat_map(|s| ["dataset", "schema"].iter().filter_map(|k| s.config.get(*k)).filter_map(|v| v.as_str())).map(|v| v.to_lowercase()).collect();
+                said.is_empty() || said.iter().any(|v| v.rsplit('.').next() == Some(dataset))
+            })
+        });
+        by_tail || self.sources.iter().any(|s| if n.contains(['.', '_']) { mentions(&s.description, name) } else { tables_named(&s.description).iter().any(|x| x.eq_ignore_ascii_case(name)) })
+    }
+
+    /// A dataset, a database or a folder: in a source's settings or its description, or before a table something reads.
+    fn place(&self, name: &str) -> bool {
+        let n = name.trim().to_lowercase();
+        self.sources.iter().any(|s| {
+            let set: Vec<String> = s.config.values().filter_map(|v| v.as_str()).chain(s.path.as_deref()).map(|v| v.trim().to_lowercase()).collect();
+            // `globex-data.marketing`: the project in one setting, the dataset in another
+            set.contains(&n) || (n.contains('.') && n.split('.').all(|p| set.iter().any(|v| v == p))) || mentions(&s.description, name)
+        }) || self.table(name) || self.tables.iter().any(|(t, _)| t.strip_prefix(n.as_str()).is_some_and(|r| r.starts_with('.')))
+    }
+}
+
+/// Whether a text says a name, whole and in any case.
+fn mentions(text: &str, name: &str) -> bool {
+    let (t, n) = (text.to_lowercase(), name.trim().to_lowercase());
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    !n.is_empty() && t.match_indices(&n).any(|(i, _)| {
+        let mut after = t[i + n.len()..].chars();
+        let next = after.next();
+        let more = next.is_some_and(part) || (next == Some('.') && after.next().is_some_and(part));
+        !more && !t[..i].ends_with(|c: char| part(c) || c == '.' || c == '-')
+    })
+}
+
 impl Note {
-    /// The stores it names that the space has no source of, as `add_source` takes each.
+    /// The stores it names that the space has no source of, as `add_source` takes each (`mcp` needs a `server` too).
     pub fn missing(&self, ont: &Ontology) -> Vec<&'static str> {
-        self.stores.iter().copied().filter(|k| !ont.sources.values().any(|s| s.kind.trim().replace([' ', '-'], "_").eq_ignore_ascii_case(k))).collect()
+        let set = crate::private::PrivateSet::of(ont);
+        let known = Known::of(ont, &set);
+        self.stores.iter().copied().filter(|k| !known.store(k)).collect()
+    }
+
+    /// Everything it names, in two lists: what a source or a binding says already, and what nothing else says yet. Each
+    /// store ("BigQuery"), table, dataset or folder and app is in one of them, so a note is only a repeat when the second
+    /// is empty. W199 is over sooner, with every store and table recorded (`covered`): the rest is for a person to read.
+    pub fn recorded(&self, ont: &Ontology) -> (Vec<String>, Vec<String>) {
+        let set = crate::private::PrivateSet::of(ont);
+        let known = Known::of(ont, &set);
+        // named as an app already
+        let stores = self.stores.iter().filter(|k| !self.apps.iter().any(|a| system_name(k) == Some(a.as_str()) || (**k == "mcp" && a.contains("MCP"))));
+        let all = stores.map(|k| (crate::changelist::system_words(k), known.store(k))).chain(self.tables.iter().map(|t| (t.clone(), known.table(t)))).chain(self.places.iter().map(|p| (p.clone(), known.place(p)))).chain(self.apps.iter().map(|a| (a.clone(), known.app(a))));
+        let (yes, no): (Vec<_>, Vec<_>) = all.partition(|x| x.1);
+        let names = |l: Vec<(String, bool)>| l.into_iter().map(|x| x.0).collect();
+        (names(yes), names(no))
+    }
+
+    /// The tables among the second list of `recorded`: the ones `set_source` can still take.
+    pub fn tables_left(&self, ont: &Ontology) -> Vec<String> {
+        let left = self.recorded(ont).1;
+        self.tables.iter().filter(|t| left.contains(t)).cloned().collect()
     }
 
     /// W199's words, for a person too: what was saved as a note, and that nothing reads it. The exact calls are its fix
     /// (`validate::fix_for`) and the save's next step (`advice`).
     pub fn words(&self, ont: &Ontology) -> String {
         let stores = self.stores.iter().map(|k| crate::changelist::system_words(k)).collect::<Vec<_>>();
-        let quoted = self.tables.iter().take(3).map(|t| format!("`{}`", t)).collect::<Vec<_>>();
+        // the ones nothing reads yet, first
+        let left = self.tables_left(ont);
+        let written = if self.tables.is_empty() { &self.places } else if left.is_empty() { &self.tables } else { &left };
+        let quoted = written.iter().take(3).map(|t| format!("`{}`", t.replace('`', ""))).collect::<Vec<_>>();
         if self.in_words {
             return format!("{}'s description says its rows are in {}, and it is not connected to that table, so nothing here can find them", self.entity, quoted.join(", "));
         }
@@ -263,7 +746,16 @@ impl Note {
             (true, false) => format!(" ({})", quoted.join(", ")),
             (true, true) => format!(" ({})", self.fields.iter().map(|f| format!("`{}`", f)).collect::<Vec<_>>().join(", ")),
         };
-        let have = if ont.sources.is_empty() { "this space has no source".to_string() } else { format!("this space has {}", crate::review::plural(ont.sources.len(), "source")) };
+        let have = if ont.sources.is_empty() {
+            "this space has no source".to_string()
+        } else {
+            // which of it is still only here: a source without its tables doesn't end the note
+            let left = self.recorded(ont).1;
+            let names = left.iter().take(3).map(|x| format!("`{}`", x.replace('`', ""))).collect::<Vec<_>>().join(", ");
+            let more = if left.len() > 3 { format!(" and {} more", left.len() - 3) } else { String::new() };
+            let have = format!("this space has {}", crate::review::plural(ont.sources.len(), "source"));
+            if left.is_empty() { have } else { format!("{}, and no source or connected entity says {}{}", have, names, more) }
+        };
         format!("{} keeps where data lives as a note{}, and no check, search or query reads a note: {}. Each system belongs in a source, and each entity is connected to its table there", self.entity, what, have)
     }
 }
@@ -292,7 +784,7 @@ mod tests {
         assert_eq!(n[0].stores, ["bigquery"].into_iter().chain(["google_sheets"]).collect::<Vec<_>>());
         let w = crate::validate::validate(&ont).diags.into_iter().filter(|d| d.code == "W199").collect::<Vec<_>>();
         assert_eq!(w.len(), 1, "{:?}", w);
-        assert_eq!(w[0].message, "SourceAudit keeps where data lives as a note (BigQuery, Google Sheets), and no check, search or query reads a note: this space has no source. Each system belongs in a source, and each entity is connected to its table there");
+        assert_eq!(w[0].message, "SourceAudit keeps where data lives as a note (BigQuery, Google Sheets; `globex_dw`), and no check, search or query reads a note: this space has no source. Each system belongs in a source, and each entity is connected to its table there");
         assert!(crate::validate::fix_for(&w[0]).unwrap().contains("add_source"));
         assert!(crate::validate::agent_fixes(&w[0]));
     }
@@ -303,6 +795,103 @@ mod tests {
         assert_eq!((n.len(), n[0].tables.clone()), (1, vec!["globex-data.ads.insights".to_string(), "globex_dw.daily_orders".to_string()]));
         let n = notes(&[("types/o.yaml", "entity: Order\ndescription: One order, from the BigQuery table globex_dw.orders.\nproperties: { id: { type: string, key: true }, total: number }\n")]);
         assert!(n.len() == 1 && n[0].in_words, "{:?}", n);
+        // its fix connects the entity, and never takes it out as it does a list of sources
+        let w = crate::validate::validate(&ontology_of(&[TOP, ("types/o.yaml", "entity: Order\ndescription: One order, from the BigQuery table globex_dw.orders.\nproperties: { id: { type: string, key: true }, total: number }\n")])).diags.into_iter().find(|d| d.code == "W199").unwrap();
+        let fix = crate::validate::fix_for(&w).unwrap();
+        assert!(fix.starts_with("Connect it: propose_patch `set_source {type: Order, connection, table}`") && !fix.contains("set_retired"), "{}", fix);
+    }
+
+    /// One row saved in one entity: its name, its fields (the first is the key) and what they hold.
+    fn one(entity: &str, row: &[(&str, &str)]) -> Vec<Note> {
+        let fields = row.iter().enumerate().map(|(i, (f, _))| format!("  {}: {{ type: string{} }}\n", f, if i == 0 { ", key: true" } else { "" })).collect::<String>();
+        let held = row.iter().map(|(f, v)| format!("{}: {}", f, serde_json::to_string(v).unwrap())).collect::<Vec<_>>().join(", ");
+        notes(&[("types/x.yaml", &format!("entity: {}\nproperties:\n{}instances:\n  - {{ {} }}\n", entity, fields, held))])
+    }
+
+    /// The reviewers' ordinary rows, each chosen to be hard (0.4.38, ontology review S3): none is a list of sources. A
+    /// customer's own stack, an app's event and a file are facts of a business, not where its rows live.
+    #[test]
+    fn ordinary_rows_that_mention_a_system_are_left_alone() {
+        for (entity, row) in [
+            ("SupportTicket", &[("ticket_id", "T1"), ("source", "email"), ("platform", "iOS"), ("description", "Cannot export the report to a spreadsheet")][..]),
+            ("Bug", &[("bug_id", "B1"), ("platform", "web"), ("system", "billing"), ("summary", "Crash when the customer connects Snowflake")]),
+            ("Service", &[("service_id", "checkout"), ("owner", "Dana"), ("database", "Postgres"), ("platform", "Kubernetes")]),
+            ("TrackedEvent", &[("event_id", "e1"), ("name", "user.signed_up"), ("source", "web"), ("platform", "iOS")]),
+            ("Permission", &[("permission_id", "p1"), ("scope", "crm.contacts_read"), ("system", "CRM")]),
+            ("Webhook", &[("webhook_id", "w1"), ("event", "invoice.payment_failed"), ("source", "Stripe"), ("destination", "billing")]),
+            ("Candidate", &[("candidate_id", "c1"), ("source", "referral"), ("platform", "LinkedIn"), ("skills", "Postgres, Python, Snowflake")]),
+            ("CreativeAsset", &[("asset_id", "a1"), ("platform", "TikTok"), ("file", "summer_hook_v3.mp4")]),
+            ("PartDrawing", &[("part_id", "p1"), ("project", "Line 4"), ("drawing", "bracket_v2.dwg")]),
+            ("Exhibit", &[("exhibit_id", "x1"), ("source", "Deposition"), ("file", "sam_depo.mp4")]),
+            ("CollectionSource", &[("custodian_id", "c1"), ("system", "Laptop"), ("source", "Priya"), ("notes", "Kept client lists in a spreadsheet")]),
+            ("Booking", &[("booking_id", "b1"), ("table", "12"), ("source", "phone"), ("notes", "Guest list sent as a spreadsheet")]),
+            ("Partner", &[("partner_id", "p1"), ("platform", "LaFourchette"), ("site", "www.globex.fr")]),
+            ("Supplier", &[("supplier_id", "s1"), ("source", "Messe"), ("website", "shop.globex.de")]),
+            ("Shipment", &[("shipment_id", "s1"), ("source", "Reno"), ("destination", "Austin"), ("warehouse", "R2"), ("connection", "DEN")]),
+            ("CustomsFiling", &[("filing_id", "f1"), ("system", "ACE"), ("source", "broker"), ("document", "entry_7501.tif")]),
+            ("ImagingStudy", &[("study_id", "i1"), ("system", "PACS"), ("source", "MRI"), ("file", "scan_004.dcm")]),
+            ("Referral", &[("referral_id", "r1"), ("source", "GP"), ("destination", "Cardiology"), ("notes", "Results typed in a spreadsheet by the GP")]),
+            ("Course", &[("course_id", "db101"), ("platform", "Canvas"), ("project", "Capstone"), ("topic", "Postgres and MySQL basics")]),
+            ("Engagement", &[("engagement_id", "e1"), ("platform", "Azure"), ("project", "Migration"), ("scope", "Move Globex from Redshift to Snowflake")]),
+            ("Account", &[("account_id", "a1"), ("source", "inbound"), ("warehouse", "Snowflake"), ("crm", "HubSpot")]),
+            ("Author", &[("author_id", "a1"), ("source", "WorldCat"), ("name", "J.R.R Kit")]),
+            ("Requirement", &[("req_id", "r1"), ("source", "ISO"), ("system", "Brakes"), ("clause", "sec.four_b")]),
+            ("TrainingRecord", &[("record_id", "t1"), ("platform", "Coursera"), ("system", "LMS"), ("course", "Spreadsheet skills")]),
+            ("Licence", &[("licence_id", "l1"), ("system", "Databricks"), ("platform", "AWS"), ("vendor", "Databricks Inc")]),
+            ("Incident", &[("incident_id", "i1"), ("system", "ERP"), ("source", "monitoring"), ("summary", "MySQL ran out of disk")]),
+            ("JournalEntry", &[("entry_id", "j1"), ("source", "Manual"), ("project", "HQ"), ("memo", "From the accruals spreadsheet")]),
+            ("Integration", &[("integration_id", "i1"), ("source", "Shopify"), ("destination", "BigQuery"), ("status", "live")]),
+            ("CustomerPipeline", &[("pipeline_id", "i1"), ("source", "Shopify"), ("destination", "Snowflake"), ("refresh_frequency", "hourly")]),
+            // and more of the same kind
+            ("Incident", &[("incident_id", "i1"), ("system", "MySQL"), ("database", "orders"), ("status", "open")]),
+            ("Contract", &[("contract_id", "c1"), ("system", "SharePoint"), ("path", "/Matters/2041/lease.docx")]),
+            ("ClientStack", &[("client_id", "c1"), ("warehouse", "Snowflake"), ("database", "PROD")]),
+            ("Reservation", &[("reservation_id", "r1"), ("source", "Google Sheets"), ("table", "Patio")]),
+            ("ResearchStudy", &[("study_id", "s1"), ("dataset", "nhanes_2017"), ("source", "CDC")]),
+            ("SeatingTableMap", &[("table", "T12"), ("location", "Patio")]),
+            ("Venue", &[("venue_id", "v1"), ("system", "Oracle Park"), ("database", "seats")]),
+        ] {
+            assert!(one(entity, row).is_empty(), "{} was called a note of sources: {:?}", entity, one(entity, row));
+        }
+    }
+
+    /// The reviewers' real notes of where data lives: the ones it says, with what it reads in each, and the four it
+    /// leaves alone on purpose (no field is named for where data lives, or the table is one ordinary-looking word).
+    #[test]
+    fn real_lists_of_sources_are_caught_whatever_the_system() {
+        for (entity, row, stores, tables, places) in [
+            ("SourceAudit", &[("audit_id", "a"), ("connections", "Shopify, Meta"), ("destination_dataset", "globex_dw"), ("note", "to BigQuery and Google Sheets")][..], &["bigquery", "google_sheets"][..], &[][..], &["globex_dw"][..]),
+            ("DataLocation", &[("id", "a"), ("system", "MongoDB"), ("collection", "patients.visits"), ("note", "Read replica")], &["mongodb"], &["patients.visits"], &[]),
+            ("ClinicData", &[("id", "a"), ("system", "MongoDB Atlas"), ("collection", "visits")], &["mongodb"], &["visits"], &[]),
+            ("DocumentLibrary", &[("id", "a"), ("system", "SharePoint"), ("location", "Matters / Shared Documents")], &["sharepoint"], &[], &["Matters / Shared Documents"]),
+            ("SystemList", &[("id", "a"), ("system", "SharePoint"), ("connection", "Matters site, list Open matters")], &["sharepoint"], &[], &[]),
+            ("SystemInventory", &[("id", "a"), ("system", "SAP S/4HANA"), ("tables", "VBAK, VBAP")], &["sap"], &["VBAK", "VBAP"], &[]),
+            ("Systems", &[("id", "a"), ("system", "SQL Server"), ("database", "MES"), ("table", "WorkOrders")], &["sqlserver"], &["WorkOrders"], &["MES"]),
+            ("WhereDataLives", &[("id", "a"), ("system", "Excel on OneDrive"), ("location", "Enrolment.xlsx")], &["excel"], &[], &["Enrolment.xlsx"]),
+            ("Systems", &[("id", "a"), ("system", "Airtable"), ("table", "Bookings")], &["airtable"], &["Bookings"], &[]),
+            ("SystemMap", &[("id", "a"), ("system", "Oracle"), ("schema", "TMS"), ("table", "SHIPMENTS")], &["oracle"], &["SHIPMENTS"], &["TMS"]),
+            ("DataNotes", &[("id", "a"), ("what", "Orders"), ("where", "Postgres, schema public, table orders")], &["postgres"], &[], &[]),
+            ("McpSources", &[("id", "a"), ("server", "analytics MCP"), ("tools", "get_report, list_campaigns")], &["mcp"], &[], &[]),
+            ("DataSource", &[("id", "a"), ("system", "Azure Synapse"), ("table", "dbo.WorkOrders")], &["synapse"], &["dbo.WorkOrders"], &[]),
+            ("DataMap", &[("id", "a"), ("table", "dbo.WorkOrders"), ("database", "MES")], &[], &["dbo.WorkOrders"], &["MES"]),
+            ("DataPlatform", &[("id", "a"), ("warehouse", "ClickHouse"), ("tables", "events")], &["clickhouse"], &["events"], &[]),
+        ] {
+            let n = one(entity, row);
+            assert_eq!(n.len(), 1, "{} says nothing", entity);
+            assert_eq!((n[0].stores.as_slice(), n[0].tables.as_slice(), n[0].places.as_slice()), (stores, tables.iter().map(|t| t.to_string()).collect::<Vec<_>>().as_slice(), places.iter().map(|t| t.to_string()).collect::<Vec<_>>().as_slice()), "{}", entity);
+            assert!(!n[0].in_words && !n[0].covered);
+        }
+        for (entity, row) in [
+            ("ClientNote", &[("id", "a"), ("topic", "Data"), ("text", "Snowflake: BOOKINGS.APPOINTMENTS and FINANCE.PAYMENTS")][..]),
+            ("SetupNote", &[("id", "a"), ("text", "Their orders are in BigQuery globex_dw.orders and a Google Sheet for promos")]),
+            ("IntegrationStatus", &[("id", "a"), ("connected", "Shopify and Meta Ads into BigQuery"), ("not_connected", "Klaviyo")]),
+        ] {
+            assert!(one(entity, row).is_empty(), "{}", entity);
+        }
+        let described = |entity: &str, about: &str| notes(&[("types/x.yaml", &format!("entity: {}\ndescription: {}\nproperties: {{ row_id: {{ type: string, key: true }}, day: string }}\n", entity, about))]).into_iter().flat_map(|n| n.tables).collect::<Vec<_>>();
+        assert_eq!(described("Appointment", "One appointment, from Snowflake BOOKINGS.APPOINTMENTS."), ["BOOKINGS.APPOINTMENTS"]);
+        assert_eq!(described("WorkOrder", "One work order, from the SQL Server table dbo.WorkOrders."), ["dbo.WorkOrders"]);
+        assert!(described("SalesOrder", "One sales order, from the SAP table VBAK.").is_empty());
     }
 
     /// Tables as a person writes them in a source's description.
@@ -310,7 +899,172 @@ mod tests {
     fn tables_a_description_names() {
         assert_eq!(tables_named("Globex's warehouse: ads.meta_insights (one row per ad per day) and shop.orders. No access yet."), ["ads.meta_insights", "shop.orders"]);
         assert_eq!(tables_named("The promo calendar sheet, tab \"promos\"; each tab is one month"), ["promos"]);
-        assert_eq!(tables_named("One table per market, from the shop"), Vec::<String>::new());
+        for (text, tables) in [
+            ("Snowflake: BOOKINGS.APPOINTMENTS and FINANCE.PAYMENTS", &["BOOKINGS.APPOINTMENTS", "FINANCE.PAYMENTS"][..]),
+            ("Oracle, tables TMS.SHIPMENTS and TMS.LOADS", &["TMS.SHIPMENTS", "TMS.LOADS"]),
+            ("One sale, from shop.orders", &["shop.orders"]),
+            ("Rows from `globex-data.ads.insights`.", &["globex-data.ads.insights"]),
+            ("The table raw_orders, one row a sale; order_id is its key", &["raw_orders"]),
+            ("Tables ads_daily, stock_counts and orders", &["ads_daily", "stock_counts"]),
+            ("The sheet 'Q3 Promo Plan', tabs \"July\" and \"August\"", &["Q3 Promo Plan", "July", "August"]),
+        ] {
+            assert_eq!(tables_named(text), tables, "{}", text);
+        }
+    }
+
+    /// An ordinary word after "table" or "from", a person, a file, a website, an event, a field: a table is never made of
+    /// one (0.4.38, ontology review S2). The last two are what the packs say of their warehouses.
+    #[test]
+    fn no_table_is_made_of_ordinary_words() {
+        for text in [
+            "One table per market, from the shop",
+            "Each tab covers one clinic, and the first tab shows totals",
+            "One table where every shipment is a row",
+            "In progress, from refunds, and table stakes in the past",
+            "The promo calendar, tab promos",
+            "Ask priya.kit, or access from priya.kit",
+            "The shop's own site, globex.store, from shop.globex.de and in www.globex.fr",
+            "Typed in from summer_hook_v3.mp4 and in Enrolment.xlsx",
+            "Fires in customer.subscription.created, and from invoice.payment_failed",
+            "Summed from order.total_price in placed_at order; the text is in call_notes",
+            "In St.Louis and in progress.Later in e.g. Reno",
+            "Lands in globex-data.marketing, dataset globex_dw",
+            "To view order_totals, open the tab 'n' page of the shop's list and Initech's",
+            "Every table carries _airbyte_raw_id, _airbyte_extracted_at and _airbyte_meta. Legacy raw tables, when switched on, sit in airbyte_internal.",
+            "Loaded into a schema in the same warehouse (fivetran_metadata, called fivetran_log in older set-ups). INCREMENTAL_MAR holds the MAR per table per day. Every table carries _fivetran_synced.",
+        ] {
+            assert_eq!(tables_named(text), Vec::<String>::new(), "{}", text);
+        }
+    }
+
+    /// Every description in every pack, example and template: no pack names a table there, so none is offered, and no
+    /// entity of theirs is called a list of sources. `cargo test … -- --nocapture` shows what it reads.
+    #[test]
+    fn the_packs_examples_and_templates_give_no_table_and_no_w199() {
+        fn files(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    files(&p, out);
+                } else if p.extension().is_some_and(|x| x == "yaml") {
+                    out.push(p);
+                }
+            }
+        }
+        fn described(v: &serde_yaml::Value, out: &mut Vec<String>) {
+            match v {
+                serde_yaml::Value::Mapping(m) => {
+                    for (k, x) in m {
+                        match (k.as_str(), x.as_str()) {
+                            (Some("description" | "means" | "rationale" | "reason" | "note"), Some(t)) => out.push(t.to_string()),
+                            _ => described(x, out),
+                        }
+                    }
+                }
+                serde_yaml::Value::Sequence(a) => a.iter().for_each(|x| described(x, out)),
+                _ => {}
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let (mut read, mut taken) = (0, Vec::new());
+        for top in ["packs", "examples", "templates"] {
+            let mut all = Vec::new();
+            files(&root.join(top), &mut all);
+            for f in all {
+                let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(&std::fs::read_to_string(&f).unwrap()) else { continue };
+                let mut said = Vec::new();
+                described(&v, &mut said);
+                read += said.len();
+                taken.extend(said.iter().flat_map(|t| tables_named(t)).map(|t| format!("{}: {}", f.strip_prefix(root).unwrap().display(), t)));
+            }
+            for d in std::fs::read_dir(root.join(top)).unwrap().flatten().filter(|d| d.path().join("ontology.yaml").exists()) {
+                let (ont, _) = crate::load_ontology(&d.path()).unwrap();
+                assert!(all_of(&ont).is_empty(), "{}: {:?}", d.path().display(), all_of(&ont));
+            }
+        }
+        println!("{} descriptions; tables read: {:#?}", read, taken);
+        assert!(read > 500, "{}", read);
+        assert_eq!(taken, Vec::<String>::new());
+    }
+
+    fn all_of(ont: &Ontology) -> Vec<Note> {
+        all(ont)
+    }
+
+    /// The systems a person's answer names, as `add_source` takes each.
+    #[test]
+    fn systems_a_person_names() {
+        let said = |t: &str| systems_in(t).into_iter().map(|(n, k)| format!("{}={}", n, k)).collect::<Vec<_>>().join(" ");
+        for (text, systems) in [
+            ("SAP and a SQL Server database", "SAP=sap SQL Server=sqlserver"),
+            ("MongoDB and SharePoint", "MongoDB=mongodb SharePoint=sharepoint"),
+            ("Oracle, tables TMS.SHIPMENTS and TMS.LOADS", "Oracle=oracle"),
+            ("Snowflake and a Google Sheet", "Snowflake=snowflake Google Sheets=google_sheets"),
+            ("our orders are in postgres, budgets in excel, and we use snowflake for ads", "Postgres=postgres Excel=excel Snowflake=snowflake"),
+            ("Excel on OneDrive; SAP S/4HANA; MongoDB Atlas; Azure Synapse; PostgreSQL 15", "Excel on OneDrive=excel SAP=sap MongoDB=mongodb Azure Synapse=synapse PostgreSQL=postgres"),
+            ("Shopify, Meta Ads, Google Ads, GA4, Klaviyo and HubSpot", "Shopify=shopify Meta Ads=meta_ads Google Ads=google_ads Google Analytics=google_analytics Klaviyo=klaviyo HubSpot=hubspot"),
+            ("The numbers MCP, the Shopify MCP and Stripe", "numbers MCP=mcp Shopify MCP=mcp Stripe=stripe"),
+            ("An MCP server of theirs", "MCP server=mcp"),
+            ("BigQuery, BigQuery and big query", "BigQuery=bigquery"),
+            // nothing named
+            ("An app, or another MCP", ""),
+            ("Games at Oracle Park, and members of Excel Fitness", ""),
+            ("We excel at service. The notion of value. A red stripe. Dr. Athena Kit", ""),
+            ("Not in Snowflake; we don't use Salesforce, and moved off Redshift", ""),
+            ("Tables stripe.charges and shopify_orders", ""),
+            ("Nothing yet", ""),
+        ] {
+            assert_eq!(said(text), systems, "{}", text);
+        }
+    }
+
+    /// A7: a list of sources can go only once every store and every table it names is recorded. Everything it names is in
+    /// one of the two lists, never in neither.
+    #[test]
+    fn what_a_note_says_that_nothing_else_does() {
+        let audit = ("types/a.yaml", "entity: SourceAudit\nproperties: { audit_id: { type: string, key: true }, connections: string, destination_dataset: string, tables: string }\ninstances:\n  - { audit_id: a1, connections: \"Shopify, into BigQuery\", destination_dataset: globex_dw, tables: \"globex_dw.orders, globex_dw.ads_daily, stock_counts\" }\n");
+        let of = |more: &[(&str, &str)]| {
+            let mut f = vec![TOP, audit];
+            f.extend_from_slice(more);
+            let ont = ontology_of(&f);
+            let n = all(&ont).remove(0);
+            let warned = crate::validate::validate(&ont).diags.iter().any(|d| d.code == "W199");
+            assert_ne!(warned, n.covered);
+            let (yes, no) = n.recorded(&ont);
+            assert_eq!(yes.len() + no.len(), 6, "{:?} {:?}", yes, no);
+            (n.covered, yes.join(", "), no.join(", "), n.tables_left(&ont).join(", "))
+        };
+        let t = |a: bool, b: &str, c: &str, d: &str| (a, b.to_string(), c.to_string(), d.to_string());
+        assert_eq!(of(&[]), t(false, "", "BigQuery, globex_dw.orders, globex_dw.ads_daily, stock_counts, globex_dw, Shopify", "globex_dw.orders, globex_dw.ads_daily, stock_counts"));
+        // a bare source holds none of the tables: the note is not over (the review's case), and says what is left
+        let wh = ("sources/w.yaml", "connection: globex_warehouse\nkind: bigquery\n");
+        let bare = ontology_of(&[TOP, audit, wh]);
+        assert!(all(&bare)[0].words(&bare).contains(": this space has 1 source, and no source or connected entity says `globex_dw.orders`, `globex_dw.ads_daily`, `stock_counts` and 2 more. Each system"), "{}", all(&bare)[0].words(&bare));
+        assert_eq!(of(&[wh]), t(false, "BigQuery", "globex_dw.orders, globex_dw.ads_daily, stock_counts, globex_dw, Shopify", "globex_dw.orders, globex_dw.ads_daily, stock_counts"));
+        // a binding, by its whole name in any case or the part after the dataset, or a source's own words
+        let bind = |n: &str, t: &str| format!("entity: {}\nproperties: {{ id: {{ type: string, key: true }} }}\nsource: {{ connection: globex_warehouse, table: {} }}\n", n, t);
+        let (o, s) = (bind("Order", "GLOBEX_DW.Orders"), bind("StockCount", "globex_dw.stock_counts"));
+        let two = [wh, ("types/o.yaml", o.as_str()), ("types/s.yaml", s.as_str())];
+        assert_eq!(of(&two), t(false, "BigQuery, globex_dw.orders, stock_counts, globex_dw", "globex_dw.ads_daily, Shopify", "globex_dw.ads_daily"));
+        let ads = ("sources/w.yaml", "connection: globex_warehouse\nkind: bigquery\ndescription: Shopify lands here every night; the ads are in globex_dw.ads_daily, not connected yet.\n");
+        assert_eq!(of(&[ads, two[1], two[2]]), t(true, "BigQuery, globex_dw.orders, globex_dw.ads_daily, stock_counts, globex_dw, Shopify", "", ""));
+        // a table of another dataset is another table, and a retired or private entity's binding is none anybody reads
+        let other = bind("Order", "old_dw.orders");
+        assert!(of(&[wh, ("types/o.yaml", &other)]).3.starts_with("globex_dw.orders"));
+        let short = bind("Order", "orders");
+        assert!(!of(&[("sources/w.yaml", "connection: globex_warehouse\nkind: bigquery\ndataset: globex_dw\n"), ("types/o.yaml", &short)]).3.contains("globex_dw.orders"));
+        assert!(of(&[("sources/w.yaml", "connection: globex_warehouse\nkind: bigquery\ndataset: old_dw\n"), ("types/o.yaml", &short)]).3.contains("globex_dw.orders"));
+        for hidden in ["private: true\n", "retired: { since: 2026-12-01 }\n"] {
+            assert!(of(&[wh, ("types/o.yaml", &format!("{}{}", o, hidden))]).3.contains("globex_dw.orders"), "{}", hidden);
+        }
+    }
+
+    /// The table an entity's own description writes out under the entity's name, with no word before it that says table.
+    #[test]
+    fn an_entitys_own_table() {
+        assert_eq!(own_table_in("One booked visit (BOOKINGS.APPOINTMENTS), kept for ACME.OTHER_THINGS too.", "Appointment").as_deref(), Some("BOOKINGS.APPOINTMENTS"));
+        assert_eq!(own_table_in("One shop, on globex.store", "Store"), None);
+        assert_eq!(own_table_in("One order (shop.orders or old.orders)", "Order"), None);
     }
 
     /// Ordinary business entities, each with one such word or two, say nothing.

@@ -166,7 +166,7 @@ fn not_now_is_kept_by_name() {
 /// ops, with the names it was given; an entity of that name with no table is connected, and a base's shape is built on.
 #[test]
 fn tables_named_in_words_come_back_as_calls() {
-    let source = ("sources/s.yaml", "sources:\n  - connection: globex_bigquery\n    kind: bigquery\n    description: \"Their warehouse: ads.meta_insights, shop.orders and shop.refunds\"\n  - connection: globex_promos\n    kind: google_sheets\n    description: 'The promo calendar, tab promos'\n");
+    let source = ("sources/s.yaml", "sources:\n  - connection: globex_bigquery\n    kind: bigquery\n    description: \"Their warehouse: ads.meta_insights, shop.orders and shop.refunds\"\n  - connection: globex_promos\n    kind: google_sheets\n    description: 'The promo calendar, tab \"promos\"'\n");
     let refund = ("types/r.yaml", "entity: Refund\ndescription: One refund.\nproperties: { refund_id: { type: string, key: true } }\nsource: { connection: globex_bigquery, table: shop.refunds }\n");
     let orders = ("types/o.yaml", "entity: Orders\ndescription: One order.\nproperties: { order_id: { type: string, key: true } }\n");
     let a = around("client-globex", vec![]);
