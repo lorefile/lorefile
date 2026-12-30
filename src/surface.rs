@@ -691,6 +691,7 @@ pub fn used_by(dir: &std::path::Path) -> (BTreeSet<String>, BTreeSet<String>) {
 pub fn mcp_lines() -> Vec<String> {
     let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
     tools.push(crate::mcp::spaces_tool());
+    tools.push(crate::mcp::make_space_tool(&crate::mcp::MayMake::Now));
     let mut kv: Vec<(String, String)> = Vec::new();
     let tag = |experimental: bool, w: String| if experimental { format!("{} {}", EXPERIMENTAL, w) } else { w };
     for t in &tools {
@@ -700,6 +701,9 @@ pub fn mcp_lines() -> Vec<String> {
         // a tool that records what an AI saw (0.4.37, `learn_tools`) changes no definition, and nobody accepts it
         let does = if read {
             "reads only"
+        } else if name == "make_space" {
+            // 0.4.38: a new, empty space changes nothing that is there
+            "makes a new space at once when its person may make one, else suggests it; changes none that is there"
         } else if crate::mcp::RECORD_TOOLS.contains(&name.as_str()) {
             "records what an AI saw, beside the space; changes no definition"
         } else {
@@ -1230,6 +1234,7 @@ mod tests {
     fn every_tool_has_a_level_and_every_op_is_in_the_table() {
         let mut tools: Vec<Json> = crate::mcp::tool_definitions().as_array().cloned().unwrap_or_default();
         tools.push(crate::mcp::spaces_tool());
+        tools.push(crate::mcp::make_space_tool(&crate::mcp::MayMake::Now));
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for s in crate::mcp::STABLE_TOOLS {
             assert!(names.contains(&s), "STABLE_TOOLS names {}, which is no tool", s);

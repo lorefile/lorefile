@@ -327,6 +327,25 @@ pub fn set_internal(root: &Path, id: &str, on: bool, by: &str) -> Result<String,
     Ok(said)
 }
 
+/// Mark a space that is being made internal, before anything can list it (0.4.38 reviews: one was made without its mark
+/// when something listed the spaces meanwhile). `id`: its folder is taken and nobody else's.
+pub(crate) fn internal_from_the_start(root: &Path, id: &str) -> Result<(), String> {
+    crate::space_list::change(root, |list| {
+        list.spaces.entry(id.to_string()).or_default().internal = true;
+        Ok(())
+    })
+}
+
+/// It was not made after all: its mark goes too.
+pub(crate) fn not_made(root: &Path, id: &str) {
+    let _ = crate::space_list::change(root, |list| {
+        if let Some(e) = list.spaces.get_mut(id) {
+            e.internal = false;
+        }
+        Ok(())
+    });
+}
+
 /// The workspace's spaces as the internal mark's checks read them (customer keys, Part 4.1): each space's folder, the
 /// ids its `name:` and its id are known by, and, worked out once each and only when asked, the spaces its saved files
 /// name (`uses:` and references, as `built_on` reads them). One look at the folder for every question of a request, so

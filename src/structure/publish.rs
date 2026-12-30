@@ -70,6 +70,18 @@ impl Publishing {
         self.steps.iter().filter(|s| s.done).count()
     }
 
+    /// What the steps done put on main, which stays there when it is stopped; empty when none is done.
+    pub fn stays(&self) -> String {
+        let done: Vec<String> = self.steps.iter().filter(|s| s.done).map(|s| match s.what.as_str() {
+            "live" => format!("{} is live", s.space),
+            "add" => format!("what moved into {} is there", s.space),
+            "remove" => format!("what moved out of {} is gone from it", s.space),
+            "archive" => format!("{} is archived", s.space),
+            _ => format!("{}'s changes are in", s.space),
+        }).collect();
+        if done.is_empty() { String::new() } else { format!(", and what is published stays: {}", done.join(", ")) }
+    }
+
     /// "Publishing… 2 of 4 steps".
     pub fn words(&self) -> String {
         format!("Publishing {}'s branch… {} of {} steps", self.person, self.done(), self.steps.len())
@@ -108,10 +120,7 @@ pub fn archive(root: &Path, id: &str, by: &str) -> Result<String, String> {
 
 /// What stops a branch's structure from being published now, each in a sentence (Part 6's "refused before step 1").
 pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for c in &r.clashes {
-        out.push(format!("{} was changed on main in {} and on your branch in {}: keep yours, or take main's", c.name, c.from, c.to));
-    }
+    let mut out: Vec<String> = r.clashes.iter().map(super::update::clash_words).collect();
     for m in &r.merges {
         for s in m.same.iter().filter(|s| s.choice.is_none()) {
             out.push(format!("{} has {} {} too: keep {}'s, take {}'s, or keep both", m.into, super::moves::a_kind(&s.kind), s.name, m.into, m.from));
@@ -145,8 +154,15 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
         }
     }
     // a definition another branch moved away first: the second to publish gets the clash (Part 8)
-    for m in r.moves.iter().filter(|m| !m.merge) {
-        if let Some(why) = moved_away(ws, &r.draft, m) {
+    let mut afters = Vec::new();
+    for m in &r.moves {
+        // what main has or had there under its name is no concern of a thing the branch made itself
+        let mains = |_: &String| !ws.repo_of(&m.from).is_ok_and(|(_, repo)| super::update::own_make(&repo, &r.draft, m).is_some());
+        if let Some(why) = Some(m).filter(|m| !m.merge).and_then(|m| moved_away(ws, &r.draft, m)).filter(mains) {
+            out.push(why);
+        } else if let Some(why) = super::update::both_have(ws, &r.draft, m) {
+            out.push(why);
+        } else if let Some(why) = left_behind(ws, r, m, &mut afters).filter(|w| !out.contains(w)) {
             out.push(why);
         }
     }
@@ -162,7 +178,32 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     for (space, n) in by_space {
         out.push(format!("{}'s policy holds {} on your branch (an AI may not change what it guards, or a second person must accept it): take it out (Details › Take out), and publish it in {} on its own afterwards", space, count(n, "save"), space));
     }
+    if out.is_empty() {
+        out.extend(between(ws, r).err());
+    }
     out
+}
+
+/// Whether each space that both gains and loses can be what it is between its two steps (`first_half`), the spaces
+/// published before it as they are by then. `Err` says why not, before any step.
+fn between(ws: &Ws, r: &Record) -> Result<(), String> {
+    let mut before: Vec<(String, std::path::PathBuf, crate::loader::Overrides)> = Vec::new();
+    for id in plan(ws, r).into_iter().filter(|s| s.what == "add").map(|s| s.space) {
+        let (dir, repo) = ws.repo_of(&id)?;
+        let Some(d) = branch::draft(&repo, &r.draft)? else { continue };
+        if !loses(r, &id) {
+            before.push((id, dir, d.overrides()));
+            continue;
+        }
+        let half: crate::loader::Overrides = first_half(r, &repo, &d, &id)?.files.into_iter().collect();
+        let others: Vec<_> = before.iter().map(|(_, dir, files)| (dir.clone(), files.clone())).collect();
+        let (was, now) = (super::errors(&dir, &Default::default())?, crate::compose::as_if_all(&others, || super::errors(&dir, &half))?);
+        if let Some(e) = super::new_errors(&was, &now).first() {
+            return Err(format!("{} both gains and loses, and in between it wouldn't check ({} {}): undo your moves from the last back to the one into {}, publish, then make them again", id, e.0, e.1.trim_end_matches('.'), id));
+        }
+        before.push((id, dir, half));
+    }
+    Ok(())
 }
 
 /// The saves on the branch, in each space its change of structure publishes, that the space's policy holds from a
@@ -237,8 +278,9 @@ pub fn cancel(ws: &Ws) -> Result<Publishing, String> {
 pub fn moved_away(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
     let (_, repo) = ws.repo_of(&m.from).ok()?;
     let d = branch::draft(&repo, draft).ok()??;
-    let at = |rev: &str| repo.read(rev, std::slice::from_ref(&m.file)).ok().and_then(|mut t| t.remove(&m.file).flatten()).and_then(|t| super::moves::item_in(&t, &m.kind, &m.name));
-    let (then, now) = (at(&d.base), at(&d.head));
+    // by its name, whatever file main has it in now
+    let at = |rev: &str, since: &str| super::update::item_on(&repo, rev, m, since).map(|(_, i)| i);
+    let (then, now) = (at(&d.base, ""), at(&d.head, &d.base));
     then.as_ref()?;
     match now {
         None => Some(format!("{} was taken out of {} on main since your branch began: undo your move of it, or make it again from where it is now", m.name, m.from)),
@@ -250,6 +292,29 @@ pub fn moved_away(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
             Some(format!("{} was moved to {} by another branch, published since yours began; yours moves it to {}: undo your move, or move it on from there", m.name, gone_to.split(':').next().unwrap_or(&gone_to), m.to))
         }
     }
+}
+
+/// Whether main would still have what a move took out after the last step, which Update my branch takes out: main added it
+/// after the branch began. `afters`: each space as it will be, read once.
+fn left_behind(ws: &Ws, r: &Record, m: &super::Move, afters: &mut Vec<(String, Option<super::update::After>)>) -> Option<String> {
+    if m.merge || back_home(r, m) {
+        return None;
+    }
+    let (_, repo) = ws.repo_of(&m.from).ok()?;
+    if !afters.iter().any(|(id, _)| *id == m.from) {
+        afters.push((m.from.clone(), super::update::after(&repo, &r.draft)));
+    }
+    let after = afters.iter().find(|(id, _)| *id == m.from)?.1.as_ref()?;
+    let stays = super::update::stays(&repo, after, m)?;
+    // what main has under the name of something the branch made itself is somebody else's
+    if super::update::own_make(&repo, &r.draft, m).is_some() {
+        return None;
+    }
+    Some(if stays.changed {
+        format!("{} has {} again, which main added there since your branch began, and your branch changed it there: take it out of {}, or undo the move", m.from, m.name, m.from)
+    } else {
+        format!("{} would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", m.from, m.name)
+    })
 }
 
 /// The steps of a branch's Publish, in their order.
@@ -268,10 +333,30 @@ pub fn plan(ws: &Ws, r: &Record) -> Vec<Step> {
     for s in r.spaces.iter().filter(|s| !s.live) {
         put("live", &s.id, &mut steps);
     }
-    for t in r.moves.iter().map(|m| &m.to).chain(r.merges.iter().map(|m| &m.into)) {
-        put("add", t, &mut steps);
+    // where things go, before where they come from
+    fn out_of(r: &Record, space: &String, order: &mut Vec<String>, on_way: &mut Vec<String>) {
+        if order.contains(space) || on_way.contains(space) {
+            return;
+        }
+        on_way.push(space.clone());
+        for m in r.moves.iter().filter(|m| m.from == *space) {
+            out_of(r, &m.to, order, on_way);
+        }
+        order.push(space.clone());
     }
-    for f in r.moves.iter().filter(|m| !m.merge).map(|m| &m.from) {
+    let into: Vec<&String> = r.moves.iter().filter(|m| moved_on(r, m).is_none()).map(|m| &m.to).chain(r.merges.iter().map(|m| &m.into)).collect();
+    let mut order = Vec::new();
+    for s in into.iter().copied().chain(r.moves.iter().filter(|m| !m.merge).map(|m| &m.from)) {
+        out_of(r, s, &mut order, &mut Vec::new());
+    }
+    // nothing is taken out at these steps, so all their order must keep is a space's bases before it
+    let mut adds: Vec<&String> = order.iter().filter(|s| into.contains(s)).collect();
+    let bases: std::collections::HashMap<&String, Vec<String>> = adds.iter().map(|s| (*s, ws.dir_of(s).map(|d| crate::compose::base_dirs(&d)).unwrap_or_default().iter().filter_map(|b| Some(b.file_name()?.to_str()?.to_string())).collect())).collect();
+    while !adds.is_empty() {
+        let next = adds.iter().position(|s| !adds.iter().any(|b| b != s && bases[*s].contains(b))).unwrap_or(0);
+        put("add", adds.remove(next), &mut steps);
+    }
+    for f in order.iter().filter(|s| loses(r, s)) {
         put("remove", f, &mut steps);
     }
     for s in r.spaces.iter().map(|s| &s.id).chain(r.pointed.iter().map(|p| &p.space)) {
@@ -354,14 +439,17 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, may: &dy
     let rec = load(ws.records, &p.draft)?.map(|(r, _)| r);
     let renamed = rec.as_ref().map(|r| renames(ws, r)).unwrap_or_default();
     for i in 0..p.steps.len() {
-        if p.steps[i].done {
+        let step = p.steps[i].clone();
+        if step.done && !again(ws, &p.draft, rec.as_ref(), &step) {
             continue;
         }
-        let step = p.steps[i].clone();
         let ran = if is_done(ws, &p.draft, rec.as_ref(), &step) {
             Ok(())
         } else if !may(&step.space) {
             Err(format!("{} may not publish in {}: an Editor or an Owner there finishes it", crate::trust::who_said(by), step.space))
+        } else if let Some((why, choice)) = rec.as_ref().and_then(|r| waits_for(ws, r, &step)) {
+            // main changed what this step takes out, or has one of its own where it goes: it waits, whatever is done
+            Err(if choice { format!("{}. Cancel the publish, choose, then publish again", why) } else { why })
         } else {
             ws.save(|| run(ws, &p, rec.as_ref(), &step, by, cfg_for))
         };
@@ -402,6 +490,31 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, may: &dy
     Ok(p)
 }
 
+/// What one step waits for, and whether it is a choice to make: Update my branch may have asked for one half way, and what
+/// main changed goes with the old home.
+fn waits_for(ws: &Ws, r: &Record, step: &Step) -> Option<(String, bool)> {
+    let goes = matches!(step.what.as_str(), "remove" | "archive");
+    let choice = r.clashes.iter().find(|c| goes && c.from == step.space).map(|c| (super::update::clash_words(c), true));
+    let mut afters = Vec::new();
+    choice
+        .or_else(|| r.moves.iter().filter(|m| step.what == "add" && m.to == step.space).find_map(|m| super::update::both_have(ws, &r.draft, m)).map(|w| (w, false)))
+        .or_else(|| r.moves.iter().filter(|m| step.what == "remove" && m.from == step.space).find_map(|m| left_behind(ws, r, m, &mut afters)).map(|w| (w, false)))
+}
+
+/// Whether Update my branch wrote at a new home after its step was done (a change on main in the old one followed it): that
+/// is on main there before anything is taken out of the old home, where it is main's.
+fn again(ws: &Ws, draft: &str, rec: Option<&Record>, step: &Step) -> bool {
+    let Some(r) = rec.filter(|_| step.what == "add") else { return false };
+    let ids: Vec<String> = r.moves.iter().filter(|m| m.to == step.space).map(|m| m.id.clone()).collect();
+    let waits = || -> Result<bool, String> {
+        let (_, repo) = ws.repo_of(&step.space)?;
+        let Some(d) = branch::draft(&repo, draft)? else { return Ok(false) };
+        let made = super::undo::made_for(&repo, &d, &ids)?;
+        Ok(crate::mine::saves(&repo, &d)?.iter().any(|s| s.live() && made.iter().any(|(id, _)| *id == s.id)) && !is_done(ws, draft, rec, step))
+    };
+    waits().unwrap_or(true)
+}
+
 /// The publish in progress written again as it is now (its steps done, why it stopped).
 fn rewrite(ws: &Ws, p: &Publishing) -> Result<(), String> {
     let was = current(ws)?.map(|(_, v)| v);
@@ -420,11 +533,8 @@ fn is_done(ws: &Ws, draft: &str, rec: Option<&Record>, step: &Step) -> bool {
         _ => match ws.repo_of(&step.space) {
             Ok((_, repo)) => match branch::draft(&repo, draft) {
                 Ok(None) => true,
-                // step 2 of a space that also loses: done once only what moves out is left on the branch
-                Ok(Some(d)) if step.what == "add" => {
-                    let outs = leaving(rec, &step.space);
-                    !outs.is_empty() && crate::mine::saves(&repo, &d).is_ok_and(|all| all.iter().filter(|s| s.live()).all(|s| outs.contains(&s.id)))
-                }
+                // step 2 of a space that also loses: done once main has all it writes
+                Ok(Some(d)) => rec.filter(|r| step.what == "add" && loses(r, &step.space)).is_some_and(|r| first_half(r, &repo, &d, &step.space).is_ok_and(|h| h.files.is_empty())),
                 _ => false,
             },
             Err(_) => false,
@@ -450,21 +560,86 @@ fn run(ws: &Ws, p: &Publishing, rec: Option<&Record>, step: &Step, by: &str, cfg
             }
             archive(ws.root, &step.space, by).map(|_| ())
         }
-        // step 2 in a space that also loses: everything but what moves out of it, which goes at step 3
-        "add" => publish_space(ws, p, &step.space, by, cfg_for, &leaving(rec, &step.space)),
-        _ => publish_space(ws, p, &step.space, by, cfg_for, &[]),
+        // step 2 in a space that also loses: nothing is taken out of it before step 3
+        "add" => publish_space(ws, p, rec, &step.space, by, cfg_for),
+        _ => publish_space(ws, p, None, &step.space, by, cfg_for),
     }
 }
 
-/// The saves on the branch in `space` that take a moved definition out of it (`Moved out`): what step 3 publishes.
-fn leaving(rec: Option<&Record>, space: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for m in rec.into_iter().flat_map(|r| r.moves.iter()).filter(|m| m.from == space && !m.merge && !m.out_save.is_empty()) {
-        if !out.contains(&m.out_save) {
-            out.push(m.out_save.clone());
+/// The move that took on what this one brought, on the same branch: nobody ever reads it there.
+pub(super) fn moved_on<'r>(r: &'r Record, m: &super::Move) -> Option<&'r super::Move> {
+    r.moves.iter().skip_while(|n| !std::ptr::eq(*n, m)).skip(1).find(|n| !n.merge && n.from == m.to && n.kind == m.kind && n.name == m.new_name())
+}
+
+/// Whether what a move took out came home again on the same branch.
+pub(super) fn back_home(r: &Record, m: &super::Move) -> bool {
+    std::iter::successors(moved_on(r, m), |n| moved_on(r, n)).any(|n| n.to == m.from && n.new_name() == m.name)
+}
+
+/// Whether the branch takes something out of this space.
+fn loses(r: &Record, space: &str) -> bool {
+    r.moves.iter().any(|m| m.from == space && !m.merge)
+}
+
+/// A space that both gains and loses, at its step 2.
+struct Half {
+    /// What the step writes on main.
+    files: Files,
+    /// The branch's own texts, which step 3 publishes.
+    last: Files,
+    /// The files the two don't agree on.
+    waits: Vec<String>,
+}
+
+type Files = Vec<(String, Option<String>)>;
+
+/// What step 2 writes in a space that things leave too: the space as the branch has it, but nothing taken away yet. What
+/// main has and the branch moves out, leaves a stub of or deletes stays as main has it until step 3, word for word; what
+/// the branch made there and moved out is never on main there. By what the files hold and not by saves, so it doesn't
+/// matter which save changed what (0.4.38).
+fn first_half(r: &Record, repo: &branch::Repo, d: &branch::Draft, space: &str) -> Result<Half, String> {
+    if let Some(f) = branch::conflicts(repo, d)?.first() {
+        return Err(format!("{} changed on main in {} since your branch began: press Update my branch, then publish again", f, space));
+    }
+    let last: Files = branch::lined_up(repo, d)?.files.into_iter().filter(|(f, _)| !crate::edit::is_trust_file(f)).collect();
+    let all: Vec<String> = last.iter().map(|(f, _)| f.clone()).collect();
+    let main = repo.read(&d.head, &all)?;
+    let holds: Vec<(&String, Vec<_>)> = last.iter().map(|(f, t)| (f, crate::lineup::things(t.as_deref().unwrap_or_default()))).collect();
+    if d.behind() {
+        // a file main renamed since: what the branch takes out of the old one would stay in the new one
+        let began: Vec<_> = repo.read(&d.base, &all)?.into_values().flatten().flat_map(|t| crate::lineup::things(&t)).filter(|x| !holds.iter().any(|(_, h)| h.contains(x))).collect();
+        let new: Vec<String> = repo.changed(&d.base, &d.head)?.into_iter().filter(|(f, gone)| !gone && !all.contains(f) && (f.ends_with(".yaml") || f.ends_with(".yml"))).map(|(f, _)| f).collect();
+        for (f, t) in repo.read(&d.head, &new)? {
+            if let Some((_, name)) = crate::lineup::things(t.as_deref().unwrap_or_default()).iter().find(|x| began.contains(x)) {
+                return Err(format!("main has {} of {} in another file since your branch began, {}: press Update my branch, then publish again", name.replace('\u{1f}', "."), space, f));
+            }
         }
     }
-    out
+    // what a move takes out for good: whatever the branch has under that name now (a stub, a new thing) waits for step 3
+    let leaves = |list: &str, name: &str| r.moves.iter().any(|m| m.from == space && !m.merge && super::moves::kind_of(&m.kind).is_ok_and(|k| k.1 == list) && crate::lineup::called(list, name, &m.name) && !back_home(r, m));
+    let leaving: std::collections::HashSet<_> = main.values().flatten().flat_map(|t| crate::lineup::things(t)).filter(|(l, n)| leaves(l, n)).collect();
+    let mut half = Half { files: Vec::new(), last: Vec::new(), waits: Vec::new() };
+    for ((f, t), (_, has)) in last.iter().zip(&holds) {
+        let was = main.get(f).cloned().flatten();
+        let had = was.as_deref().map(crate::lineup::things).unwrap_or_default();
+        let text = match &was {
+            _ if has.iter().any(|x| leaving.contains(x) && !had.contains(x)) => was.clone(),
+            Some(w) if f.ends_with(".yaml") || f.ends_with(".yml") => {
+                let elsewhere: Vec<_> = holds.iter().filter(|(g, _)| *g != f).flat_map(|(_, h)| h.iter().filter(|x| !leaving.contains(x)).map(|(l, n)| (*l, n.clone()))).collect();
+                crate::lineup::nothing_gone(w, t.as_deref(), &elsewhere, &leaves).map_err(|e| format!("{} in {}: {}", f, space, e))?
+            }
+            Some(w) if t.is_none() => Some(w.clone()),
+            _ => t.clone(),
+        };
+        if text != *t {
+            half.waits.push(f.clone());
+        }
+        if text != was {
+            half.files.push((f.clone(), text));
+        }
+    }
+    half.last = last;
+    Ok(half)
 }
 
 /// Step 1 for one space: it goes live, and each person its "who opens it" names gets that role there.
@@ -504,8 +679,9 @@ fn fail_words(f: crate::tokens::Fail) -> String {
     f.to_string()
 }
 
-/// Steps 2 to 4 for one space: the person's branch there, published as one merge commit by `by`.
-fn publish_space(ws: &Ws, p: &Publishing, id: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, hold: &[String]) -> Result<(), String> {
+/// Steps 2 to 4 for one space: the person's branch there, published as one merge commit by `by`; at step 2 (`rec`) of one
+/// that things leave too, its first half.
+fn publish_space(ws: &Ws, p: &Publishing, rec: Option<&Record>, id: &str, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig) -> Result<(), String> {
     let draft = p.draft.as_str();
     let slot = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).slot(id).map_err(|e| format!("{:#}", e))?;
     let mut w = slot.write().map_err(|e| format!("{} could not be loaded: {:#}", id, e))?;
@@ -533,19 +709,26 @@ fn publish_space(ws: &Ws, p: &Publishing, id: &str, by: &str, cfg_for: &dyn Fn(&
         return Err(format!("{}'s policy holds {} on the branch (an AI may not change what it guards, or a second person must accept it): take it out (Details › Take out), then Finish; or Cancel the publish", id, count(held, "save")));
     }
     let cfg = cfg_for(&w.dir);
-    let keep: Vec<String> = all.iter().filter(|s| s.live() && !hold.contains(&s.id)).map(|s| s.id.clone()).collect();
-    let held_back = all.iter().any(|s| s.live() && hold.contains(&s.id));
-    if keep.is_empty() {
+    let live: Vec<&crate::mine::Save> = all.iter().filter(|s| s.live()).collect();
+    if live.is_empty() {
         return Ok(());
     }
-    let n = keep.len();
-    let mut out = if held_back {
-        // part of the branch: what comes in now, what leaves at step 3
-        let line = format!("Publish {}", count(n, "save"));
-        crate::mine::publish_some(&w.dir, cfg, &repo, &d, &all, &keep, &w.report, by, by, &w.ont, &line)
+    let (mut out, n) = if let Some(r) = rec.filter(|r| loses(r, id)) {
+        let half = first_half(r, &repo, &d, id)?;
+        if half.files.is_empty() {
+            return Ok(());
+        }
+        // a save is in whole when it has nothing to do with what leaves: any other stays on the branch, to be undone too
+        let ids: Vec<String> = r.moves.iter().filter(|m| m.from == id || (m.to == id && moved_on(r, m).is_some())).map(|m| m.id.clone()).collect();
+        let moves = super::undo::made_for(&repo, &d, &ids)?;
+        let held: Vec<&String> = live.iter().filter(|s| moves.iter().any(|(m, _)| *m == s.id)).flat_map(|s| &s.files).chain(&half.waits).collect();
+        let goes = |s: &&crate::mine::Save| s.files.iter().any(|f| half.files.iter().any(|(g, _)| g == f));
+        let whole: Vec<&crate::mine::Save> = live.iter().copied().filter(goes).filter(|s| !s.files.iter().any(|f| held.contains(&f))).collect();
+        let named = if whole.is_empty() { live.iter().copied().filter(goes).collect() } else { whole.clone() };
+        let (n, whole) = (named.len(), whole.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+        (crate::mine::publish_texts(&w.dir, cfg, &repo, &d, &half.files, &half.last, &named, &whole, &w.report, by, &w.ont, &format!("Publish {}", count(n, "save"))), n)
     } else {
-        let chosen: Vec<&crate::mine::Save> = all.iter().filter(|s| keep.contains(&s.id)).collect();
-        crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, n, &crate::mine::said_of(&chosen, &w.ont))
+        (crate::edit::publish_branch(&w.dir, cfg, &repo, &d, &w.report, by, &w.ont, live.len(), &crate::mine::said_of(&live, &w.ont)), live.len())
     };
     if !out.written {
         let why = out.refused.clone().or_else(|| out.diagnostics.iter().find(|x| x.level == crate::validate::Level::Error).map(|x| format!("{} {}", x.code, x.message))).unwrap_or_else(|| "it was not saved".into());

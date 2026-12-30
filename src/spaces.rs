@@ -905,7 +905,7 @@ impl Registry {
             dirs.sort();
             for d in dirs {
                 let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if name.starts_with('.') || !has_manifest(&d) {
+                if name.starts_with('.') || !has_manifest(&d) || being_made().contains(&d) {
                     continue;
                 }
                 found.push(Space { id: name.clone(), name, dir: d, builtin: false, group: "space".into(), downloaded: false, stats: None, history: None });
@@ -1116,14 +1116,34 @@ impl Registry {
         if let Err(e) = std::fs::create_dir(&dir) {
             return Err(if e.kind() == std::io::ErrorKind::AlreadyExists { format!("a space called '{}' already exists", id) } else { format!("creating {}: {}", dir.display(), e) });
         }
-        Ok(NewSpace { id, title: name.trim().to_string(), dir, source, root: self.root.clone(), uses: Vec::new() })
+        being_made().insert(dir.clone());
+        Ok(NewSpace { id, title: name.trim().to_string(), making: Making(dir.clone()), dir, source, root: self.root.clone(), uses: Vec::new(), about: String::new() })
     }
 
     /// List a space `NewSpace::make` made, after the other spaces of yours.
     pub fn add_space(&mut self, space: Space) -> Space {
+        being_made().remove(&space.dir);
+        // a look at the folder may have listed it already: it is one space still, after the others (0.4.38 reviews)
+        self.spaces.shift_remove(&space.id);
         let at = self.user_spaces().len();
         self.spaces.shift_insert(at, space.id.clone(), space.clone());
         space
+    }
+}
+
+/// The folders of spaces being made in this process, from `plan_space` until `add_space` lists them: a look at the folder
+/// passes them by, so nobody meets a space without what it builds on, its mark and who opens it (0.4.38 reviews).
+fn being_made() -> std::sync::MutexGuard<'static, std::collections::HashSet<PathBuf>> {
+    static MAKING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+    MAKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes a folder out of `being_made` again, unless the space was made.
+struct Making(PathBuf);
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        being_made().remove(&self.0);
     }
 }
 
@@ -1142,9 +1162,13 @@ pub struct NewSpace {
     title: String,
     dir: PathBuf,
     source: Source,
+    /// Its folder is being made: let go when it fails, or is dropped.
+    making: Making,
     root: PathBuf,
     /// The spaces it builds on (`uses:`, 0.4.32), first in its list.
     uses: Vec<String>,
+    /// Its description, when its maker gave one (0.4.38).
+    about: String,
 }
 
 /// A manifest's text that builds on these spaces first (`uses:`), then on what it built on already (0.4.32).
@@ -1160,7 +1184,20 @@ impl NewSpace {
     /// Write the files, compile them once, and start the space's history. On any failure the
     /// folder is removed again.
     pub fn make(self) -> Result<Space, String> {
-        self.make_by(crate::edit::PAGE)
+        let space = self.make_by(crate::edit::PAGE)?;
+        // nothing else to put in place first: any look at the folder may list it now
+        being_made().remove(&space.dir);
+        Ok(space)
+    }
+
+    /// The id it will have.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// It is not made after all: its folder is let go.
+    pub fn give_up(self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 
     /// `make`, its first commit in the name of whoever made it ("Sam via page").
@@ -1175,8 +1212,14 @@ impl NewSpace {
         self
     }
 
+    /// What it is for, in its maker's words (0.4.38): its `description:`. Empty keeps what it starts with.
+    pub fn described(mut self, about: &str) -> Self {
+        self.about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+        self
+    }
+
     pub fn make_by(self, by: &str) -> Result<Space, String> {
-        let NewSpace { id, title, dir, source, root, uses } = self;
+        let NewSpace { id, title, dir, source, making, root, uses, about } = self;
         let result = match &source {
             Source::Blank => write_blank(&dir, &id, &title),
             Source::Starter => write_starter(&dir).and_then(|_| rename_manifest(&dir, &id, &title)),
@@ -1191,13 +1234,19 @@ impl NewSpace {
             let _ = std::fs::remove_dir_all(&dir);
             return Err(format!("{:#}", e));
         }
-        // what it builds on, first; what a copy built on already stays after (0.4.32)
-        if !uses.is_empty() {
+        // what it builds on, first; what a copy built on already stays after (0.4.32); and its description (0.4.38)
+        if !uses.is_empty() || !about.is_empty() {
             let man = if dir.join("ontology.yaml").is_file() || !dir.join("ontology.yml").is_file() { dir.join("ontology.yaml") } else { dir.join("ontology.yml") };
-            let text = std::fs::read_to_string(&man).unwrap_or_default();
-            if let Err(e) = std::fs::write(&man, builds_on_first(&text, &uses)) {
+            let mut text = std::fs::read_to_string(&man).unwrap_or_default();
+            if !about.is_empty() {
+                text = crate::patch::with_top_key(&text, "description", Some(&serde_yaml::Value::String(about)));
+            }
+            if !uses.is_empty() {
+                text = builds_on_first(&text, &uses);
+            }
+            if let Err(e) = std::fs::write(&man, text) {
                 let _ = std::fs::remove_dir_all(&dir);
-                return Err(format!("writing what it builds on: {}", e));
+                return Err(format!("writing its manifest: {}", e));
             }
         }
         // compile it once so a broken copy never becomes a space (a blank one
@@ -1208,6 +1257,8 @@ impl NewSpace {
         }
         // history starts with the space: its own git repository and a first commit
         let history = crate::edit::init_space(&dir, &root, by);
+        // `add_space` lists it, and lets its folder go
+        std::mem::forget(making);
         Ok(Space { id: id.clone(), name: id, dir, builtin: false, group: "space".into(), downloaded: false, stats: None, history: Some(history) })
     }
 }

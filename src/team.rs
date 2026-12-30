@@ -591,6 +591,11 @@ impl Live {
         self.lock().people.iter().find(|p| p.who.id == id).map(Stored::access)
     }
 
+    /// The people set to every space, by name (0.4.38: who opens a new one).
+    pub fn every_space(&self) -> Vec<String> {
+        self.lock().people.iter().filter(|p| p.access().every_role().is_some()).map(|p| p.who.name.clone()).collect()
+    }
+
     /// Whether anybody opens some spaces only, or another role than Editor (Settings › Team starts the
     /// invite's "Choose spaces and roles" open then, decision 3; the start-up lines mention it).
     pub fn any_limited(&self) -> bool {

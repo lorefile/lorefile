@@ -122,6 +122,8 @@ pub struct Big {
     pub warnings: usize,
     /// What it does to the warnings the space already had (0.4.19).
     pub other_warnings: super::OldWarnings,
+    /// The same changes as the list a person reads (0.4.38, `changelist`), as Publish and a save's card draw it.
+    pub changelist: Json,
     pub first: Vec<Json>,
     /// What it lets through that was stopped, asked about or hidden before.
     pub lets_through: Vec<String>,
@@ -599,6 +601,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         areas: vec![],
         kinds: vec![],
         headline: String::new(),
+        changelist: Json::Null,
         policy: None,
         policy_note: None,
         picture: Json::Null,
@@ -642,6 +645,7 @@ fn compute(ont: &Ontology, report: &Report, p: &Proposal) -> Big {
         }
     };
     let mut changes = compare_whole(m, a);
+    big.changelist = crate::changelist::of(m, a, &changes, None, None, crate::changelist::PAGE);
     big.lets_through = lets_through(m, a, &changes);
     big.references = crate::references::added(m, a);
     // each change: the entity it belongs to, and its groups

@@ -227,8 +227,12 @@ fn a_tool_list_is_kept_beside_the_space_and_moves_neither_the_yaml_nor_the_histo
         assert!(!kept.contains(said) && !j.to_string().contains(said), "{} kept: {}", said, kept);
     }
     // nor does any other AI read it: Needs you's rows carry what Lorefile says, never what another server said
-    let needs = ok(addr, AGENT, "needs_you", json!({})).to_string();
-    assert!(!needs.contains("Adds notes to a study") && !needs.contains("description"), "{}", needs);
+    // (its next steps name Lorefile's own op fields, `description` among them)
+    let needs = ok(addr, AGENT, "needs_you", json!({}));
+    assert!(!needs["groups"].to_string().contains("description"), "{}", needs);
+    for said in ["Adds notes to a study", "Lists a customer's studies", "IMPORTANT", "sk_live_"] {
+        assert!(!needs.to_string().contains(said), "{}: {}", said, needs);
+    }
     // not a save: the YAML, the history and the waiting suggestions are as they were
     let yaml_after: Vec<String> = ["sources/acme_platform.yaml", "types/study.yaml", "logic/questions.yaml"].iter().map(|f| fs::read_to_string(dir.join(f)).unwrap()).collect();
     assert_eq!(yaml_before, yaml_after);

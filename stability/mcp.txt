@@ -25,8 +25,11 @@ instances limit                                                  whole number
 instances offset                                                 whole number
 instances type                                                   text, required
 learn_file                                                       stable, may change the space (a person accepts)
+learn_file (answer) changelist                                   [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+learn_file (answer) next_steps                                   [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 learn_file (answer) parent_says                                  [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 learn_file (answer) see_also                                     [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+learn_file (answer) show_user                                    [experimental] the same list as short Markdown, to show the user in an app that draws no card
 learn_file answers                                               {success, exclude, exclude_words, currency, metric, basis, also_called, renamed, kind_of}
 learn_file answers.also_called                                   list of text
 learn_file answers.basis                                         one of: transactional, attributed, modelled, experimental, self_reported, contracted, scheduled, allocated, quoted, planned, calculated
@@ -62,8 +65,11 @@ learn_file row_count                                             whole number
 learn_file skip_because                                          text
 learn_file title                                                 [experimental] text
 learn_run                                                        experimental, may change the space (a person accepts)
+learn_run (answer) changelist                                    [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+learn_run (answer) next_steps                                    [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 learn_run (answer) parent_says                                   [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 learn_run (answer) see_also                                      [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+learn_run (answer) show_user                                     [experimental] the same list as short Markdown, to show the user in an app that draws no card
 learn_run (answer) stops_more                                    [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 learn_run answers                                                [experimental] {by, confirmed}
 learn_run answers.by                                             [experimental] text
@@ -80,8 +86,11 @@ learn_run steps[].action                                         [experimental] 
 learn_run steps[].n                                              [experimental] whole number, required
 learn_run steps[].result                                         [experimental] text
 learn_schema                                                     experimental, may change the space (a person accepts)
+learn_schema (answer) changelist                                 [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+learn_schema (answer) next_steps                                 [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 learn_schema (answer) parent_says                                [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 learn_schema (answer) see_also                                   [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+learn_schema (answer) show_user                                  [experimental] the same list as short Markdown, to show the user in an app that draws no card
 learn_schema answers                                             {area, by, tables}
 learn_schema answers.area                                        text
 learn_schema answers.by                                          text
@@ -167,6 +176,13 @@ list severity                                                    one of: block, 
 list source_kind                                                 text
 list status                                                      one of: decided, open, conflict
 list_templates                                                   experimental, reads only
+make_space                                                       experimental, makes a new space at once when its person may make one, else suggests it; changes none that is there
+make_space builds_on                                             list of text
+make_space description                                           text
+make_space internal                                              true or false
+make_space name                                                  text, required
+make_space reason                                                text
+make_space template                                              text
 match_file                                                       stable, reads only
 match_file columns                                               list of {name, examples, distinct, empty}, required
 match_file columns[]                                             {name, examples, distinct, empty}
@@ -178,6 +194,9 @@ match_file file_name                                             text
 match_file include_private                                       true or false
 match_file row_count                                             whole number
 needs_you                                                        experimental, reads only
+needs_you (answer) ask_first                                     [experimental] list of {id, ask, options, why}: the first questions nobody answered yet, in a new space only
+needs_you (answer) next_steps                                    [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
+needs_you (answer) next_steps_more                               [experimental] a number: how many more there are
 neighbors                                                        experimental, reads only
 neighbors area                                                   text
 neighbors depth                                                  whole number
@@ -194,8 +213,11 @@ path release                                                     [experimental] 
 path to                                                          text, required
 propose_bundle                                                   experimental, may change the space (a person accepts)
 propose_bundle (answer) as_yaml                                  [experimental] list of text: each file that came as JSON and was written as YAML
+propose_bundle (answer) changelist                               [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+propose_bundle (answer) next_steps                               [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 propose_bundle (answer) parent_says                              [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 propose_bundle (answer) see_also                                 [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+propose_bundle (answer) show_user                                [experimental] the same list as short Markdown, to show the user in an app that draws no card
 propose_bundle (answer) stops_more                               [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_bundle files                                             list of {path, content}, required
 propose_bundle files[]                                           {path, content}
@@ -206,8 +228,11 @@ propose_bundle replaces                                          text
 propose_bundle title                                             [experimental] text
 propose_change                                                   experimental, may change the space (a person accepts)
 propose_change (answer) as_yaml                                  [experimental] list of text: the file, when it came as JSON and was written as YAML
+propose_change (answer) changelist                               [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+propose_change (answer) next_steps                               [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 propose_change (answer) parent_says                              [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 propose_change (answer) see_also                                 [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+propose_change (answer) show_user                                [experimental] the same list as short Markdown, to show the user in an app that draws no card
 propose_change (answer) stops_more                               [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_change answers_flag                                      [experimental] text
 propose_change content                                           text, required
@@ -218,13 +243,16 @@ propose_change replaces                                          text
 propose_change seen                                              [experimental] text
 propose_change title                                             [experimental] text
 propose_patch                                                    stable, may change the space (a person accepts)
+propose_patch (answer) changelist                                [experimental] {title, line, sources, sources_total, groups, to_fix}: what the save changes as a list a person reads: `line` counts it, `sources` is each source with the tables connected on it ({table, entity, op}), `groups` the rest by kind ({kind, op, words, total, items}), `to_fix` what is left to fix in a few words
+propose_patch (answer) next_steps                                [experimental] list of {id, title, why, ask, call}: at most three things to do next, best first; `ask` is the question for the user when there is one, `call` the exact call ({tool, args})
 propose_patch (answer) parent_says                               [experimental] list of {entity, space, lead, says}: what the parents of the kinds the save changes say, nearest first, two at most; `lead` says how many of its kinds build on each, `says` its description (first sentence and last ones) and newest decisions
 propose_patch (answer) see_also                                  [experimental] list of {space, item, says}: up to three rules elsewhere (in spaces its caller may open) about a field the save writes about, decisions and guardrails first, each with its sentences that name the field
+propose_patch (answer) show_user                                 [experimental] the same list as short Markdown, to show the user in an app that draws no card
 propose_patch (answer) stops_more                                [experimental] list of text: each action the save stops (once published or accepted, where it waits), and the guardrails that stop it
 propose_patch answers_flag                                       [experimental] text
 propose_patch decided                                            map | list of map
 propose_patch include_private                                    true or false
-propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_key, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, set_decision_status, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by, add_question, set_question, add_template, move, merge_space, split_space, remove_source, remove_question, describe_space, suggest_house_rule
+propose_patch op                                                 one of: add_type, set_kind_of, make_parent, set_owner, add_area, rename_area, describe_area, set_area_steward, move_to_area, order_areas, delete_area, add_field_set, include_field_set, add_property, set_key, set_type_description, set_property_description, add_relationship, set_relationship_description, set_relationship_via, add_constraint, add_action, set_source, add_source, add_term, add_metric, add_function, record_check, add_skip, remove_skip, set_source_info, add_decision, set_decision_status, add_variant, set_filter, set_row, set_does, add_site_page, add_site_note, set_approval, set_approvals, set_callers, set_retired, set_preview, set_extra, set_private, promote, set_review_by, add_question, set_question, add_template, move, merge_space, split_space, remove_source, remove_question, describe_space, suggest_house_rule, setup_answers, not_now
 propose_patch op add_action                                      an op
 propose_patch op add_action.action                               a value, required
 propose_patch op add_action.approvals                            a value
@@ -414,6 +442,9 @@ propose_patch op move.to                                         [experimental] 
 propose_patch op move_to_area                                    an op
 propose_patch op move_to_area.area                               a value, required
 propose_patch op move_to_area.type                               a value, required
+propose_patch op not_now                                         [experimental] an op
+propose_patch op not_now.back                                    [experimental] a value
+propose_patch op not_now.id                                      [experimental] a value, required
 propose_patch op order_areas                                     an op
 propose_patch op order_areas.order                               a value, required
 propose_patch op promote                                         [experimental] an op
@@ -570,6 +601,8 @@ propose_patch op set_source_info.url                             [experimental] 
 propose_patch op set_type_description                            an op
 propose_patch op set_type_description.text                       a value, required
 propose_patch op set_type_description.type                       a value, required
+propose_patch op setup_answers                                   [experimental] an op
+propose_patch op setup_answers.answers                           [experimental] a value, required
 propose_patch op split_space                                     [experimental] an op
 propose_patch op split_space.as_base                             [experimental] a value
 propose_patch op split_space.description                         [experimental] a value
@@ -581,6 +614,7 @@ propose_patch ops                                                list of map of 
 propose_patch reason                                             text
 propose_patch replaces                                           text
 propose_patch title                                              [experimental] text
+propose_patch whole                                              [experimental] true or false
 query                                                            experimental, reads only
 query limit                                                      whole number
 query offset                                                     whole number

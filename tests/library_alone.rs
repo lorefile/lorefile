@@ -584,7 +584,7 @@ fn tool_set_takes_the_words_tools_takes_and_refuses_in_a_librarys_words() {
     assert_eq!(ToolSet::parse(" summary , validate,summary").unwrap(), ToolSet::Only(vec!["summary".into(), "validate".into()]));
     assert_eq!(refusal(ToolSet::parse("core,summary")), "tools: `core` is a whole set. Give it alone, or give tool names only.");
     let unknown = refusal(ToolSet::parse("summaryy"));
-    assert!(unknown.starts_with("tools: no tool is called `summaryy`. The tools are: spaces, search, list, ") && unknown.ends_with(". The sets are: all, stable, core."), "{}", unknown);
+    assert!(unknown.starts_with("tools: no tool is called `summaryy`. The tools are: spaces, make_space, search, list, ") && unknown.ends_with(". The sets are: all, stable, core."), "{}", unknown);
     assert_eq!(refusal(ToolSet::parse("  ")), "tools needs a set: all, stable, core, or tool names with commas between them (summary,validate)");
     // it serializes as --tools writes it
     for (set, word) in [(ToolSet::All, "all"), (ToolSet::Stable, "stable"), (ToolSet::Core, "core"), (ToolSet::Only(vec!["summary".into(), "validate".into()]), "summary,validate")] {

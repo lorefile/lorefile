@@ -421,6 +421,73 @@ fn name_of(list: &str, item: &Yaml) -> Option<String> {
     Some(if list == "terms" { name.trim().to_lowercase() } else { name })
 }
 
+/// Whether an item's name in the list `list` (`things`) is the one a person says: a word in any capitals, a link without
+/// the entity it starts from.
+pub(crate) fn called(list: &str, item: &str, name: &str) -> bool {
+    let own = item.rsplit('\u{1f}').next().unwrap_or(item);
+    own == name || (list == "terms" && own == name.trim().to_lowercase())
+}
+
+/// The lists whose things a file is kept for (`nothing_gone`): the definitions, and what they stand on.
+const KEPT: [&str; 12] = ["terms", "questions", "entities", "actions", "constraints", "metrics", "functions", "field_sets", "sources", "relationships", "areas", "uses"];
+
+/// The one thing a file is about (`entity: Order`, `relationship: at_order` at its top): its list and its name. What it
+/// says of itself under a name that is a list elsewhere is no such list (`relationships:` of an entity, a map).
+fn own_name(doc: &Yaml) -> Option<(&'static str, String)> {
+    NAMED.iter().filter(|(l, f, _)| KEPT.contains(l) && !matches!(*l, "areas" | "uses") && f.last().is_some_and(|k| doc.get(*k).is_some())).find_map(|(l, _, _)| Some((*l, name_of(l, doc)?)))
+}
+
+fn listed(doc: &Yaml, list: &str) -> Vec<Yaml> {
+    doc.get(list).and_then(|l| l.as_sequence()).cloned().unwrap_or_default()
+}
+
+/// Every named thing a file holds: its list and its name.
+pub(crate) fn things(text: &str) -> Vec<(&'static str, String)> {
+    serde_yaml::from_str::<Yaml>(text).map(|doc| things_of(&doc)).unwrap_or_default()
+}
+
+fn things_of(doc: &Yaml) -> Vec<(&'static str, String)> {
+    own_name(doc).into_iter().chain(KEPT.iter().flat_map(|l| listed(doc, l).iter().filter_map(|i| Some((*l, name_of(l, i)?))).collect::<Vec<_>>())).collect()
+}
+
+/// A file on its way from `was` to `now` (`None`: it goes) when nothing is taken away yet: `now`, and what of `was` isn't
+/// in it, as it was. `elsewhere`: what has its place in another file by then. `leaves`: what is taken out of the space,
+/// whatever is there under its name by then.
+pub(crate) fn nothing_gone(was: &str, now: Option<&str>, elsewhere: &[(&str, String)], leaves: &dyn Fn(&str, &str) -> bool) -> Result<Option<String>, String> {
+    let read = |t: &str| serde_yaml::from_str::<Yaml>(t).map_err(|e| e.to_string());
+    let (old, new) = (read(was)?, now.map(read).transpose()?.unwrap_or(Yaml::Mapping(Mapping::new())));
+    let away = |list: &'static str, n: &String| elsewhere.contains(&(list, n.clone()));
+    // a file that goes, and one whose one thing goes: as it was, to the letter
+    let goes = match own_name(&old) {
+        Some((l, n)) => !away(l, &n) && (own_name(&new) != Some((l, n.clone())) || leaves(l, &n)),
+        None => now.is_none() && !things_of(&old).iter().any(|(l, n)| away(l, n)),
+    };
+    if goes {
+        return Ok(Some(was.to_string()));
+    }
+    let mut doc = new.clone();
+    for list in KEPT {
+        let mut items = listed(&new, list);
+        for (at, item) in listed(&old, list).into_iter().enumerate() {
+            let name = name_of(list, &item);
+            let there = name.as_ref().and_then(|n| items.iter().position(|i| name_of(list, i).as_ref() == Some(n)));
+            match (name, there) {
+                (Some(n), Some(i)) if leaves(list, &n) => items[i] = item,
+                (Some(n), None) if !away(list, &n) => items.insert(at.min(items.len()), item),
+                _ => {}
+            }
+        }
+        if let Some(m) = doc.as_mapping_mut().filter(|_| !items.is_empty()) {
+            m.insert(Yaml::String(list.into()), Yaml::Sequence(items));
+        }
+    }
+    Ok(match doc {
+        d if d == old => Some(was.to_string()),
+        d if d == new => now.map(str::to_string),
+        d => Some(crate::patch::write_yaml(was, &d)?),
+    })
+}
+
 /// What an item is matched by: its name, else its whole value; a second one of the same gets a number.
 fn keys(list: &str, items: &[Yaml]) -> Vec<String> {
     let mut seen: HashMap<String, usize> = HashMap::new();
@@ -1245,6 +1312,39 @@ mod tests {
         }
         assert!(taken.is_empty(), "{} clashes taken, the first:\n{}", taken.len(), taken[0]);
         assert!(merged > 1_500 && refused > 100, "{} merged, {} refused", merged, refused);
+    }
+
+    /// What leaves is as main has it, to the letter, until the last step: every file of every example, taken out as a whole,
+    /// and each thing in it left as a stub (an entity's own links are a map under `relationships`, and were lost).
+    #[cfg(feature = "serve")]
+    #[test]
+    fn what_leaves_is_as_it_was_to_the_letter() {
+        let mut left = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")];
+        let (mut files, mut stubs) = (0, 0);
+        while let Some(at) = left.pop() {
+            if at.is_dir() {
+                left.extend(std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            let Some(was) = at.extension().filter(|x| *x == "yaml" || *x == "yml").and_then(|_| std::fs::read_to_string(&at).ok()) else { continue };
+            assert_eq!(nothing_gone(&was, None, &[], &|_, _| true).unwrap().as_deref(), Some(was.as_str()), "{}", at.display());
+            assert_eq!(nothing_gone(&was, None, &[], &|_, _| false).unwrap().as_deref(), Some(was.as_str()), "{}", at.display());
+            files += 1;
+            for (list, name) in things(&was) {
+                let Some(kind) = [("entities", "entity"), ("terms", "term"), ("metrics", "metric"), ("actions", "action"), ("functions", "function")].iter().find(|(l, _)| *l == list).map(|(_, k)| k.to_string()) else { continue };
+                let Ok(stub) = crate::structure::moves::take_out_of(&was, "f.yaml", &[(kind, name.clone())], "acme-internal", &|_, _| true) else { continue };
+                assert!(stub.as_ref().is_some_and(|s| s.contains("retired:")), "{}: {:?}", at.display(), stub);
+                assert_eq!(nothing_gone(&was, stub.as_deref(), &[], &|l, n| l == list && called(l, n, &name)).unwrap().as_deref(), Some(was.as_str()), "{}: {}", at.display(), name);
+                stubs += 1;
+            }
+        }
+        assert!(files > 100 && stubs > 50, "{} files, {} stubs", files, stubs);
+        // a link in a file of its own leaves too, and what stays beside something that leaves is as the branch has it
+        let link = "relationship: at_order\nfrom: Visit\nto: Order # what it was about\n";
+        assert_eq!(things(link), [("relationships", "Visit\u{1f}at_order".to_string())]);
+        assert!(called("relationships", "Visit\u{1f}at_order", "at_order") && called("terms", "mrr", "MRR") && !called("entities", "ad", "Ad"));
+        let (was, now) = ("entities:\n  - entity: Ad\n  - entity: Zz\n", "entities:\n  - entity: Zz\n    description: The last one.\n");
+        assert_eq!(nothing_gone(was, Some(now), &[], &|_, n| n == "Ad").unwrap().unwrap(), "entities:\n  - entity: Ad\n  - entity: Zz\n    description: The last one.\n");
     }
 
     /// The time grows with the file, not with its square (60,000 keys took 40 times as long as 10,000):

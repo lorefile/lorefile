@@ -51,37 +51,50 @@ impl Hub<'_> {
                 return Server::text(no, true);
             }
         }
+        // what a person's own AI saved is on their branch, which is what it moves from (0.4.38)
+        let branch = self.mine.as_ref().and_then(|m| {
+            let records = crate::structure::records::Folder::new(&root);
+            let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
+            crate::structure::View::of(&ws, space, &m.id).ok()
+        });
+        let ont = branch.as_ref().map(|v| &v.ont).unwrap_or(&loaded.ont);
+        let sees_private = self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false);
+        let set = crate::private::PrivateSet::of(ont);
         for (k, n) in &names {
             let kind = match crate::structure::moves::kind_of(k) {
                 Ok(w) => w.0,
                 Err(e) => return Server::text(format!("{} (nothing was written)", e), true),
             };
-            // a private definition, to an AI that may not see private ones, is one that isn't there (security review, nit)
-            let hidden = !(self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false)) && crate::structure::moves::find(&loaded.ont, kind, n).is_some_and(|(name, _)| crate::private::PrivateSet::of(&loaded.ont).is_private(crate::structure::moves::private_kind(kind), &name));
-            if hidden || crate::structure::moves::find(&loaded.ont, kind, n).is_none() {
+            // a private definition, to an AI that may not see private ones, is one that isn't there (security review, nit),
+            // on main or on the branch
+            let word = crate::structure::moves::private_kind(kind);
+            let found = crate::structure::moves::find(ont, kind, n).filter(|(name, _)| sees_private || !(set.is_private(word, name) || loaded.private_set().is_private(word, name)));
+            if found.is_none() {
                 return Server::text(format!("{} has no {} `{}` (nothing was written)", space, crate::structure::kind_words(kind), n), true);
             }
         }
         let person = self.mine.as_ref().map(|m| m.person.clone()).or_else(|| self.roles.as_ref().and_then(|r| r.person.clone()));
         // checked now, as the page's preview checks it (S14): against main and the person's branch when there is one;
         // one that can't work says what it needs, and nothing is kept
+        let mut look = String::new();
         if op == "move" {
             let records = crate::structure::records::Folder::new(&root);
             let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
-            let draft = person.as_deref().map(crate::branch::draft_id).unwrap_or_else(|| "ai-check".into());
+            let draft = self.mine.as_ref().map(|m| m.id.clone()).or_else(|| person.as_deref().map(crate::branch::draft_id)).unwrap_or_else(|| "ai-check".into());
             let who_name = person.clone().unwrap_or_else(|| self.author());
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
             let who = crate::structure::moves::Who { draft: &draft, person: &who_name, by: &who_name, role: &role, private: self.may_private && args.get("include_private").and_then(|v| v.as_bool()).unwrap_or(false) };
-            if let Err(e) = crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
-                return Server::text(cant_go("move", &self.shown_to(&loaded, args, &e)), true);
+            match crate::structure::moves::plan_move(&ws, &who, &names, space, &to, &Default::default()) {
+                Ok(p) => look = p.cautions.iter().map(|c| format!(" {}. Tell the user.", c)).collect(),
+                Err(e) => return Server::text(cant_go("move", &self.shown_to(&loaded, args, &e)), true),
             }
         }
         // a split too (0.4.31): planned into a blank space that is never made, as accepting it would
         if op == "split_space" {
             let records = crate::structure::records::Folder::new(&root);
             let ws = crate::structure::Ws { root: &root, reg: self.reg, records: &records, saves: &crate::structure::Plain };
-            let draft = person.as_deref().map(crate::branch::draft_id).unwrap_or_else(|| "ai-check".into());
+            let draft = self.mine.as_ref().map(|m| m.id.clone()).or_else(|| person.as_deref().map(crate::branch::draft_id)).unwrap_or_else(|| "ai-check".into());
             let who_name = person.clone().unwrap_or_else(|| self.author());
             let roles = self.roles.clone();
             let role = move |id: &str| -> Option<crate::api::Role> { roles.as_ref().map_or(Some(crate::api::Role::Editor), |r| r.role_in(id)) };
@@ -101,6 +114,9 @@ impl Hub<'_> {
             reason: get("reason").unwrap_or_default(),
             description: if op == "split_space" { get("description").unwrap_or_default() } else { String::new() },
             as_base: op == "split_space" && args.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false),
+            builds_on: Vec::new(),
+            template: String::new(),
+            internal: false,
             by: self.author(),
             person: person.clone(),
             at: crate::proposals::now(),
@@ -114,7 +130,7 @@ impl Hub<'_> {
             "suggested": s.id,
             "op": op,
             "waits_for": whom,
-            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys.", s.space, s.new_space, s.new_space) } else { String::new() }),
+            "note": format!("Suggested: {}. It waits for {}; nothing changed. Accepting it puts it on that person's own branch{}, and one Publish takes it to main.{}{}", s.words().split_once(": ").map(|(_, w)| w).unwrap_or(""), whom, if op == "split_space" { " (the new space is made then)" } else { "" }, if s.as_base { format!(" {} will build on {} and read these through it; every space built on {} reads what it holds, and so does each of their customer keys.", s.space, s.new_space, s.new_space) } else { String::new() }, look),
         });
         Server::text(Server::pretty(&answer), false)
     }

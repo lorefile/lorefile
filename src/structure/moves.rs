@@ -176,21 +176,19 @@ fn source_in(v: &View, conn: &str) -> Option<(String, Mapping)> {
     None
 }
 
+/// A space's files as its branch has them with these laid on top, for planning the next: a file that is gone is an empty one,
+/// so what main has in it doesn't come back.
+fn planned(v: &View, files: &[(String, Option<String>)]) -> HashMap<String, String> {
+    let mut all = v.draft.as_ref().map(|d| d.planned()).unwrap_or_default();
+    all.extend(files.iter().map(|(f, t)| (f.clone(), t.clone().unwrap_or_default())));
+    all
+}
+
 /// The source `conn` of `vf`, copied into `vt` with these files laid over it: appended to a sources file of its own
 /// there (one these files write first), else a new `sources/<conn>.yaml`. False when `vf` has no such source.
 fn copy_source(vf: &View, vt: &View, to_files: &mut Files, conn: &str) -> Result<bool, String> {
     let Some((_, item)) = source_in(vf, conn) else { return Ok(false) };
-    let mut pending: HashMap<String, String> = vt.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
-    for (f, t) in to_files.iter() {
-        match t {
-            Some(t) => {
-                pending.insert(f.clone(), t.clone());
-            }
-            None => {
-                pending.remove(f);
-            }
-        }
-    }
+    let pending = planned(vt, to_files);
     let ws_t = crate::patch::Workspace { ont: &vt.ont, pending: &pending };
     let into = to_files
         .iter()
@@ -353,8 +351,10 @@ pub fn take_out_naming(text: &str, file: &str, items: &[(String, String)], to: O
     let mut doc: Yaml = serde_yaml::from_str(text).map_err(|e| format!("{} does not parse: {}", file, e))?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let retire = |m: &mut Mapping, kind: &str, name: &str| {
-        // its open questions moved with it: the stub asks nothing (B4 of the release review)
+        // its open questions moved with it, and its rows: the stub asks nothing (B4 of the release review), and whoever
+        // reads only the old home reads none of them there (0.4.38)
         drop_open(m);
+        m.shift_remove("instances");
         let mut r = Mapping::new();
         r.insert("since".into(), Yaml::String(today.clone()));
         match to {
@@ -474,10 +474,11 @@ fn renamed_in(text: &str, kind: &str, def: &str, name: &str, new: &str) -> Optio
     crate::patch::write_yaml(text, &doc).ok()
 }
 
-/// A free file name in a space as its branch has it: `types/order.yaml`, else `types/order-2.yaml` …
-fn free(v: &View, taken: &[String], want: &str) -> String {
+/// A free file name in a space as its branch has it: `types/order.yaml`, else `types/order-2.yaml` … One main has is taken
+/// too, until the last step of a Publish, unless what comes is what is in it: it came home.
+fn free(v: &View, taken: &[String], want: &str, kind: &str, name: &str) -> String {
     let (stem, ext) = want.rsplit_once('.').map(|(s, e)| (s.to_string(), format!(".{}", e))).unwrap_or((want.to_string(), String::new()));
-    std::iter::once(want.to_string()).chain((2..200).map(|n| format!("{}-{}{}", stem, n, ext))).find(|f| !taken.contains(f) && v.text(f).is_none()).unwrap_or_else(|| want.to_string())
+    std::iter::once(want.to_string()).chain((2..200).map(|n| format!("{}-{}{}", stem, n, ext))).find(|f| !taken.contains(f) && v.text(f).is_none() && crate::store::read(&v.dir, f).ok().is_none_or(|t| alone_in(&t, kind, name))).unwrap_or_else(|| want.to_string())
 }
 
 /// Plan the files of a move: (the files at the new home, the files at the old home, each move's own file).
@@ -486,15 +487,6 @@ fn free(v: &View, taken: &[String], want: &str) -> String {
 fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> Result<(Vec<(String, Option<String>)>, Vec<(String, Vec<(String, String)>)>, HashMap<(String, String), String>), String> {
     let mut to_files: Vec<(String, Option<String>)> = Vec::new();
     let mut at: HashMap<(String, String), String> = HashMap::new();
-    let pending = |files: &Vec<(String, Option<String>)>| -> HashMap<String, String> {
-        let mut p: HashMap<String, String> = vt.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
-        for (f, t) in files {
-            if let Some(t) = t {
-                p.insert(f.clone(), t.clone());
-            }
-        }
-        p
-    };
     // by the file they are in, in the order asked
     let mut by_file: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (kind, name, file) in items {
@@ -534,15 +526,16 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
             // the whole file, comments and all, where it was, when that name is free at the new home; else it joins
             // the file of its kind there (a word the glossary, a guardrail the rules) or gets a file of its own
             if whole && new_name.is_none() && vt.text(file).is_none() && !to_files.iter().any(|(f, _)| f == file) {
-                to_files.push((file.clone(), Some(text.clone())));
-                at.insert((kind.clone(), name.clone()), file.clone());
+                let f = if folder.is_empty() { file.clone() } else { free(vt, &to_files.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(), file, kind, name) };
+                to_files.push((f.clone(), Some(text.clone())));
+                at.insert((kind.clone(), name.clone()), f);
                 continue;
             }
             if folder.is_empty() {
                 // a word or a guardrail joins a file of them the new home has
                 let own = |f: &String| vt.ont.layer_of(f).is_none() && !crate::private::under_private(f);
                 let existing = to_files.iter().find(|(f, t)| t.as_deref().is_some_and(|t| t.contains(&format!("{}:", list_key))) && own(f)).map(|(f, _)| f.clone()).or_else(|| if kind == "term" { vt.ont.glossary.iter().map(|g| g.file.clone()).find(own) } else { vt.ont.constraints.values().map(|c| c.file.clone()).find(own) });
-                let p = pending(&to_files);
+                let p = planned(vt, &to_files);
                 let ws = crate::patch::Workspace { ont: &vt.ont, pending: &p };
                 let f = existing.unwrap_or_else(|| ws.made(if kind == "term" { "glossary.yaml" } else { "constraints/rules.yaml" }));
                 let (f, t) = crate::patch::append_list_item(&ws, &f, list_key, item_yaml)?;
@@ -552,7 +545,7 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
             } else {
                 let slug = snake(&shown).replace('_', "-");
                 let taken: Vec<String> = to_files.iter().map(|(f, _)| f.clone()).collect();
-                let f = free(vt, &taken, &format!("{}/{}.yaml", folder, slug));
+                let f = free(vt, &taken, &format!("{}/{}.yaml", folder, slug), kind, &shown);
                 let t = crate::patch::write_yaml("", &item_yaml)?;
                 to_files.push((f.clone(), Some(t)));
                 at.insert((kind.clone(), name.clone()), f);
@@ -611,6 +604,7 @@ pub fn preview(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, to: &
         Ok(p) => json!({
             "ok": true,
             "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with })).collect::<Vec<_>>(),
+            "cautions": p.cautions,
             "copied": p.moved.iter().flat_map(|m| m.copied.clone()).collect::<Vec<_>>(),
             "areas": p.moved.iter().filter_map(|m| m.area.as_ref().map(|a| format!("{} in {}", m.renamed.as_deref().unwrap_or(&m.name), a))).collect::<Vec<_>>(),
             "checked": p.moved.iter().filter(|m| m.checked).map(|m| m.name.clone()).collect::<Vec<_>>(),
@@ -672,14 +666,22 @@ pub fn check_split(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, n
     }
     ws.dir_of(from)?;
     let id = crate::spaces::slug(new_space);
-    {
-        let r = ws.reg.lock().unwrap_or_else(|e| e.into_inner());
-        if id.is_empty() || r.info(&id).is_some() || ws.root.join(&id).exists() {
-            return Err(format!("`{}` can't be the new space's name: pick another (nothing was written)", id));
-        }
+    if no_name(ws, who, &id) {
+        return Err(format!("`{}` can't be the new space's name: pick another (nothing was written)", id));
     }
     let vf = View::of(ws, from, who.draft)?;
     into_blank(&vf, &id, as_base, |vt| plan_between(ws, who, items, from, &id, &vf, vt, &How { as_base, ..Default::default() }).map(|_| ()))
+}
+
+/// Whether a new space can't be called `id`, as far as this person can know (0.4.38): nothing of a name is left, or a
+/// space they can open has it. One they can't open sounds like a free name, as in `make_space`: whoever accepts the
+/// split hears that it is taken (`shape::split`).
+fn no_name(ws: &Ws, who: &Who, id: &str) -> bool {
+    if id.is_empty() {
+        return true;
+    }
+    let taken = ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(id).is_some() || ws.root.join(id).exists();
+    taken && (who.role)(id).is_some()
 }
 
 /// `then` with a blank space called `id` that is never made: a scratch folder outside the workspace, taken away after.
@@ -794,8 +796,7 @@ pub fn look(ws: &Ws, who: &Who, op: &str, from: &str, to: &str, new_space: &str,
     let done = match op {
         "split_space" => {
             let id = crate::spaces::slug(new_space);
-            let taken = id.is_empty() || ws.reg.lock().unwrap_or_else(|e| e.into_inner()).info(&id).is_some() || ws.root.join(&id).exists();
-            if taken {
+            if no_name(ws, who, &id) {
                 return failed(format!("`{}` can't be the new space's name: pick another (nothing was written)", id), items);
             }
             into_blank(&vf, &id, as_base, |vt| {
@@ -900,6 +901,7 @@ fn looked(p: &Planned, spaces: &[(&View, bool, bool)], same: &[String], opens: &
         "ok": true,
         "spaces": out_spaces,
         "moves": p.moved.iter().map(|m| json!({ "kind": m.kind, "name": m.name, "stub": m.stub, "with": m.with })).collect::<Vec<_>>(),
+        "cautions": p.cautions,
         "copied": p.moved.iter().flat_map(|m| m.copied.clone()).collect::<Vec<_>>(),
         "stubs": p.moved.iter().filter(|m| m.stub).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "stays": p.held,
@@ -951,7 +953,8 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         if !how.replaces.contains(&(kind.to_string(), name.clone())) {
             if let Some((there, f)) = find(&vt.ont, kind, &at_home) {
                 let whose = vt.ont.layer_of(&f).map(|b| format!(" (from {})", b)).unwrap_or_default();
-                return Err(format!("{} has {} {} already{}: rename one first, or merge the spaces and choose (nothing was written)", to, a_kind(kind), there, whose));
+                let rows = if kind == "entity" && !how.merge { "; or add its rows there as a normal save, each under a key nobody uses there" } else { "" };
+                return Err(format!("{} has {} {} already{}: rename one first, or merge the spaces and choose{} (nothing was written)", to, a_kind(kind), there, whose, rows));
             }
         }
         found.push((kind.to_string(), name, file));
@@ -998,7 +1001,10 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
         }
     }
     let id = super::new_id("m");
-    let base = vf.repo.head()?;
+    let head = vf.repo.head()?;
+    // what a change on main is measured from: main as this branch has the definition, which is where the branch began
+    // when it changed that file since and main moved on (what main added there isn't in what moves)
+    let base_of = |file: &str| vf.draft.as_ref().filter(|d| d.files.iter().any(|(f, _)| f == file)).map(|d| d.base.clone()).unwrap_or_else(|| head.clone());
     let (mut to_files, by_file, at) = plan(vf, vt, &found, how)?;
     // keep both, renamed: what this merge moved before follows the new name, in the same save (so taking the choice
     // back takes this back too)
@@ -1386,14 +1392,15 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
             at: at_now.clone(),
             in_save: String::new(),
             out_save: String::new(),
-            base: base.clone(),
+            base: base_of(f),
             with: with.get(&(k.clone(), n.clone())).cloned(),
             copied: if i == 0 { copied.clone() } else { Vec::new() },
             area: if k == "entity" { area_of.get(n).cloned() } else { None },
             checked: vf.ont.grade_of(trust_kind(k), n).grade == Some(crate::schema::Grade::Checked),
         })
         .collect();
-    let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as {}, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, if stubs.len() == 1 { "a retired stub" } else { "retired stubs" }, if stubs.len() == 1 { "it" } else { "them" }) };
+    let had_rows = stubs.iter().any(|(k, n)| k == "entity" && vf.ont.types.get(n).is_some_and(|t| !t.instances.is_empty()));
+    let stub_words = if stubs.is_empty() { String::new() } else { format!("; {} stay{} in {} as {}, since something still names {}", stubs.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "), if stubs.len() == 1 { "s" } else { "" }, from, match (stubs.len() == 1, had_rows) { (true, false) => "a retired stub", (true, true) => "a retired stub without its rows", (false, false) => "retired stubs", (false, true) => "retired stubs without their rows" }, if stubs.len() == 1 { "it" } else { "them" }) };
     let point_words = match (pointed.is_empty(), retargeted.is_empty()) {
         (true, true) => String::new(),
         (false, true) => format!("; {} pointed at the new home", count(pointed.len(), "rule")),
@@ -1417,8 +1424,10 @@ fn plan_between_in(ws: &Ws, who: &Who, items: &[(String, String)], from: &str, t
     let checked: Vec<&str> = moved.iter().filter(|m| m.checked).map(|m| m.name.as_str()).collect();
     let checked_words = if checked.is_empty() { String::new() } else { format!("; {} {} checked against {}'s data: in {} {} graded again at Publish, and checked there again", checked.join(", "), if checked.len() == 1 { "was" } else { "were" }, from, to, if checked.len() == 1 { "it is" } else { "they are" }) };
     let one = found.len() == 1;
-    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() });
-    Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources })
+    let gone: Vec<&str> = found.iter().filter(|(k, ..)| k == "entity").map(|(_, n, _)| n.as_str()).collect();
+    let cautions: Vec<String> = if how.merge { Vec::new() } else { gone.iter().filter_map(|n| crate::advice::caution(&vf.ont, n, &gone, &vf.ont, &vt.ont, to, who.private)).collect() };
+    let said = format!("Moved {} from {} to {} on your branch{}{}{}{}{}{}. Your AIs read {} in {} now; everyone else reads main until you publish.{}{}", if one { what.clone() } else { count(found.len(), "definition") }, from, to, along_words, held_words, copy_words, stub_words, point_words, checked_words, if one { "it" } else { "them" }, to, if how.as_base { format!("{} {}", base_builds_words(to, &base_needs, true), publish_to_finish(from, to)) } else { String::new() }, cautions.iter().map(|c| format!(" {}.", c)).collect::<String>());
+    Ok(Planned { version: super::VERSION, draft: who.draft.to_string(), person: who.person.to_string(), by: who.by.to_string(), id, steps, moved, pointed, said, held, retargeted, moved_sources, cautions })
 }
 
 /// A move planned, as the record of a move in progress keeps it (`workspace-moving-<draft>.json`): what each space's
@@ -1444,6 +1453,9 @@ pub struct Planned {
     /// Sources moved with what reads them, since nothing left in the old home reads them (0.4.31).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved_sources: Vec<String>,
+    /// What to look at before Publish (`caution`), each in a sentence without its full stop: said, never kept.
+    #[serde(skip)]
+    pub cautions: Vec<String>,
 }
 
 /// One space's part of a move: one commit on the person's branch there.
@@ -1564,48 +1576,6 @@ pub(crate) fn private_kind(kind: &str) -> crate::private::Kind {
         "guardrail" => Kind::Guardrail,
         _ => Kind::Function,
     }
-}
-
-/// Undo one move (every definition moved in that change): its commits taken out of the person's branch in each
-/// space, the old home's first, and its entries gone from the record.
-pub fn undo(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
-    let Some((r, _)) = super::load(ws.records, who.draft)? else { return Err("your branch changes no space's structure".into()) };
-    let moved: Vec<&Move> = r.moves.iter().filter(|m| m.id == id).collect();
-    let Some(first) = moved.first() else { return Err(format!("there is no move {} on your branch", id)) };
-    if moved.iter().any(|m| m.merge) {
-        return Err("that move is part of a merge: undo the merge instead".into());
-    }
-    let mut saves: Vec<(String, String)> = Vec::new();
-    if !first.out_save.is_empty() {
-        saves.push((first.from.clone(), first.out_save.clone()));
-    }
-    for p in r.pointed.iter().filter(|p| p.move_id == id && !p.save.is_empty()) {
-        if !saves.iter().any(|(sp, sv)| *sp == p.space && *sv == p.save) {
-            saves.push((p.space.clone(), p.save.clone()));
-        }
-    }
-    saves.push((first.to.clone(), first.in_save.clone()));
-    super::shape::busy(ws, who.draft)?;
-    // one save for each space, the old home's first
-    for (space, save) in &saves {
-        ws.save(|| {
-            let (_, repo) = ws.repo_of(space)?;
-            let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
-            let all = crate::mine::saves(&repo, &d)?;
-            if all.iter().any(|s| s.id == *save && s.live()) {
-                crate::mine::take_out(&repo, &d, save, who.by)?;
-            }
-            Ok(())
-        })?;
-    }
-    let n = moved.len();
-    let (from, to) = (first.from.clone(), first.to.clone());
-    ws.record(who.draft, who.person, |r| {
-        r.moves.retain(|m| m.id != id);
-        r.pointed.retain(|p| p.move_id != id);
-        Ok(())
-    })?;
-    Ok(format!("Undid the move of {} from {} to {}: they are where they were, on your branch too", count(n, "definition"), from, to))
 }
 
 #[cfg(test)]

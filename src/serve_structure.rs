@@ -45,7 +45,7 @@ pub(super) fn spaces_pending(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx) -> J
                 j["questions"] = json!(n);
             }
         }
-        let changes = touched.iter().any(|t| t == id) || by.as_deref().is_some_and(|b| suggested.iter().any(|s| (s.space == *id || s.to == *id) && may_see(s, b, &|x: &str| reach.open_as(x))));
+        let changes = touched.iter().any(|t| t == id) || by.as_deref().is_some_and(|b| suggested.iter().any(|s| (s.space == *id || s.to == *id) && may_see(s, b, reach.may_make_space(), &|x: &str| reach.open_as(x))));
         if changes {
             j["space_change"] = json!(true);
         }
@@ -172,7 +172,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         let mine = structure::load(&recs, &draft).ok().flatten().map(|(r, _)| structure::card::card(&ws, &r, structure::publish::may_accept(&r, owner, &role_in), true, ctx.require_review, &sees_people));
         let asked: Vec<Json> = structure::all(&recs).into_iter().filter(|(r, _)| r.draft != draft && r.asked.is_some() && structure::publish::may_accept(r, owner, &role_in)).map(|(r, _)| structure::card::card(&ws, &r, true, false, ctx.require_review, &sees_people)).collect();
         let publishing = structure::publish::current(&ws).ok().flatten().map(|(p, _)| p).filter(|p| sees(p, &draft)).map(|p| structure::card::publishing_json(&p));
-        let suggested: Vec<Json> = suggestions(ctx).into_iter().filter(|s| may_see(s, &by, &role_in)).map(|s| s.json()).collect();
+        let suggested: Vec<Json> = suggestions(ctx).into_iter().filter(|s| may_see(s, &by, reach.may_make_space(), &role_in)).map(|s| s.json()).collect();
         let mut spaces: Vec<Json> = Vec::new();
         for s in lock(reg).user_spaces() {
             if let Some(r) = role_in(&s.id) {
@@ -210,7 +210,9 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     lock(reg).rescan();
     // what an AI's suggested change of spaces would do, nothing written (0.4.31, "Look first"): to whoever sees it
     if path == "/api/structure/suggested/look" {
-        return match read_suggestion(ctx, &by, str_field(body, "id"), &role_in) {
+        return match read_suggestion(ctx, &by, str_field(body, "id"), reach.may_make_space(), &role_in) {
+            // a new space holds nothing yet: what it would be made with (0.4.38)
+            Ok((s, _)) if s.op == "make_space" => json_response_private(200, &json!({ "ok": true, "id": s.id, "op": s.op, "words": s.words(), "new_space": s.new_space, "description": s.description, "builds_on": s.builds_on, "template": s.template, "internal": s.internal })),
             Ok((s, _)) => {
                 let opens = if s.op == "split_space" { format!("{} opens for you (its Owner, on your branch), the workspace's owner and everybody set to every space; it goes live at Publish", crate::spaces::slug(&s.new_space)) } else { String::new() };
                 let mut j = structure::moves::look(&ws, &who, &s.op, &s.space, &s.to, &s.new_space, &s.names, &opens, s.as_base);
@@ -263,18 +265,18 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         "/api/structure/people" => structure::shape::people(&ws, &who, &space, body.get("add").and_then(|a| a.as_bool()).unwrap_or(false)),
         "/api/structure/undo" => {
             if let Some(m) = body.get("move").and_then(|m| m.as_str()) {
-                structure::moves::undo(&ws, &who, m)
+                structure::undo::undo(&ws, &who, m)
             } else if let Some(f) = body.get("merge").and_then(|m| m.as_str()) {
-                structure::shape::undo_merge(&ws, &who, f)
+                structure::undo::undo_merge(&ws, &who, f)
             } else if let Some(s) = body.get("new_space").and_then(|m| m.as_str()) {
                 structure::shape::drop_space(&ws, &who, s)
             } else {
                 Err("say what to undo: move, merge or new_space".into())
             }
         }
-        "/api/structure/discard" => structure::shape::discard(&ws, &who),
+        "/api/structure/discard" => structure::undo::discard(&ws, &who),
         "/api/structure/update" => structure::update::update(&ws, &who).map(|u| u.words()),
-        "/api/structure/settle" => structure::update::settle(&ws, &who, str_field(body, "name"), str_field(body, "take")),
+        "/api/structure/settle" => structure::update::settle(&ws, &who, str_field(body, "name"), str_field(body, "kind"), str_field(body, "from"), str_field(body, "take")),
         "/api/structure/ask" => {
             let says: String = str_field(body, "says").trim().chars().take(500).collect();
             // what the reviewer accepts is what the branch is now
@@ -293,7 +295,7 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         // Cancel a publish in progress: its branch's person, the workspace's owner, or whoever may accept the branch
         // (who may have begun it by accepting it: security review S5 and its re-check); to anybody else there is none
         "/api/structure/cancel" => match structure::publish::current(&ws).ok().flatten() {
-            Some((p, _)) if sees(&p, &draft) => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps: those stay done, nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len())),
+            Some((p, _)) if sees(&p, &draft) => structure::publish::cancel(&ws).map(|p| format!("Stopped publishing {}'s branch after {} of {} steps{}. Nothing is in neither place, and Publish (or an Accept) begins it again", p.person, p.done(), p.steps.len(), p.stays())),
             _ => Err("no publish is in progress".into()),
         },
         // a save on the person's own branch, in a space its structure touches, taken out from the banner (a save the
@@ -347,7 +349,8 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
                         // (security re-check, N2)
                         Err("Another publish is in progress in this workspace: try again shortly.".to_string())
                     } else {
-                        structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now", p.person, p.steps.len()))
+                        let look = structure::card::said_at_publish(&ws, &whose);
+                        structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now{}", p.person, p.steps.len(), look))
                     }
                 }
             }
@@ -391,13 +394,18 @@ fn suggestions(ctx: &Ctx) -> Vec<Suggestion> {
 
 /// Whether somebody sees an AI's suggestion: it is for them (or for nobody in particular), and they may suggest in
 /// its space.
-fn may_see(s: &Suggestion, by: &str, role_in: &dyn Fn(&str) -> Option<Role>) -> bool {
+/// A space an AI suggested (0.4.38, `make_space`) is in no space yet: whoever may make one sees it, and the person whose
+/// AI asked.
+fn may_see(s: &Suggestion, by: &str, may_make: bool, role_in: &dyn Fn(&str) -> Option<Role>) -> bool {
+    if s.op == MAKE_SPACE {
+        return may_make || s.person.as_deref().is_some_and(|p| crate::team::same_person(p, &crate::trust::who_said(by)));
+    }
     s.person.as_deref().is_none_or(|p| crate::team::same_person(p, &crate::trust::who_said(by))) && role_in(&s.space).is_some_and(|r| r >= Role::Suggester)
 }
 
 /// An AI's suggestion by its id, and the name of its record, to somebody who sees it: one they can't see is answered
 /// as one that isn't there (security review, S4).
-fn read_suggestion(ctx: &Ctx, by: &str, id: &str, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<(Suggestion, String), String> {
+fn read_suggestion(ctx: &Ctx, by: &str, id: &str, may_make: bool, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<(Suggestion, String), String> {
     use crate::structure::records::Records;
     let recs = records(ctx);
     let name = format!("suggested-{}.json", id.trim());
@@ -407,10 +415,28 @@ fn read_suggestion(ctx: &Ctx, by: &str, id: &str, role_in: &dyn Fn(&str) -> Opti
     }
     let Some((text, _)) = recs.read(&name)? else { return Err(none()) };
     let s: Suggestion = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if !may_see(&s, by, role_in) {
+    if !may_see(&s, by, may_make, role_in) {
         return Err(none());
     }
     Ok((s, name))
+}
+
+/// The op of a space an AI suggested.
+const MAKE_SPACE: &str = "make_space";
+
+/// The space an AI suggested is made (New space, 0.4.38): its suggestion goes, and any other that asked for the same one.
+pub(super) fn made_suggested(req: &Asked, ctx: &Ctx, by: &str, id: &str, made: &str) {
+    use crate::structure::records::Records;
+    let recs = records(ctx);
+    let reach = req.reach(ctx);
+    for s in suggestions(ctx).into_iter().filter(|s| s.op == MAKE_SPACE && (s.id == id || crate::spaces::slug(&s.new_space) == made)) {
+        if may_see(&s, by, reach.may_make_space(), &|x: &str| reach.open_as(x)) {
+            let name = format!("suggested-{}.json", s.id);
+            if let Ok(Some((_, v))) = recs.read(&name) {
+                let _ = recs.remove(&name, &v);
+            }
+        }
+    }
 }
 
 /// Accept (on the accepter's own branch) or set aside an AI's suggestion: one somebody can't see is answered as one
@@ -418,7 +444,10 @@ fn read_suggestion(ctx: &Ctx, by: &str, id: &str, role_in: &dyn Fn(&str) -> Opti
 fn suggested(ctx: &Ctx, ws: &Ws, who: &Who, accept: bool, id: &str, may_make: bool, role_in: &dyn Fn(&str) -> Option<Role>) -> Result<String, String> {
     use crate::structure::records::Records;
     let recs = records(ctx);
-    let (s, name) = read_suggestion(ctx, who.by, id, role_in)?;
+    let (s, name) = read_suggestion(ctx, who.by, id, may_make, role_in)?;
+    if accept && s.op == MAKE_SPACE {
+        return Err(format!("Make {} on New space, where you see who opens it: it is filled in from this suggestion", s.new_space));
+    }
     let words = if accept {
         let done = match s.op.as_str() {
             "merge_space" => structure::shape::merge(ws, who, &s.space, &s.to),
@@ -462,7 +491,7 @@ fn own_structure(req: &Asked, ctx: &Ctx, r: &structure::Record, draft: &str) -> 
 fn cleared(req: &Asked, ctx: &Ctx, ws: &Ws, id: &str, body: &Json) {
     if str_field(body, "listed") == "clear" {
         let _ = ws.save(|| {
-            open_new_space(req, ctx, id, body, &[]);
+            clear_listed(req, ctx, id, body);
             Ok(())
         });
     }

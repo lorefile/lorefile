@@ -169,6 +169,21 @@ fn a_new_entity_is_promoted_into_a_file_of_its_own() {
     assert!(ps[0]["content"].as_str().unwrap().contains("entity: Call"));
 }
 
+/// Fresh look at 0.4.38: a customer's rows went up into the base every customer's space builds on, and neither the answer
+/// nor the card said so.
+#[test]
+fn a_promote_says_which_rows_go_with_it_and_who_reads_them() {
+    let f = team();
+    fs::create_dir_all(f.at("sam/types")).unwrap();
+    fs::write(f.at("sam/types/call.yaml"), "entity: Call\ndescription: One phone call with a lead.\nproperties:\n  call_id: { type: string, key: true, description: The id. }\ninstances:\n  - { call_id: k-1 }\n  - { call_id: k-2 }\n").unwrap();
+    let (ok, said) = run(&f.at("sam"), &["--json", "propose", "promote", "--entity", "Call", "--to", "acme-sales"]);
+    assert!(ok, "{}", said);
+    let j: Json = serde_json::from_str(&said).unwrap();
+    assert!(j["words"].as_str().unwrap().ends_with("Everybody who reads acme-sales, or a space built on it, reads those rows there."), "{}", j);
+    let card = inbox(&f.at("acme-sales"))[0]["summary"].as_str().unwrap().to_string();
+    assert!(card.starts_with("promote from sam: the entity Call and its 2 rows ("), "{}", card);
+}
+
 #[test]
 fn what_promote_refuses() {
     let f = team();

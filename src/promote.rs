@@ -273,6 +273,10 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
         return Err(s);
     }
     let shown = if kind == "term" { format!("\"{}\"", name) } else { name.clone() };
+    // its rows go with it, to everybody who reads there (0.4.38: nothing said so)
+    let rows = if decision.is_some() { 0 } else { item.get(Yaml::String("instances".into())).and_then(|r| r.as_sequence()).map_or(0, |r| r.len()) };
+    let whole = if rows == 0 { shown.clone() } else { format!("{} and its {} row{}", shown, crate::ontology::grouped(rows), if rows == 1 { "" } else { "s" }) };
+    let rows = (rows > 0).then(|| format!("Everybody who reads {}, or a space built on it, reads {} there.", to.id, if rows == 1 { "that row" } else { "those rows" }));
     // the change in the target: one decided fact, the target's own definition replaced, or a new one
     let (plan_file, text, summary) = match decision {
         Some(id) => {
@@ -305,7 +309,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                         *m = item.clone();
                         Ok(())
                     })?;
-                    (f, after, format!("promote from {}: {} {}, in place of {}'s own", from_id, the(kind), shown, to.id))
+                    (f, after, format!("promote from {}: {} {}, in place of {}'s own", from_id, the(kind), whole, to.id))
                 }
                 None if folder.is_empty() => {
                     // a word or a guardrail joins a file of them the target already has; one kept in
@@ -314,7 +318,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                     let existing = if from_private_folder { None } else if kind == "term" { target.glossary.iter().map(|g| g.file.clone()).find(own) } else { target.constraints.values().map(|c| c.file.clone()).find(own) };
                     let f = existing.unwrap_or_else(|| ws.made(if from_private_folder { &file } else if kind == "term" { "glossary.yaml" } else { "constraints/rules.yaml" }));
                     let (f, t) = crate::patch::append_list_item(&ws, &f, list, Yaml::Mapping(item.clone()))?;
-                    (f, t, format!("promote from {}: {} {}", from_id, the(kind), shown))
+                    (f, t, format!("promote from {}: {} {}", from_id, the(kind), whole))
                 }
                 None => {
                     let slug = snake(&name).replace('_', "-");
@@ -322,7 +326,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
                     let f = std::iter::once(format!("{}/{}.yaml", folder, slug)).chain((2..100).map(|n| format!("{}/{}-{}.yaml", folder, slug, n))).map(|f| ws.made(&f)).find(|f| !target.root.join(f).exists()).ok_or("no free file name")?;
                     // a new file in the house style (#63)
                     let t = crate::patch::write_yaml("", &Yaml::Mapping(item.clone()))?;
-                    (f, format!("# Promoted from {} ({}).\n{}", from_id, file, t), format!("promote from {}: {} {}", from_id, the(kind), shown))
+                    (f, format!("# Promoted from {} ({}).\n{}", from_id, file, t), format!("promote from {}: {} {}", from_id, the(kind), whole))
                 }
             }
         }
@@ -366,6 +370,7 @@ pub fn promote(from: &Ontology, from_id: &str, to: &Target, spaces_root: &Path, 
     } else {
         None
     };
+    let lands = Some([rows, lands].into_iter().flatten().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
     p.promote = Some(Origin { space: from_id.to_string(), file, kind: kind.to_string(), name, decision: decision.map(str::to_string), for_, lands });
     proposals::save(to.dir, &p)?;
     // a file under `private/` is never on a branch: a branch is part of the history

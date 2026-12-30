@@ -66,6 +66,8 @@ pub struct Around {
     pub internal: Option<HashSet<String>>,
     /// Check B is not run (`learn_schema`'s draft: what it adds is new).
     pub no_fields: bool,
+    /// What the same caller may be told to do next (0.4.38, `advice::steps`); `None` for a customer key.
+    pub advice: Option<crate::advice::Around>,
 }
 
 impl Around {

@@ -133,15 +133,7 @@ pub fn drop_space(ws: &Ws, who: &Who, id: &str) -> Result<String, String> {
     if !r.makes(id) {
         return Err(format!("{} is not a space made on your branch", id));
     }
-    let groups: Vec<String> = r.moves.iter().filter(|m| m.to == id || m.from == id).map(|m| m.id.clone()).fold(Vec::new(), |mut v, g| {
-        if !v.contains(&g) {
-            v.push(g);
-        }
-        v
-    });
-    for g in groups {
-        moves::undo(ws, who, &g)?;
-    }
+    super::undo::undo_around(ws, who, &r, id)?;
     if ws.listed() {
         ws.save(|| {
             crate::bucket::relist(ws.root, id, |l| {
@@ -307,17 +299,7 @@ pub fn choose(ws: &Ws, who: &Who, from: &str, kind: &str, name: &str, choice: &s
     let key = (kind.to_string(), name.to_string());
     // an earlier choice that moved it: taken back out of `into` first, one save
     if let Some(earlier) = s.move_id.clone() {
-        let save = r.moves.iter().find(|x| x.id == earlier).map(|x| x.in_save.clone()).unwrap_or_default();
-        if !save.is_empty() {
-            ws.save(|| {
-                let (_, repo) = ws.repo_of(&into)?;
-                let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
-                if crate::mine::saves(&repo, &d)?.iter().any(|x| x.id == save && x.live()) {
-                    crate::mine::take_out(&repo, &d, &save, who.by)?;
-                }
-                Ok(())
-            })?;
-        }
+        super::undo::take_out(ws, who, &r, std::slice::from_ref(&earlier))?;
         ws.record(who.draft, who.person, |r| {
             r.moves.retain(|x| x.id != earlier);
             r.pointed.retain(|p| p.move_id != earlier);
@@ -391,62 +373,4 @@ pub fn people(ws: &Ws, who: &Who, from: &str, yes: bool) -> Result<String, Strin
         Ok((m.people.clone(), m.into.clone()))
     })?;
     Ok(if yes { format!("At Publish, {} get{} the same role in {} as in {}", names.join(", "), if names.len() == 1 { "s" } else { "" }, into, from) } else { format!("{} won't be added to {}", names.join(", "), into) })
-}
-
-/// Undo a merge: what it moved is taken out of `into` on the branch, and the merge is gone from the record.
-pub fn undo_merge(ws: &Ws, who: &Who, from: &str) -> Result<String, String> {
-    busy(ws, who.draft)?;
-    let Some((r, _)) = load(ws.records, who.draft)? else { return Err("your branch merges no space".into()) };
-    let Some(m) = r.merges.iter().find(|m| m.from == from).cloned() else { return Err(format!("your branch doesn't merge {}", from)) };
-    let mut saves: Vec<String> = Vec::new();
-    for x in r.moves.iter().filter(|x| x.merge && x.from == from && !x.in_save.is_empty()) {
-        if !saves.contains(&x.in_save) {
-            saves.push(x.in_save.clone());
-        }
-    }
-    // the latest first, so none needs another taken out before it; one save each
-    for save in saves.iter().rev() {
-        ws.save(|| {
-            let (_, repo) = ws.repo_of(&m.into)?;
-            let Some(d) = crate::branch::draft(&repo, who.draft)? else { return Ok(()) };
-            if crate::mine::saves(&repo, &d)?.iter().any(|s| s.id == *save && s.live()) {
-                crate::mine::take_out(&repo, &d, save, who.by)?;
-            }
-            Ok(())
-        })?;
-    }
-    let ids: Vec<String> = r.moves.iter().filter(|x| x.merge && x.from == from).map(|x| x.id.clone()).collect();
-    ws.record(who.draft, who.person, |r| {
-        r.merges.retain(|x| x.from != from);
-        r.moves.retain(|x| !(x.merge && x.from == from));
-        r.pointed.retain(|p| !ids.contains(&p.move_id));
-        Ok(())
-    })?;
-    Ok(format!("Undid the merge of {} into {}", from, m.into))
-}
-
-/// Undo every change of structure on `who`'s branch: each move and merge undone, each space made on it taken away.
-pub fn discard(ws: &Ws, who: &Who) -> Result<String, String> {
-    busy(ws, who.draft)?;
-    let Some((r, _)) = load(ws.records, who.draft)? else { return Ok("Your branch changes no space's structure".into()) };
-    for m in &r.merges {
-        undo_merge(ws, who, &m.from)?;
-    }
-    let mut groups: Vec<String> = Vec::new();
-    for m in r.moves.iter().filter(|m| !m.merge).rev() {
-        if !groups.contains(&m.id) {
-            groups.push(m.id.clone());
-        }
-    }
-    for g in &groups {
-        moves::undo(ws, who, g)?;
-    }
-    for s in r.spaces.iter().filter(|s| !s.live) {
-        drop_space(ws, who, &s.id)?;
-    }
-    ws.save(|| match load(ws.records, who.draft)? {
-        Some((_, v)) => ws.records.remove(&super::name_of(who.draft), &v).map_err(|e| e.to_string()),
-        None => Ok(()),
-    })?;
-    Ok(format!("Undid your branch's changes of structure: {}, {}, {}", count(groups.len(), "move"), count(r.merges.len(), "merge"), count(r.spaces.iter().filter(|s| !s.live).count(), "new space")))
 }

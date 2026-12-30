@@ -775,16 +775,16 @@ fn tools_core_leaves_the_examples_out_without_no_examples() {
     assert!(text.ends_with("If a definition is marked proposed or UNVERIFIED, say so before you rely on it.") && text.contains("Tools default to it.") && !text.contains("shipped") && !text.contains('@'), "{}", text);
     let list = serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap();
     assert!(list.len() <= 3000, "tools/list is {} characters", list.len());
-    // --examples: today's enum and sentence
+    // --examples: today's sentence, and `space`
     let (text, tools) = offered(&dir, &["--tools", "core", "--examples"]);
-    let ids = tools[0]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap();
-    assert!(ids.len() > 5 && ids.iter().any(|i| i == "@supply-chain"), "{:?}", ids);
+    let says = |t: &serde_json::Value| t["inputSchema"]["properties"]["space"]["description"].as_str().unwrap_or("").to_string();
+    assert!(says(&tools[0]).matches('@').count() > 4 && says(&tools[0]).contains("@supply-chain"), "{:?}", tools[0]);
     assert!(text.contains("shipped examples. Tools default to it; pass `space` to look at a shipped example (ids start with @)."), "{}", text);
     assert!(serde_json::to_string(&serde_json::json!({ "tools": tools })).unwrap().len() > list.len() + 1000);
     // stable keeps the examples, and the `spaces` tool
     let (text, tools) = offered(&dir, &["--tools", "stable"]);
     assert_eq!(tools[0]["name"], "spaces");
-    assert!(tools[1]["inputSchema"]["properties"]["space"]["enum"].as_array().unwrap().iter().any(|i| i == "@supply-chain"));
+    assert!(says(&tools[1]).contains("Shipped examples start with @"), "{:?}", tools[1]);
     assert!(text.contains("shipped example"), "{}", text);
     // hidden, not refused: a core call naming an example by hand is answered
     let r = run(&dir, &["--tools", "core"], &[serde_json::from_str(INIT).unwrap(), call(2, "summary", serde_json::json!({ "space": "@supply-chain", "max_words": 60 }))]);
@@ -966,8 +966,8 @@ fn core_on_two_spaces_takes_space_and_sends_no_spaces_tool() {
     assert_eq!(names_of(&tools), ["summary", "where_is", "constraints_for", "validate", "propose_patch"]);
     for t in &tools {
         let space = &t["inputSchema"]["properties"]["space"];
-        assert!(space["enum"].as_array().is_some_and(|ids| ids.len() > 1), "{} takes `space`: {}", t["name"], t);
-        assert!(space["description"].as_str().unwrap().starts_with("Which space: one of "), "{}", space);
+        assert!(space.is_object() && space.get("enum").is_none(), "{} takes `space`: {}", t["name"], t);
+        assert!(space["description"].as_str().unwrap().starts_with("Which space"), "{}", space);
     }
     let _ = fs::remove_dir_all(&dir);
 }

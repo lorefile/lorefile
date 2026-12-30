@@ -361,6 +361,12 @@ impl Draft {
         self.files.iter().filter_map(|(f, t)| t.clone().map(|t| (f.clone(), t))).collect()
     }
 
+    /// `pending`, with every file the branch deleted as an empty text, so an edit planned on top of it doesn't find main's
+    /// again (0.4.38 reviews: a correction asked for an entity another save had moved away).
+    pub fn planned(&self) -> HashMap<String, String> {
+        self.files.iter().map(|(f, t)| (f.clone(), t.clone().unwrap_or_default())).collect()
+    }
+
     pub fn behind(&self) -> bool {
         self.base != self.head
     }
@@ -834,7 +840,13 @@ pub fn lanes(repo: &Repo, commits: &[Json], proposals: &[crate::proposals::Propo
     let step = |e: &history::Entry| -> Json {
         let (files, n) = rel(&e.files);
         let said = without_count(e.subject.strip_prefix("An agent learned: ").unwrap_or(&e.subject));
-        json!({ "hash": e.id, "short": e.short, "author": e.author, "who": who_words(&e.author), "at": e.at, "message": said, "files": files, "files_total": n })
+        let mut j = json!({ "hash": e.id, "short": e.short, "author": e.author, "who": who_words(&e.author), "at": e.at, "message": said, "files": files, "files_total": n });
+        // the save's own title (0.4.36), which heads its step (0.4.38)
+        let title = crate::mine::Said::read(&e.body).title;
+        if !title.is_empty() {
+            j["title"] = json!(title);
+        }
+        j
     };
     // a lane's own changes between where it started and its tip, newest first, and how many there are
     let steps = |base: &str, tip: &str| -> Result<(Vec<Json>, usize), String> {

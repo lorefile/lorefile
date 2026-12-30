@@ -164,7 +164,7 @@ pub(super) fn card_words(m: &Ontology, a: &Ontology, c: &Json, gained: &[(String
     }
     let rows = c["rows_written"].as_u64().unwrap_or(0) as usize;
     if rows > 0 && became + dropped + asked + new_q + decisions == 0 {
-        out.push(format!("{} written", plural(rows, "row")));
+        out.push(c["rows_say"].as_str().map(str::to_string).unwrap_or_else(|| format!("{} added", plural(rows, "row"))));
     }
     for d in c["diffs"].as_array().into_iter().flatten() {
         let after = d["after"].as_str().unwrap_or("");

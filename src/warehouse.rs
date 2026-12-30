@@ -431,18 +431,11 @@ pub fn parse(args: &Json) -> Result<SchemaInput, String> {
 
 /// The kind as a person says it: `bigquery` → BigQuery.
 pub fn kind_words(kind: &str) -> String {
-    match kind.to_ascii_lowercase().as_str() {
-        "bigquery" => "BigQuery".into(),
-        "snowflake" => "Snowflake".into(),
-        "postgres" | "postgresql" => "Postgres".into(),
-        "mysql" => "MySQL".into(),
-        "redshift" => "Redshift".into(),
-        "databricks" => "Databricks".into(),
-        "duckdb" => "DuckDB".into(),
-        "sqlserver" | "mssql" => "SQL Server".into(),
-        other => {
-            let mut c = other.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_else(|| "the warehouse".into())
+    match crate::source_notes::system_name(kind) {
+        Some(name) => name.to_string(),
+        None => {
+            let low = kind.to_ascii_lowercase();
+            if low.is_empty() { "the warehouse".into() } else { crate::changelist::capital(&low) }
         }
     }
 }

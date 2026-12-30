@@ -54,6 +54,18 @@ pub struct Queued {
     /// What the shapes its kinds build on say, and the rules elsewhere about the fields it writes about (0.4.35,
     /// `clash::check`): said in the answer, never warned.
     pub clash: crate::clash::Said,
+    /// What it changes as a list, and what to do next (0.4.38), as every save's answer has them.
+    pub changelist: Json,
+    pub next_steps: Vec<Json>,
+}
+
+impl Queued {
+    /// The title its maker gave it heads its list.
+    pub fn titled(&mut self, title: &str) {
+        if !title.trim().is_empty() && self.changelist.is_object() {
+            self.changelist["title"] = json!(title.trim());
+        }
+    }
 }
 
 /// The size limits, in words, before anything is read further: at most `MAX_FILES` files and
@@ -173,7 +185,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let mut files = files;
     let mut raised = None;
     let (after_ont, after) = edit::compile_import_raised(root, &mut files, &mut raised).map_err(|e| format!("{:#}", e))?;
-    let had = |d: &validate::Diag| before.diags.iter().any(|b| b.level == Level::Error && b.code == d.code && b.message == d.message);
+    let had = |d: &validate::Diag| before.diags.iter().any(|b| b.level == Level::Error && crate::validate::same(b, d));
     let new_errors: Vec<&validate::Diag> = after.errors().into_iter().filter(|d| !had(d)).collect();
     if !new_errors.is_empty() {
         let lines = crate::sheets::error_lines(&new_errors, &files);
@@ -181,7 +193,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
         return Err(format!("the space with these {} files does not compile, so nothing was queued ({} new error{}):\n{}{}", files.len(), new_errors.len(), if new_errors.len() == 1 { "" } else { "s" }, lines.join("\n"), more));
     }
     let rels: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
-    let existed = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message && b.file == d.file);
+    let existed = |d: &validate::Diag| before.diags.iter().any(|b| crate::validate::same(b, d) && b.file == d.file);
     let diagnostics: Vec<validate::Diag> = after.diags.iter().filter(|d| !existed(d)).cloned().collect();
     let warnings = diagnostics.iter().filter(|d| d.level == Level::Warning).count();
     let counted = change_words(&ont.stats(), &after_ont.stats());
@@ -211,6 +223,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let held = crate::mcp::Server::held_for(&after_ont, hide);
     let stops_more = crate::review::stops_more(ont, &after_ont, &whole, crate::review::StopsFor { takes: crate::review::Takes::Accepted, hide: held.as_ref(), page: false });
     let clash = crate::mcp::Server::clash_of(ont, &after_ont, &files, held.as_ref(), around);
+    let (changelist, next_steps) = crate::mcp::Server::list_and_steps(ont, &after_ont, &whole, &after.diags, held.as_ref(), around);
     // its counts the review's way, for Needs you (0.4.14): the review counts this same list
     let tally = crate::review::tally(&whole);
     let mut p = proposals::store_many(root, &parts, reason, via, &out, &summary, |p| {
@@ -235,7 +248,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     let warnings = warnings + asked.len();
     added.extend(asked);
     // already there, in what it sends, and still there: kept apart from what it adds (0.4.15)
-    let was = |d: &validate::Diag| before.diags.iter().any(|b| b.code == d.code && b.message == d.message);
+    let was = |d: &validate::Diag| before.diags.iter().any(|b| crate::validate::same(b, d));
     let listed = |d: &validate::Diag| out.diagnostics.iter().any(|x| x.code == d.code && x.message == d.message);
     let touched = edit::Touched::Files(rels.clone());
     let mut still_open: Vec<validate::Diag> = after.diags.iter().filter(|d| d.level == Level::Warning && validate::agent_fixes(d) && was(d) && !listed(d) && touched.has(d)).cloned().collect();
@@ -243,7 +256,7 @@ pub fn queue_within(ont: &Ontology, before: &Report, spaces_root: &Path, files: 
     // the same kind in what it didn't touch, said in one line
     let elsewhere: Vec<validate::Diag> = validate::open_in_model(ont).into_iter().filter(|d| !touched.has(d)).collect();
     let fixes = out.fixes.clone();
-    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more, clash })
+    Ok(Queued { proposal: p, files: rels.len(), warnings, added, still_open, elsewhere, fixes, stats: after_ont.stats(), summary, format: raised.map(|r| r.words), resent: false, stops_more, clash, changelist, next_steps })
 }
 
 /// `propose_bundle`'s answer: what was queued, where, and what a person does next.
@@ -292,6 +305,14 @@ pub fn answer(q: &Queued, review: Option<String>, edit: edit::EditConfig) -> Jso
     }
     // what it may contradict (0.4.35, experimental): only when there is any
     q.clash.put(&mut j);
+    // what it changes as a list, and what to do next (0.4.38, experimental)
+    if !q.changelist.is_null() {
+        j["changelist"] = crate::changelist::with_to_fix(&q.changelist, q.added.iter());
+        j["show_user"] = json!(crate::changelist::markdown(&j["changelist"]));
+    }
+    if !q.next_steps.is_empty() {
+        j["next_steps"] = json!(q.next_steps);
+    }
     // the warnings it adds, in words (0.4.14): a count alone told an agent nothing to fix
     if !q.added.is_empty() {
         j["diagnostics"] = json!(q.added.iter().take(SHOWN_WARNINGS).map(edit::with_fix).collect::<Vec<_>>());

@@ -145,6 +145,7 @@
 
 #[cfg(feature = "serve")]
 mod access;
+mod advice;
 mod answer;
 mod api;
 pub use api::*;
@@ -155,6 +156,7 @@ mod branch;
 mod bucket;
 mod bundle;
 mod card;
+mod changelist;
 mod clash;
 mod compose;
 mod data;
@@ -222,6 +224,7 @@ mod serve;
 mod signin;
 mod sheets;
 mod site;
+mod source_notes;
 mod sources;
 mod spaces;
 #[cfg(test)]

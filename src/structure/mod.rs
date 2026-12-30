@@ -9,6 +9,7 @@
 //! - `moves`: a move, its stub and its pointers, committed on both branches.
 //! - `publish`: the five steps, the "publish in progress" record, and finishing one somebody began.
 //! - `update`: Update my branch, following moves.
+//! - `undo`: a move, a merge or all of it taken back, in every space or in none.
 //! - `card`: the one review card for the whole branch.
 //!
 //! Who opens a space on a branch is said by [`hidden`], which every list and route asks through `Reach`.
@@ -19,6 +20,7 @@ pub mod publish;
 pub mod records;
 pub mod shape;
 pub mod suggest;
+pub mod undo;
 pub mod update;
 #[cfg(test)]
 mod tests;

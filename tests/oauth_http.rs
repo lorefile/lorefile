@@ -505,13 +505,18 @@ fn the_whole_flow_register_approve_token_tools_refresh_revoke() {
     let (access, rt1) = (j["access_token"].as_str().unwrap().to_string(), j["refresh_token"].as_str().unwrap().to_string());
     assert!(access.starts_with("lfa_") && rt1.starts_with("lfr_"));
 
-    // initialize and tools/list give the same bytes as with the agent token
+    // initialize and tools/list give the same as with the agent token
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}});
     for msg in [&init, &tools_list()] {
         let with_oauth = mcp(port, OTTER, "/mcp", &access, msg);
         let with_agent = mcp(port, OTTER, "/mcp", AGENT, msg);
         assert_eq!(with_oauth.status, 200, "{}", with_oauth.body);
-        assert_eq!(with_oauth.body, with_agent.body, "the same answer either way");
+        // but for `describe`'s `yaml`, which a connection is refused, so it isn't offered one (0.4.38)
+        let (oauth, mut agent) = (with_oauth.json(), with_agent.json());
+        for t in agent.pointer_mut("/result/tools").and_then(|t| t.as_array_mut()).into_iter().flatten() {
+            t["inputSchema"]["properties"].as_object_mut().map(|p| p.remove("yaml"));
+        }
+        assert_eq!(oauth, agent, "the same answer either way");
     }
     // the login token is the page's password: /mcp refuses it, and says which token agents use
     let r = mcp(port, OTTER, "/mcp", TOKEN, &tools_list());
@@ -1606,8 +1611,8 @@ fn the_allow_page_ticks_two_of_five_spaces_and_the_connection_reaches_those_two(
     let list = |access: &str, path: &str| mcp(port, OTTER, path, access, &tools_list());
     let r = list(&access, "/mcp");
     assert_eq!(r.status, 200, "{}", r.body);
-    let enums: Vec<Json> = r.json()["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["inputSchema"]["properties"]["space"]["enum"].as_array().map(|e| json!(e))).collect();
-    assert!(!enums.is_empty() && enums.iter().all(|e| *e == json!(["acme-blog", "acme-shop"])), "{}", r.body);
+    let says: Vec<String> = r.json()["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["inputSchema"]["properties"]["space"]["description"].as_str().map(str::to_string)).collect();
+    assert!(!says.is_empty() && says.iter().all(|s| s.contains("one of acme-blog, acme-shop.")), "{}", r.body);
     // one of its spaces by address works; a third is the guest's 404, as a space that isn't there
     assert_eq!(list(&access, "/s/acme-shop/mcp").status, 200);
     for other in ["bolt-gym", "nowhere"] {

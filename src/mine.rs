@@ -380,7 +380,7 @@ pub(crate) fn lay(now: Option<&str>, from: Option<&str>, to: Option<&str>, file:
     if now == from {
         return Ok(to.map(str::to_string));
     }
-    if now == to {
+    if now == to || from == to {
         return Ok(now.map(str::to_string));
     }
     match (now, from, to) {
@@ -399,6 +399,12 @@ fn moved(repo: &Repo, tip: &str, s: &Save, forward: bool) -> Result<Vec<(String,
         lay_step(repo, st, forward, &mut texts)?;
     }
     Ok(s.files.iter().map(|f| (f.clone(), texts.get(f).cloned().flatten())).collect())
+}
+
+/// The texts of a save's files with that save taken off the branch, for a correction that sends the whole of it again
+/// (0.4.38). `Err` names the files a later save changed in the same lines.
+pub fn without(repo: &Repo, d: &Draft, s: &Save) -> Result<Vec<(String, Option<String>)>, String> {
+    moved(repo, &d.tip, s, false)
 }
 
 /// One commit's change laid on these texts (`forward`), or taken off them. `Err` names the files that clash.
@@ -455,8 +461,12 @@ pub fn take_out(repo: &Repo, d: &Draft, id: &str, by: &str) -> Result<String, St
             many => format!("Saves {} need save {} ({}): take them out first, or leave it.", many.iter().map(|x| x.n.to_string()).collect::<Vec<_>>().join(" and "), s.n, why),
         });
     }
-    let message = format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, std::slice::from_ref(&s.id)));
-    commit_on(repo, d, &files, by, &message)
+    commit_on(repo, d, &files, by, &taken_out(s))
+}
+
+/// The message of the commit that takes a save out.
+pub(crate) fn taken_out(s: &Save) -> String {
+    format!("Take out: {}\n\n{}", s.summary, trailer(TAKES_OUT, std::slice::from_ref(&s.id)))
 }
 
 /// Bring back a save that was taken out: the revert of its revert.
@@ -645,29 +655,49 @@ pub fn publish_some(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: 
         Err(f) => return crate::edit::Outcome::refuse(&f, format!("{} changed on {} in the same lines as these saves since the branch began: press Update my branch, then publish again.", f, repo.main)),
     };
     let ids: Vec<String> = chosen.iter().map(|s| s.id.clone()).collect();
-    let via = if chosen.iter().all(|s| s.via == chosen[0].via) { chosen[0].via.clone() } else { author.to_string() };
-    let body = said_of(&chosen, loaded);
+    join_main(root, cfg, repo, d, &chosen, &files, before, by, author, loaded, line, &|now, words| {
+        // first, said on the branch: which saves joined main, whatever lining it up says after
+        commit_on(repo, now, &[], by, &format!("Joined {}: {}\n\n{}", repo.main, words, trailer(PUBLISHED, &ids)))?;
+        // then what is left, read again: a save that came in meanwhile is never thrown away
+        let Some(now) = branch::draft(repo, &now.id)? else { return Ok(()) };
+        let left = saves(repo, &now)?.iter().filter(|s| s.live()).count();
+        if left == 0 { branch::discard(repo, &now) } else { branch::update(repo, &now, by).map(|_| ()) }
+    })
+}
+
+/// Part of a branch joins main by what it writes, not by its saves (0.4.38, a space that gains and loses in one change of
+/// spaces): `files` go to main, and the branch goes on from there with `rest`, its own texts. `whole`: the saves nothing
+/// is left of on the branch; `named`: those its commit names.
+#[allow(clippy::too_many_arguments)] // as `publish_some`
+pub fn publish_texts(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: &Repo, d: &Draft, files: &[(String, Option<String>)], rest: &[(String, Option<String>)], named: &[&Save], whole: &[String], before: &crate::validate::Report, by: &str, loaded: &crate::ontology::Ontology, line: &str) -> crate::edit::Outcome {
+    join_main(root, cfg, repo, d, named, files, before, by, by, loaded, line, &|now, _| {
+        if now.tip != d.tip {
+            return Err("your branch changed while this was done".into());
+        }
+        // its own texts as they are, and its grades as Update my branch lines them up
+        let mut grades = now.clone();
+        grades.files.retain(|(f, _)| crate::edit::is_trust_file(f));
+        let mut all = branch::lined_up(repo, &grades)?.files;
+        all.extend(rest.iter().cloned());
+        let said = if whole.is_empty() { String::new() } else { format!("\n\n{}", trailer(PUBLISHED, whole)) };
+        let c = repo.commit(&now.head, &[&now.tip, &now.head], &all, by, None, &format!("Update the branch with {}{}", repo.main, said))?;
+        repo.set(&now.refname, &c, Some(&now.tip))
+    })
+}
+
+/// `files` written to main through the save gate as one commit that names `chosen`, then `then`: what the branch is after.
+#[allow(clippy::too_many_arguments)] // as `publish_some`
+fn join_main(root: &std::path::Path, cfg: crate::edit::EditConfig, repo: &Repo, d: &Draft, chosen: &[&Save], files: &[(String, Option<String>)], before: &crate::validate::Report, by: &str, author: &str, loaded: &crate::ontology::Ontology, line: &str, then: &dyn Fn(&Draft, &str) -> Result<(), String>) -> crate::edit::Outcome {
+    let via = chosen.first().map(|s| s.via.clone()).filter(|v| chosen.iter().all(|s| s.via == *v)).unwrap_or_else(|| author.to_string());
+    let body = said_of(chosen, loaded);
     let note = crate::edit::Note { via: &via, summary: line, reason: &body, accepted_by: Some(by), loaded: Some(loaded), ..Default::default() };
     let n = chosen.len();
     let words = format!("{} save{}", n, if n == 1 { "" } else { "s" });
-    let mut out = crate::edit::apply_files(root, cfg, before, &files, &note, Some(("publish", &words)));
+    let mut out = crate::edit::apply_files(root, cfg, before, files, &note, Some(("publish", &words)));
     if !out.written {
         return out;
     }
-    let id = repo.id_of(&d.branch);
-    // first, said on the branch: which saves joined main, whatever lining it up says after
-    let said = branch::draft(repo, &id).and_then(|now| match now {
-        Some(now) => commit_on(repo, &now, &[], by, &format!("Joined {}: {}\n\n{}", repo.main, words, trailer(PUBLISHED, &ids))).map(|_| ()),
-        None => Ok(()),
-    });
-    // then what is left, read again: a save that came in meanwhile is never thrown away
-    let lined = said.and_then(|_| branch::draft(repo, &id)).and_then(|now| match now {
-        Some(now) => {
-            let left = saves(repo, &now)?.iter().filter(|s| s.live()).count();
-            if left == 0 { branch::discard(repo, &now) } else { branch::update(repo, &now, by).map(|_| ()) }
-        }
-        None => Ok(()),
-    });
+    let lined = branch::draft(repo, &repo.id_of(&d.branch)).and_then(|now| now.map_or(Ok(()), |now| then(&now, &words)));
     if let Err(e) = lined {
         out.git_error = Some(format!("{} joined main; the rest of the branch could not be lined up with it ({}): its person presses Update my branch", words, e));
     }
@@ -940,10 +970,50 @@ const SAVE_CHANGES: usize = 50;
 pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &[Save], id: &str, bases: bool) -> Result<Json, String> {
     let s = all.iter().find(|s| s.id == id).ok_or_else(|| format!("There is no save {} on this branch.", id))?;
     let ((b, _), (a, report)) = save_pair(main, repo, d, s, bases)?;
+    let mut j = changes_between(&b, &a, &report, if s.title.is_empty() { None } else { Some(&s.title) });
+    j["id"] = json!(s.id);
+    j["n"] = json!(s.n);
+    Ok(j)
+}
+
+/// The whole branch as one change (0.4.38, "All changes"): main against main with every save that is live on it, once per
+/// definition, as it ends up. A save taken out or published already is no part of it. `bases` as in `save_changes`.
+pub fn all_changes(main: &std::sync::Arc<crate::spaces::Loaded>, d: &Draft, all: &[Save], bases: bool) -> Result<Json, String> {
+    let (v, _) = view_with(main, d, all, bases)?;
+    let mut j = changes_between(&main.ont, &v.ont, &v.report, None);
+    j["saves"] = json!(unpublished(all));
+    j["corrected"] = json!(all.iter().filter(|s| s.live()).map(|s| s.corrected.len()).sum::<usize>());
+    j["warnings_after"] = json!(v.report.diags.iter().filter(|x| x.level == crate::validate::Level::Warning).count());
+    Ok(j)
+}
+
+/// The files of the whole branch, each once (0.4.38): every live save laid on main in order, as Publish writes them, its
+/// first `max` by path. When main changed the same lines since, the branch as it stands against where it began.
+pub fn all_files(repo: &Repo, d: &Draft, all: &[Save], max: usize) -> Result<(Vec<FileChange>, FilesOn, usize), String> {
+    let live: Vec<&Save> = all.iter().filter(|s| s.live()).collect();
+    let mut files: Vec<String> = live.iter().flat_map(|s| s.files.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    let head = repo.head()?;
+    let (mut before, mut after, on) = match laid_on_main(repo, &live) {
+        Ok(texts) => (repo.read(&head, &files)?, texts.into_iter().collect::<HashMap<_, _>>(), FilesOn::Main),
+        Err(e) if crate::edit::is_silent(&e) => return Err(e),
+        Err(_) => (repo.read(&d.base, &files)?, repo.read(&d.tip, &files)?, FilesOn::MainMoved),
+    };
+    // a file two saves changed and changed back is no change
+    files.retain(|f| before.get(f) != after.get(f));
+    let more = files.len().saturating_sub(max);
+    files.truncate(max);
+    Ok((files.into_iter().map(|file| FileChange { before: before.remove(&file).flatten(), after: after.remove(&file).flatten(), file }).collect(), on, more))
+}
+
+/// What changes between two states of a space, for the page: what changes a shared shape first and whole, the rest as one
+/// line each, and all of it as the list a person reads (`changelist`).
+fn changes_between(b: &crate::ontology::Ontology, a: &crate::ontology::Ontology, report: &crate::validate::Report, title: Option<&str>) -> Json {
+    let changes = crate::review::compare_whole(b, a);
+    let list = crate::changelist::of(b, a, &changes, title, None, crate::changelist::PAGE);
     let (shared_a, shared_b) = (a.shared_all(), b.shared_all());
     let w197: HashMap<String, String> = report.diags.iter().filter(|x| x.code == "W197").filter_map(|x| x.subject.as_ref().map(|s| (s.name.clone(), x.message.clone()))).collect();
     let (mut shared, mut rest) = (Vec::new(), Vec::new());
-    for mut c in crate::review::compare_whole(&b, &a) {
+    for mut c in changes {
         let name = c["name"].as_str().unwrap_or("").to_string();
         if c["kind"] == "entity" && (shared_a.contains_key(&name) || shared_b.contains_key(&name)) {
             if let Some(m) = w197.get(&name) {
@@ -959,7 +1029,7 @@ pub fn save_changes(main: &crate::spaces::Loaded, repo: &Repo, d: &Draft, all: &
     let (ns, nr) = (shared.len(), rest.len());
     shared.truncate(SAVE_CHANGES);
     rest.truncate(SAVE_CHANGES);
-    Ok(json!({ "id": s.id, "n": s.n, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) }))
+    json!({ "changelist": list, "shared": shared, "shared_more": ns.saturating_sub(SAVE_CHANGES), "rest": rest, "rest_more": nr.saturating_sub(SAVE_CHANGES) })
 }
 
 /// A space compiled, and its check.

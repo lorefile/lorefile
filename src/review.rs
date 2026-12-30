@@ -22,8 +22,10 @@ use std::path::Path;
 
 pub mod big;
 pub mod picture;
+mod parts;
 mod whole;
 
+pub(crate) use parts::left_out;
 pub use whole::{compare_whole, lets_through, save_words, stops_more, StopsFor, Takes};
 
 // ---------------------------------------------------------------------------
@@ -922,8 +924,9 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     }
     // rows written into it (`instances:`): data inside this change, named beside it, never counted as changes (0.4.14)
     let rows = rows_written(Some(b), t);
+    let rows_say = rows_words(Some(b), t);
     if rows > 0 {
-        said.push(format!("{} written", plural(rows, "row")));
+        said.push(rows_say.clone());
     }
     if said.is_empty() && fields.is_empty() && diffs.is_empty() {
         said.push(UNLISTED.into());
@@ -931,6 +934,7 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
     let mut j = json!({ "kind": "entity", "op": "change", "name": t.name, "label": label(&t.name), "fields": fields, "diffs": diffs, "summary": said.join(", "), "structural": structural });
     if rows > 0 {
         j["rows_written"] = json!(rows);
+        j["rows_say"] = json!(rows_say);
     }
     if !kind_said.is_empty() {
         j["sentence"] = json!(kind_said.join("; "));
@@ -943,6 +947,18 @@ fn entity_change(before: &Ontology, after: &Ontology, b: &TypeDef, t: &TypeDef) 
 /// row known by its key fields' values (by its place when it has no key). What Needs you and the review call
 /// "rows": data written inside an entity, said beside it and never counted as a change of its own (0.4.14).
 pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
+    rows_differ(before, after).iter().sum()
+}
+
+/// The same in words: "1 row added, 2 rows changed, 1 row taken out". A row written over another reads as one that was there
+/// (0.4.38 reviews: it read as a new one).
+fn rows_words(before: Option<&TypeDef>, after: &TypeDef) -> String {
+    let n = rows_differ(before, after);
+    ["added", "changed", "taken out"].iter().zip(n).filter(|(_, n)| *n > 0).map(|(w, n)| format!("{} {}", plural(n, "row"), w)).collect::<Vec<_>>().join(", ")
+}
+
+/// How many rows are new, changed and gone.
+fn rows_differ(before: Option<&TypeDef>, after: &TypeDef) -> [usize; 3] {
     let keys = after.key_properties();
     let named = |rows: &[indexmap::IndexMap<String, serde_yaml::Value>]| -> HashMap<String, String> {
         rows.iter()
@@ -955,7 +971,8 @@ pub fn rows_written(before: Option<&TypeDef>, after: &TypeDef) -> usize {
     };
     let a = named(&after.instances);
     let b = before.map(|b| named(&b.instances)).unwrap_or_default();
-    a.iter().filter(|(k, v)| b.get(*k) != Some(*v)).count() + b.keys().filter(|k| !a.contains_key(*k)).count()
+    let new = a.keys().filter(|k| !b.contains_key(*k)).count();
+    [new, a.iter().filter(|(k, v)| b.get(*k).is_some_and(|x| x != *v)).count(), b.keys().filter(|k| !a.contains_key(*k)).count()]
 }
 
 /// The counts a card shows (0.4.14): how many of each kind of thing a suggestion adds, changes or removes, in the
@@ -1496,7 +1513,7 @@ fn first_name(message: &str) -> String {
 }
 
 fn is_new(d: &Diag, before: &Report) -> bool {
-    !before.diags.iter().any(|b| b.code == d.code && b.message == d.message)
+    !before.diags.iter().any(|b| crate::validate::same(b, d))
 }
 
 /// What a suggestion does to the warnings the space already had (0.4.19): how many it fixes, how many of
@@ -2406,10 +2423,10 @@ pub fn take_back_state(ont: &Ontology, p: &Proposal, history_on: bool) -> (bool,
 }
 
 /// Every code the validator gives, so an error remembered as text becomes a diagnostic again.
-const CODES: [&str; 145] = [
+const CODES: [&str; 146] = [
     "E000", "E001", "E002", "E003", "E004", "E005", "E006", "E007", "E008", "E009", "E010", "E011", "E012", "E013", "E014", "E015", "E016", "E017", "E018", "E019", "E020", "E021", "E022", "E023", "E024", "E025", "E026", "E027", "E028", "E029", "E030", "E031", "E032", "E033", "E034", "E035",
     "E036", "E037", "E038", "E039", "E040", "E041", "E042", "E043", "E044", "E045", "E046", "E047",
-    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185", "W186", "W187", "W188", "W189", "W190", "W191", "W192", "W193", "W194", "W195", "W196", "W197", "W198",
+    "W101", "W102", "W103", "W104", "W105", "W106", "W107", "W108", "W109", "W111", "W112", "W113", "W114", "W115", "W116", "W117", "W118", "W119", "W120", "W121", "W122", "W123", "W124", "W125", "W126", "W127", "W128", "W129", "W130", "W131", "W132", "W133", "W134", "W135", "W136", "W137", "W138", "W139", "W140", "W141", "W142", "W143", "W144", "W145", "W146", "W147", "W148", "W149", "W150", "W151", "W152", "W153", "W154", "W155", "W156", "W157", "W158", "W159", "W160", "W161", "W162", "W163", "W164", "W165", "W166", "W167", "W168", "W169", "W170", "W171", "W172", "W173", "W174", "W175", "W176", "W177", "W178", "W179", "W180", "W181", "W182", "W183", "W184", "W185", "W186", "W187", "W188", "W189", "W190", "W191", "W192", "W193", "W194", "W195", "W196", "W197", "W198", "W199",
 ];
 
 /// Is this one of the codes the validator gives?

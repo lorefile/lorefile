@@ -258,22 +258,27 @@ fn branch_of_base(dir: &Path, files: &mut Vec<(String, String)>) {
 }
 
 thread_local! {
-    /// The space a change is being tried on, and its files as the change leaves them (`as_if`).
-    static AS_IF: std::cell::RefCell<Option<(PathBuf, crate::loader::Overrides)>> = const { std::cell::RefCell::new(None) };
+    /// The spaces a change is being tried on, and the files of each as the change leaves them (`as_if`).
+    static AS_IF: std::cell::RefCell<Vec<(PathBuf, crate::loader::Overrides)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What `f` gives when the space at `root` has these files: a space `f` loads that is built on it reads
 /// them as its base's.
 pub fn as_if<T>(root: &Path, files: &crate::loader::Overrides, f: impl FnOnce() -> T) -> T {
-    struct Back;
+    as_if_all(&[(root.to_path_buf(), files.clone())], f)
+}
+
+/// [`as_if`], of several spaces at once (0.4.38).
+pub fn as_if_all<T>(all: &[(PathBuf, crate::loader::Overrides)], f: impl FnOnce() -> T) -> T {
+    struct Back(Vec<(PathBuf, crate::loader::Overrides)>);
     impl Drop for Back {
         fn drop(&mut self) {
-            AS_IF.with(|a| a.borrow_mut().take());
+            let was = std::mem::take(&mut self.0);
+            AS_IF.with(|a| *a.borrow_mut() = was);
         }
     }
-    let Ok(root) = root.canonicalize() else { return f() };
-    AS_IF.with(|a| *a.borrow_mut() = Some((root, files.clone())));
-    let _back = Back;
+    let now = all.iter().filter_map(|(root, files)| Some((root.canonicalize().ok()?, files.clone()))).collect();
+    let _back = Back(AS_IF.with(|a| a.replace(now)));
     f()
 }
 
@@ -333,7 +338,7 @@ fn used_files(u: &UseSpec, root: &Path) -> Result<(String, Vec<(String, String)>
             branch_of_base(&dir, &mut files);
             AS_IF.with(|a| {
                 let a = a.borrow();
-                let Some((_, over)) = a.as_ref().filter(|(root, _)| dir.canonicalize().is_ok_and(|d| d == *root)) else { return };
+                let Some((_, over)) = dir.canonicalize().ok().and_then(|d| a.iter().find(|(root, _)| d == *root)) else { return };
                 files.retain(|(rel, _)| !over.contains_key(rel));
                 files.extend(over.iter().filter(|(rel, _)| *rel != "trust.yaml" && *rel != "people.yaml").filter_map(|(rel, t)| t.clone().map(|t| (rel.clone(), t))));
                 files.sort_by(|x, y| Path::new(&x.0).cmp(Path::new(&y.0)));

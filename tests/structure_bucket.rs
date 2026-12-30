@@ -180,3 +180,45 @@ fn a_shared_base_split_out_on_a_bucket() {
     assert!(!customer.contains("acme-shapes:entity:Account") && !customer.contains("retired"), "no stub: {}", customer);
     drop((a, c));
 }
+
+/// 0.4.38, item 1 as the hosted app runs it: on a workspace in a bucket, a person's own AI makes a space, keeps the first
+/// answers and saves into it in its next calls. The bucket has all three at once, a second server serves them, and the
+/// page's own list of steps there is the same.
+#[test]
+fn an_ai_makes_a_space_on_a_bucket_and_a_second_server_has_it() {
+    let (b, s, place, a) = acme("st-ai");
+    // Sam, on the team, may edit every space; their Claude is set to suggest, as every connection starts
+    let (st, j) = a.page("/api/team", "Dana", json!({ "name": "Sam", "access": { "every": { "role": "editor" } } }));
+    assert_eq!(st, 200, "{}", j);
+    let link = j["added"]["token"].as_str().unwrap().to_string();
+    let (_, all) = a.raw("GET", &format!("/?token={}", link), "", "");
+    let cookie = all.lines().find_map(|l| l.to_lowercase().starts_with("set-cookie:").then(|| l[11..].split(';').next().unwrap_or("").trim().to_string())).unwrap();
+    let (st, j) = a.http("POST", "/api/tokens", &[("Cookie", cookie.as_str()), ("X-Lorefile", "page")], Some(&json!({ "app": "Claude" })));
+    assert_eq!(st, 200, "{}", j);
+    let claude = j["made"]["token"].as_str().unwrap().to_string();
+    let call = |srv: &Server, tool: &str, args: Json| -> Json {
+        let (st, j) = srv.tool(&claude, tool, args);
+        assert!(st == 200 && j["result"]["isError"] != true, "{}: {} {}", tool, st, j);
+        let t = j["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        serde_json::from_str(&t).unwrap_or_else(|_| json!({ "text": t }))
+    };
+    // (acme keeps a private definition, so in a space on it what an AI saves waits for a person, as it always has: this one
+    // stands alone)
+    let made = call(&a, "make_space", json!({ "name": "client-globex", "description": "Globex's shop.", "builds_on": [] }));
+    assert_eq!(made["made"], "client-globex", "{:#}", made);
+    let kept = call(&a, "propose_patch", json!({ "space": "client-globex", "op": "setup_answers", "answers": { "purpose": "Reporting for Globex" } }));
+    assert_eq!(kept["kept"], "setup_answers", "{:#}", kept);
+    let saved = call(&a, "propose_patch", json!({ "space": "client-globex", "op": "add_source", "connection": "globex_bigquery", "kind": "bigquery", "description": "Globex's warehouse", "reason": "Where their data is" }));
+    assert_eq!(saved["ok"], true, "{:#}", saved);
+    assert!(list(&b).to_string().contains("client-globex"), "{}", list(&b));
+    assert!(workspace_file(&b, "workspace-advice.json").to_string().contains("Reporting for Globex"));
+    let read = call(&a, "list", json!({ "space": "client-globex", "kind": "source" }));
+    assert!(read.to_string().contains("globex_bigquery"), "Sam's Claude reads its own save where it saved it: {}", read);
+    let other = Server::start(&s.join("b"), &place);
+    let spaces = call(&other, "spaces", json!({}));
+    assert!(spaces.to_string().contains("client-globex"), "{}", spaces);
+    let read = call(&other, "list", json!({ "space": "client-globex", "kind": "source" }));
+    assert!(read.to_string().contains("globex_bigquery"), "Sam's Claude reads its own save there: {}", read);
+    let (st, steps) = other.http("GET", "/s/client-globex/api/next-steps", &[("Cookie", cookie.as_str()), ("X-Lorefile", "page")], None);
+    assert!(st == 200 && steps["answered"].to_string().contains("Reporting for Globex"), "{} {}", st, steps);
+}

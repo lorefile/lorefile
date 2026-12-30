@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 /// What an operation plans against: the compiled ontology plus the files a
 /// batch has already changed but not written. A second op on the same file
-/// reads the first op's text, not the disk.
+/// reads the first op's text, not the disk. An empty text is a file that isn't there any more.
 pub struct Workspace<'a> {
     pub ont: &'a Ontology,
     pub pending: &'a HashMap<String, String>,
@@ -25,7 +25,7 @@ pub struct Workspace<'a> {
 
 impl Workspace<'_> {
     fn exists(&self, rel: &str) -> bool {
-        self.pending.contains_key(rel) || crate::store::is_file(&self.ont.root, rel)
+        self.pending.get(rel).map(|t| !t.is_empty()).unwrap_or_else(|| crate::store::is_file(&self.ont.root, rel))
     }
 
     /// A path made up here, as the space spells it (`onename::there`).
@@ -77,6 +77,117 @@ pub fn plan_many(ont: &Ontology, ops: &[Json]) -> Result<BatchPlan, String> {
     plan_many_over(ont, &[], ops)
 }
 
+/// A source's name as an op may carry it, `globex-bigquery`: written as the file's `globex_bigquery`, in `add_source` and in
+/// every op of the same call (or a later one) that names it, so a name a person would type isn't refused for its hyphen
+/// (0.4.38). A name some source already has stays as it is.
+pub fn plain_connections(ont: &Ontology, body: &mut Json) {
+    let plain = |n: &str| n.trim().replace(['-', ' '], "_");
+    let may = |n: &str| n.trim().contains(['-', ' ']) && n.trim().chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '));
+    let mut made: Vec<String> = ont.sources.keys().cloned().collect();
+    let ops: &mut [Json] = match body {
+        Json::Object(o) if o.get("ops").is_some_and(|x| x.is_array()) => o.get_mut("ops").and_then(|x| x.as_array_mut()).map(Vec::as_mut_slice).unwrap_or_default(),
+        one => std::slice::from_mut(one),
+    };
+    for op in ops {
+        let Some(name) = op["connection"].as_str().map(str::to_string) else { continue };
+        let adds = field(op, "op") == "add_source";
+        if may(&name) && !ont.sources.contains_key(name.trim()) && (adds || made.contains(&plain(&name))) {
+            op["connection"] = Json::String(plain(&name));
+        }
+        if adds {
+            made.push(field(op, "connection").to_string());
+        }
+    }
+}
+
+/// An AI's new entity in an area nobody listed yet (0.4.38): the area is added with it, before it, so the space's list of
+/// areas holds it. Only where the space keeps such a list, and never for a name that reads like a listed one written
+/// wrong: W120 asks about that one.
+pub fn list_areas(ont: &Ontology, body: &mut Json) {
+    if ont.manifest.domains.is_empty() {
+        return;
+    }
+    let batch = body.get("ops").is_some_and(|o| o.is_array());
+    let ops: Vec<Json> = if batch { body["ops"].as_array().cloned().unwrap_or_default() } else { vec![body.clone()] };
+    let mut known: Vec<String> = ont.area_names();
+    let mut out: Vec<Json> = Vec::new();
+    let had = ops.len();
+    for op in ops {
+        match field(&op, "op") {
+            "add_area" => known.push(field(&op, "name").to_string()),
+            "add_type" => {
+                let area = [field(&op, "domain"), field(&op, "area")].into_iter().find(|a| !a.is_empty()).unwrap_or("").to_string();
+                let same = known.iter().any(|k| k.eq_ignore_ascii_case(&area));
+                let like = known.iter().any(|k| area.len() > 3 && crate::ontology::edit_distance(&k.to_lowercase(), &area.to_lowercase()) <= 2);
+                if !area.is_empty() && !same && !like && area_path_ok(&area).is_ok() {
+                    out.push(json!({ "op": "add_area", "name": area }));
+                    known.push(area);
+                }
+            }
+            _ => {}
+        }
+        out.push(op);
+    }
+    if out.len() == had || out.len() > 40 {
+        return;
+    }
+    if batch {
+        body["ops"] = Json::Array(out);
+    } else if let (Some(mut op), Some(o)) = (out.pop(), body.as_object_mut()) {
+        // what is said of the save stays beside the ops
+        const BESIDE: [&str; 6] = ["space", "title", "reason", "replaces", "whole", "release"];
+        if let Some(op) = op.as_object_mut() {
+            BESIDE.iter().for_each(|k| {
+                op.remove(*k);
+            });
+        }
+        o.retain(|k, _| BESIDE.contains(&k.as_str()));
+        out.push(op);
+        o.insert("ops".into(), Json::Array(out));
+    }
+}
+
+/// A correction that asks the same question, or records the same decision, again (0.4.38: with the name it is `by` put
+/// right, say): the file with the first one taken out, so it is there once. Only an entry nobody published: `main` is the
+/// space as everyone else reads it. `None` when there is nothing to take out.
+pub fn without_same_entry(ws: &Workspace, main: &Ontology, op: &Json) -> Option<(String, String)> {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', '?', '!']).to_lowercase();
+    let said = |d: &Mapping| d.get(key("statement")).map(crate::ontology::yaml_words).map(|s| plain(&s)).unwrap_or_default();
+    if field(op, "op") != "add_decision" {
+        return None;
+    }
+    let one = match op.get("decided")? {
+        Json::Array(a) if a.len() == 1 => a[0].clone(),
+        d @ Json::Object(_) => d.clone(),
+        _ => return None,
+    };
+    let statement = plain(one["statement"].as_str()?);
+    if statement.is_empty() || crate::decisions::all(main).iter().any(|r| plain(&r.statement) == statement) {
+        return None;
+    }
+    let target = target_canon(ws, decision_target(op, "add_decision").ok()?);
+    let file = target_file(ws, &target).ok()?;
+    let text = ws.read(&file).ok()?;
+    let mut gone = false;
+    let out = edit_holder(&text, &file, &target, &mut |m| {
+        match m.get_mut(key("decided")) {
+            Some(Yaml::Sequence(list)) => {
+                let had = list.len();
+                list.retain(|d| d.as_mapping().is_none_or(|d| said(d) != statement));
+                gone = list.len() < had;
+            }
+            Some(Yaml::Mapping(d)) if said(d) == statement => gone = true,
+            _ => {}
+        }
+        if gone && m.get(key("decided")).is_some_and(|d| d.is_mapping() || d.as_sequence().is_some_and(|l| l.is_empty())) {
+            m.remove(key("decided"));
+        }
+        Ok(())
+    })
+    .ok()?;
+    gone.then_some((file, out))
+}
+
 /// `plan_many` on top of files not written yet (a proposal being accepted with a person's
 /// fixes): the ops read those texts, and the result holds them plus whatever the ops changed.
 pub fn plan_many_over(ont: &Ontology, start: &[(String, String)], ops: &[Json]) -> Result<BatchPlan, String> {
@@ -97,12 +208,9 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
     let mut summaries = Vec::new();
     let mut kinds = Vec::new();
     let mut op_files = Vec::new();
-    let mut current: Option<Ontology> = if start.is_empty() {
-        None
-    } else {
-        let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("{:#}", e))?)
-    };
+    // an empty text is a file that isn't there any more
+    let laid = |pending: &HashMap<String, String>| -> Overrides { pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()).filter(|v| !v.is_empty()))).collect() };
+    let mut current: Option<Ontology> = if start.is_empty() { None } else { Some(edit::compile_many(&ont.root, &laid(&pending)).map_err(|e| format!("{:#}", e))?) };
     // `make_parent` stands for several ops, planned one after another; an area op may write
     // several files at once. Both are worked out when their turn comes, against what came before.
     let mut queue: std::collections::VecDeque<(usize, Json)> = ops.iter().cloned().enumerate().collect();
@@ -136,8 +244,7 @@ pub(crate) fn plan_many_unbounded(ont: &Ontology, start: &[(String, String)], op
             op_files.push(p.file.clone());
         }
         // the next op sees the ontology with everything so far in place
-        let ov: Overrides = pending.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
-        current = Some(edit::compile_many(&ont.root, &ov).map_err(|e| format!("op {}: {:#}", i + 1, e))?);
+        current = Some(edit::compile_many(&ont.root, &laid(&pending)).map_err(|e| format!("op {}: {:#}", i + 1, e))?);
     }
     let files = order.into_iter().map(|f| { let t = pending.remove(&f).unwrap_or_default(); (f, t) }).collect();
     Ok(BatchPlan { files, summaries, kinds, op_files })
@@ -778,12 +885,46 @@ fn check_descriptions(body: &Json) -> Result<(), String> {
     Ok(())
 }
 
+/// A value that is still the blank a next step left for somebody to fill in (0.4.38 reviews): the whole of it is
+/// `<the connection you use>`. An address in angle brackets (`<https://…>`, `<dana@acme.example>`) is one.
+pub(crate) fn left_blank(s: &str) -> bool {
+    let Some(inner) = s.trim().strip_prefix('<').and_then(|s| s.strip_suffix('>')) else { return false };
+    let address = !inner.contains(char::is_whitespace) && (inner.contains("://") || inner.contains('@'));
+    !inner.trim().is_empty() && !inner.contains(['<', '>']) && !address
+}
+
+/// The first blank in what an op was sent, with where it is: `key`, `set.role`, a name in a list. Not read where a value
+/// is a pattern, or what a tool is called with, which may hold `<` and `>`.
+pub(crate) fn blank_in(v: &Json) -> Option<(String, String)> {
+    const OWN_LANGUAGE: [&str; 3] = ["pattern", "params", "args"];
+    fn walk(v: &Json, at: &str) -> Option<(String, String)> {
+        let under = |k: &str| if at.is_empty() { k.to_string() } else { format!("{}.{}", at, k) };
+        match v {
+            Json::String(s) => left_blank(s).then(|| (at.to_string(), s.trim().to_string())),
+            Json::Array(l) => l.iter().find_map(|x| walk(x, at)),
+            Json::Object(o) => o.iter().filter(|(k, _)| !OWN_LANGUAGE.contains(&k.as_str())).find_map(|(k, x)| if left_blank(k) { Some((if at.is_empty() { "a field".to_string() } else { at.to_string() }, k.trim().to_string())) } else { walk(x, &under(k)) }),
+            _ => None,
+        }
+    }
+    walk(v, "")
+}
+
+/// What a blank sent as it was is told: nothing is saved of a thing nobody named.
+pub(crate) fn blank_words(what: &str, at: &str, value: &str) -> String {
+    format!("{}'s `{}` is still the blank `{}`: ask the user what goes there, or leave the field out when nobody knows. Never send a blank as it is", what, at, value)
+}
+
+/// `blank_in` for one op, refused.
+fn check_blanks(body: &Json) -> Result<(), String> {
+    blank_in(body).map_or(Ok(()), |(at, value)| Err(blank_words(field(body, "op"), &at, &value)))
+}
+
 fn field<'a>(body: &'a Json, k: &str) -> &'a str {
     body.get(k).and_then(|v| v.as_str()).unwrap_or("").trim()
 }
 
 /// Fields any op may carry: who sent it, why, and which space (an MCP call's own arguments).
-const ANY_OP: [&str; 9] = ["op", "reason", "title", "space", "by", "decided", "include_private", "replaces", "answers_flag"];
+const ANY_OP: [&str; 10] = ["op", "reason", "title", "space", "by", "decided", "include_private", "replaces", "whole", "answers_flag"];
 
 /// What each op reads: the fields it needs, then the ones it may take. A needed field marked `?`
 /// must be there but may be empty (an empty owner removes it, an empty area text clears it).
@@ -871,13 +1012,16 @@ fn op_fields(op: &str) -> Option<(&'static [&'static str], &'static [&'static st
         "describe_space" => (&["text"], &[]),
         // 0.4.34: a house rule an AI suggests, kept for the workspace's owner (`house_rules`, called by the MCP hub)
         "suggest_house_rule" => (&["rule"], &[]),
+        // 0.4.38: what a person said a space is for, and a next step they set aside (`advice`, kept by the MCP hub)
+        "setup_answers" => (&["answers"], &[]),
+        "not_now" => (&["id"], &["back"]),
         _ => return None,
     })
 }
 
 /// Every `propose_patch` op, in the order the tool lists them.
-pub const OPS: [&str; 58] = [
-    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule",
+pub const OPS: [&str; 60] = [
+    "add_type", "set_kind_of", "make_parent", "set_owner", "add_area", "rename_area", "describe_area", "set_area_steward", "move_to_area", "order_areas", "delete_area", "add_field_set", "include_field_set", "add_property", "set_key", "set_type_description", "set_property_description", "add_relationship", "set_relationship_description", "set_relationship_via", "add_constraint", "add_action", "set_source", "add_source", "add_term", "add_metric", "add_function", "record_check", "add_skip", "remove_skip", "set_source_info", "add_decision", "set_decision_status", "add_variant", "set_filter", "set_row", "set_does", "add_site_page", "add_site_note", "set_approval", "set_approvals", "set_callers", "set_retired", "set_preview", "set_extra", "set_private", "promote", "set_review_by", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule", "setup_answers", "not_now",
 ];
 
 /// The experimental ops: none at 0.4.0. The three 0.3.6 added (add_site_page, add_site_note,
@@ -885,7 +1029,7 @@ pub const OPS: [&str; 58] = [
 /// starts here until the promise lists it: `promote` (0.4.4, #75) and `set_review_by` (preview
 /// review-by@1, #77).
 #[cfg_attr(not(test), allow(dead_code))] // read by the stability list (surface.rs)
-pub const EXPERIMENTAL_OPS: [&str; 13] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule"];
+pub const EXPERIMENTAL_OPS: [&str; 15] = ["promote", "set_review_by", "set_decision_status", "add_question", "set_question", "add_template", "move", "merge_space", "split_space", "remove_source", "remove_question", "describe_space", "suggest_house_rule", "setup_answers", "not_now"];
 
 /// The fields of a stable op that are experimental (0.4.37, `specs/2026-12-24-mcp-sources.md`): an MCP source's
 /// settings, which `stability/mcp.txt` marks so they may change within 0.4.x.
@@ -2365,6 +2509,7 @@ pub fn plan(ont: &Ontology, body: &Json) -> Result<Patch, String> {
 /// what it made or changed (a field, a link or a binding for the ops about those).
 pub fn plan_in(ws: &Workspace, body: &Json) -> Result<Patch, String> {
     check_fields(body)?;
+    check_blanks(body)?;
     check_descriptions(body)?;
     let decided = decided_of(body)?;
     let op = field(body, "op");
@@ -3386,7 +3531,11 @@ fn target_file(ws: &Workspace, t: &Target) -> Result<String, String> {
         Target::Action(n) => ont.action(n).map(|a| a.file.clone()).ok_or_else(|| format!("no action named `{}`", n)),
         Target::Function(n) => ont.functions.get(n).map(|f| f.file.clone()).ok_or_else(|| format!("no function named `{}`", n)),
         Target::Source(n) => ont.sources.get(n).map(|s| s.file.clone()).ok_or_else(|| format!("no source named `{}`", n)),
-        Target::Question(n) => ont.questions.get(n).map(|q| q.file.clone()).ok_or_else(|| format!("no known question named `{}`", n)),
+        Target::Question(n) => ont.questions.get(n).map(|q| q.file.clone()).ok_or_else(|| {
+            // `kind: "question"` is a known question (`add_question`), not what an open question is about
+            let is = if ont.type_(n).is_some() { "an entity: send kind: \"entity\"" } else if ont.metrics.contains_key(n) { "a metric: send kind: \"metric\"" } else if ont.sources.contains_key(n) { "a source: send kind: \"source\"" } else { "" };
+            format!("no known question named `{}`{}", n, if is.is_empty() { String::new() } else { format!(". It is {}, what the question is about", is) })
+        }),
         Target::Link(from, l) => ont.relationship(&format!("{}.{}", from, l)).first().map(|r| r.file.clone()).ok_or_else(|| format!("{} has no link `{}`", from, l)),
         Target::Entity(n) | Target::Field(n, _) | Target::Binding(n) | Target::Row(n, _) => ty(n),
     }
@@ -3434,6 +3583,7 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
         "promote" => Err("promote is queued in the space it goes up into: send it on its own through `propose_patch` (not in a batch), or use `lorefile propose promote`".into()),
         "move" | "merge_space" | "split_space" => Err(format!("{} changes which space definitions live in, and waits for a person: send it on its own through `propose_patch` (not in a batch)", op)),
         "suggest_house_rule" => Err("suggest_house_rule is the workspace's, not a space's: send it on its own through `propose_patch` to a Lorefile server (lorefile serve), never in a batch, and it waits for the workspace's owner".into()),
+        "setup_answers" | "not_now" => Err(format!("{} changes no definition: send it on its own through `propose_patch`, never in a batch", op)),
         "set_type_description" => {
             let t = field(body, "type").to_string();
             let text = field(body, "text").to_string();
@@ -3798,6 +3948,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             if !is_mcp && table.is_empty() {
                 return Err("a binding needs a connection and a table".into());
             }
+            // a shape a base brings is every space's that builds on it: this space's table is a kind of it (0.4.38)
+            if let Some((t, base)) = ont.type_(&t).and_then(|t| ont.layer_of(&t.file).map(|b| (t, b))) {
+                return Err(format!("{} comes from {} and other spaces share it, so it can't read a table of this space's own. Add a kind of it here (`add_type` with `extends: {}` and a name of its own), then connect that with set_source", t.name, base, t.name));
+            }
             // a website binding's `table:` names one of the site's pages (0.3.6, #10)
             if let Some(why) = crate::site::read(src_def).and_then(|site| crate::site::table_refusal(&site, &table)) {
                 return Err(why);
@@ -3844,7 +3998,11 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
             let connection = field(body, "connection").to_string();
             let kind = field(body, "kind").to_string().to_ascii_lowercase();
             if connection.is_empty() || kind.is_empty() {
-                return Err("a source needs `connection` (its name) and `kind` (bigquery, snowflake, postgres, csv, parquet, s3, duckdb, mcp…)".into());
+                return Err("a source needs `connection` (its name) and `kind` (bigquery, snowflake, postgres, google_sheets, csv, parquet, s3, duckdb, mcp…)".into());
+            }
+            // a Google Sheet called a file (0.4.38): a small model has no better word when nothing names the kind
+            if matches!(kind.as_str(), "csv" | "xlsx" | "excel" | "file" | "spreadsheet") && field(body, "path").is_empty() && format!("{} {}", connection, field(body, "description")).to_lowercase().replace('_', " ").contains("google sheet") {
+                return Err(format!("a Google Sheet is `kind: google_sheets`; `{}` is a file, and needs its `path`", kind));
             }
             if !connection.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 return Err("a connection name is letters, digits and underscores, like `shop_bigquery` or `meta_ads`".into());
@@ -4155,8 +4313,12 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 return Err("the entity needs a name".into());
             }
             plain_name(&name, "an entity name")?;
-            if ont.type_(&name).is_some() {
-                return Err(format!("a type named `{}` already exists", name));
+            if let Some(t) = ont.type_(&name) {
+                let from = t.file.strip_prefix("uses/").map(|_| ": it comes from a base this space builds on, so it is there to use. For a table of this space's own, add a kind of it under another name (`extends: ");
+                return Err(match from {
+                    Some(why) => format!("a type named `{}` already exists{}{}`), then connect that with set_source", name, why, t.name),
+                    None => format!("a type named `{}` already exists", name),
+                });
             }
             let mut m = Mapping::new();
             m.insert(key("entity"), Yaml::String(name.clone()));
@@ -4176,7 +4338,18 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 m.insert(key("area"), Yaml::String(domain.to_string()));
             }
             m.insert(key("description"), Yaml::String(field(body, "description").to_string()));
-            let keyp = field(body, "key").to_string();
+            // one field, or the several that name one row together, as `set_key` takes them (0.4.38)
+            let mut keys: Vec<String> = match body.get("key") {
+                Some(Json::String(s)) => s.split(',').map(|x| x.trim().to_string()).collect(),
+                Some(Json::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(|s| s.trim().to_string()).collect(),
+                None | Some(Json::Null) => Vec::new(),
+                Some(_) => return Err("`key` is the field, or a list of the fields, whose values together name one row (`[date, location]`)".into()),
+            };
+            keys.retain(|k| !k.is_empty());
+            keys.dedup();
+            if keys.len() > 16 {
+                return Err("a key is at most 16 fields".into());
+            }
             let mut props = Mapping::new();
             match body.get("properties") {
                 // the fields as the YAML writes them: `units: integer`, or `{type, key, unit, description}`
@@ -4189,15 +4362,14 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                         props.insert(key(pname), property_yaml(pname, spec)?);
                     }
                     let keyed: Vec<String> = props.iter().filter(|(_, v)| v.get("key").and_then(|k| k.as_bool()).unwrap_or(false)).filter_map(|(k, _)| k.as_str().map(|s| s.to_string())).collect();
-                    if keyed.len() > 1 {
-                        return Err(format!("only one field can be the key; {} all say `key: true`", keyed.join(", ")));
-                    }
-                    if !keyp.is_empty() {
-                        if keyed.iter().any(|k| k != &keyp) {
-                            return Err(format!("`key` names {}, but {} says `key: true`", keyp, keyed.join(", ")));
+                    if !keys.is_empty() {
+                        if keyed.iter().any(|k| !keys.contains(k)) {
+                            return Err(format!("`key` names {}, but {} says `key: true`", keys.join(", "), keyed.join(", ")));
                         }
-                        let entry = props.get_mut(key(&keyp)).ok_or_else(|| format!("`key` must be one of the properties; `{}` is not", keyp))?;
-                        set_key(entry);
+                        for k in &keys {
+                            let entry = props.get_mut(key(k)).ok_or_else(|| format!("`key` must be one of the properties; `{}` is not", k))?;
+                            set_key(entry);
+                        }
                     }
                 }
                 Some(Json::Object(_)) | None if !extends.is_empty() => {
@@ -4205,6 +4377,10 @@ fn plan_op(ws: &Workspace, body: &Json, decided: &[Decision]) -> Result<Patch, S
                 }
                 Some(Json::Object(_)) | None => {
                     // no fields given: one identifier, the key, as before
+                    if keys.len() > 1 {
+                        return Err(format!("`key` names {}: send them in `properties` too, each with its type", keys.join(", ")));
+                    }
+                    let keyp = keys.first().cloned().unwrap_or_default();
                     let mut idp = Mapping::new();
                     idp.insert(key("type"), Yaml::String("string".into()));
                     idp.insert(key("key"), Yaml::Bool(true));
@@ -5256,6 +5432,36 @@ mod tests {
         assert!(plan(&ont, &json!({ "op": "add_term", "term": "x", "means": "Nope" })).is_err(), "unknown entity refused");
     }
 
+    /// 0.4.38, from the trials: a source named with a hyphen is written with underscores, wherever the call names it; a name
+    /// some source has stays; and a Google Sheet called a file is told its kind.
+    #[test]
+    fn a_sources_name_may_come_with_a_hyphen() {
+        let dir = std::env::temp_dir().join(format!("lorefile-patch-hyphen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: globex\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("sources.yaml"), "sources:\n  - connection: old_one\n    kind: bigquery\n").unwrap();
+        let ont = load_ontology(&dir).unwrap().0;
+        let mut b = json!({ "ops": [
+            { "op": "add_source", "connection": "globex-bigquery", "kind": "bigquery" },
+            { "op": "add_type", "name": "AdDay", "description": "One ad on one day" },
+            { "op": "set_source", "type": "AdDay", "connection": "globex-bigquery", "table": "ads.meta-insights" },
+        ] });
+        plain_connections(&ont, &mut b);
+        assert_eq!((&b["ops"][0]["connection"], &b["ops"][2]["connection"], &b["ops"][2]["table"]), (&json!("globex_bigquery"), &json!("globex_bigquery"), &json!("ads.meta-insights")));
+        assert!(plan_many(&ont, b["ops"].as_array().unwrap()).is_ok());
+        // in a later call, by the name first typed; and a name of nothing here stays as it came
+        for (sent, got) in [("old-one", "old_one"), ("nobody-s", "nobody-s"), ("old_one", "old_one")] {
+            let mut one = json!({ "op": "set_source", "type": "AdDay", "connection": sent, "table": "t" });
+            plain_connections(&ont, &mut one);
+            assert_eq!(one["connection"], got);
+        }
+        let why = plan(&ont, &json!({ "op": "add_source", "connection": "globex_promos", "kind": "csv", "description": "Their promo calendar, a Google Sheet" })).err().unwrap();
+        assert!(why.contains("`kind: google_sheets`"), "{}", why);
+        assert!(plan(&ont, &json!({ "op": "add_source", "connection": "globex_promos", "kind": "google_sheets", "description": "Their promo calendar, a Google Sheet" })).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_first_word_in_a_blank_space_turns_the_empty_list_into_a_block() {
         let dir = std::env::temp_dir().join(format!("lorefile-patch-blank-{}", std::process::id()));
@@ -5273,6 +5479,35 @@ mod tests {
         assert_eq!(s.file, "sources/shop_warehouse.yaml");
         assert!(s.text.contains("kind: bigquery") && s.text.contains("dataset: shop"), "{}", s.text);
         assert!(plan(&ont, &json!({ "op": "add_source", "connection": "x", "kind": "mcp" })).is_err(), "mcp needs a server");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A value that is still the blank a next step left is refused in every op that takes words, keys or names, naming it
+    /// (0.4.38 reviews); text that only holds `<` and `>`, an address in brackets and a pattern are saved as they are.
+    #[test]
+    fn a_blank_nobody_filled_in_is_refused() {
+        let dir = std::env::temp_dir().join(format!("lorefile-blanks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("types")).unwrap();
+        std::fs::write(dir.join("ontology.yaml"), "name: acme\nformat: 5\n").unwrap();
+        std::fs::write(dir.join("types/order.yaml"), "entity: Order\ndescription: One order.\nproperties:\n  order_id: { type: string, key: true, description: Its number. }\n  total: { type: number, unit: USD, description: What it came to. }\n").unwrap();
+        let ont = load_ontology(&dir).unwrap().0;
+        for (op, at) in [
+            (json!({ "op": "set_type_description", "type": "Order", "text": "<what it is>" }), "`text`"),
+            (json!({ "op": "add_term", "term": " <word> ", "means": "Order" }), "`term`"),
+            (json!({ "op": "set_row", "type": "Order", "key": "<order_id>", "set": { "total": 3 } }), "`key`"),
+            (json!({ "op": "set_row", "type": "Order", "key": "o-1", "set": { "total": "<what it came to>" } }), "`set.total`"),
+            (json!({ "op": "add_type", "name": "Shop", "description": "A shop.", "properties": { "<field>": { "type": "string" } } }), "`properties`"),
+            (json!({ "op": "add_source", "connection": "<name>", "kind": "bigquery" }), "`connection`"),
+            (json!({ "op": "add_decision", "kind": "entity", "name": "Order", "decided": { "statement": "Gift cards count", "by": "<who decided it>", "at": "2026-12-29" } }), "`decided.by`"),
+        ] {
+            let e = plan_many(&ont, std::slice::from_ref(&op)).err().unwrap_or_else(|| panic!("saved: {}", op));
+            assert!(e.contains(at) && e.contains("blank") && e.contains('<'), "{}: {}", op, e);
+        }
+        for text in ["Orders with a total < 5 or > 10", "Ask at <https://acme.example/orders>", "<b>Loud</b>", "Written <by hand> as they come"] {
+            assert!(!left_blank(text), "{}", text);
+        }
+        assert!(left_blank("<dana>") && !left_blank("<dana@acme.example>") && !left_blank("<>"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
