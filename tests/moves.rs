@@ -1175,7 +1175,7 @@ fn what_lining_up_brings_back_leaves_again() {
     a.moved("Ad");
     let (ai, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-globex", "op": "set_row", "type": "Ad", "key": "ad-1", "set": { "name": "Said later" }, "reason": "Its name" }));
     assert!(!bad, "{}", ai);
-    let says = "client-globex has Ad again, which main added there since your branch began, and your branch changed it there after the move: take it out of client-globex, or undo the move";
+    let says = "client-globex has Ad again, which main added there since your branch began, and your branch changed it there: take it out of client-globex, or undo the move";
     assert_eq!(a.mine()["problems"], json!([says]));
     a.update();
     assert!(a.mine()["problems"] == json!([says]) && a.branch("client-globex", "types/ad.yaml").contains("Said later"));
@@ -1183,6 +1183,34 @@ fn what_lining_up_brings_back_leaves_again() {
     a.publishes();
     assert_eq!((a.holds("client-globex", "ad-1").as_str(), a.holds("acme-internal", "ad-1").lines().count()), ("", 1));
     a.server.stop().unwrap();
+}
+
+/// Priya's own Lead and one Sam published, in two files of client-globex, side by side on her branch: the move takes Sam's,
+/// and what it leaves is hers. Publish says nothing, and Update takes out only what main has.
+#[test]
+fn her_own_beside_a_colleagues_is_never_taken_out() {
+    if !has_git() {
+        return;
+    }
+    for stub in [false, true] {
+        let a = acme_with(&format!("beside-{}", stub), &[MEETING], &[], Some(&[]));
+        let lead = "entity: Lead\ndescription: Sam's, who may buy.\nproperties:\n  id: { type: string, key: true, description: Its number. }\n";
+        a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_type", "name": "Lead", "description": "Hers, who may buy.", "properties": { "id": { "type": "string", "key": true, "description": "Its number." } } }));
+        let d = a.dir.join("client-globex");
+        std::fs::write(d.join("types/buyers.yaml"), lead).unwrap();
+        git(&d, &["add", "types/buyers.yaml"]);
+        git(&d, &["commit", "-q", "-m", "Sam's own Lead"]);
+        let (ai, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-globex", "op": "set_type_description", "type": "Order", "text": "One order of theirs.", "reason": "Clearer" }));
+        assert!(!bad, "{}", ai);
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-internal", "names": [{ "kind": "entity", "name": "Lead" }], "stub": stub }));
+        assert!(a.branch("acme-internal", "types/buyers.yaml").contains("Sam's, who may buy"), "{}", stub);
+        let said = a.priya.send("POST", "/api/structure/update", Some(&json!({}))).1.to_string();
+        assert!(!said.contains("Lead is out of"), "{}: {}", stub, said);
+        assert!(a.branch("client-globex", "types/lead.yaml").contains("Hers, who may buy"), "{}: {}", stub, said);
+        let says = a.mine()["problems"].to_string();
+        assert!(!says.contains("would still have Lead") && !says.contains("has Lead again"), "{}: {}", stub, says);
+        a.server.stop().unwrap();
+    }
 }
 
 /// A word Sam published in client-globex, moved out twice before Update my branch, as her page still shows it there, and

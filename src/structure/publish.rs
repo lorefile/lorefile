@@ -311,7 +311,7 @@ fn left_behind(ws: &Ws, r: &Record, m: &super::Move, afters: &mut Vec<(String, O
         return None;
     }
     Some(if stays.changed {
-        format!("{} has {} again, which main added there since your branch began, and your branch changed it there after the move: take it out of {}, or undo the move", m.from, m.name, m.from)
+        format!("{} has {} again, which main added there since your branch began, and your branch changed it there: take it out of {}, or undo the move", m.from, m.name, m.from)
     } else {
         format!("{} would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", m.from, m.name)
     })

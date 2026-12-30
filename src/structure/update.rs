@@ -142,24 +142,30 @@ pub(super) fn after(repo: &Repo, draft: &str) -> Option<After> {
 pub(super) struct Stays {
     file: String,
     text: String,
-    /// The branch changed it there after the move: whose it is now is for its person to say.
+    /// It isn't what main has, word for word: the branch changed it there, so whose it is now is for its person to say.
+    /// Update takes out what main has, and nothing else.
     pub changed: bool,
 }
 
 /// Whether a space still has what a move took out of it once the branch is published: by the text it will have, and not by
 /// how the branch was lined up (an AI's save does that too, and brings back what main added since the branch began, as does
-/// a save beside it in one file). What the branch made there again, once it had taken main's out, is meant. Of a stub: the
-/// thing itself, or its rows.
+/// a save beside it in one file). What the branch made there again, once it had taken main's out, is meant, and another thing
+/// of the name that the move left there is none of it. Of a stub: the thing itself, or its rows.
 pub(super) fn stays(repo: &Repo, a: &After, m: &Move) -> Option<Stays> {
     let whole = |t: &str| item_in(t, &m.kind, &m.name).is_some_and(|i| !m.stub || !i.contains_key("retired") || i.contains_key("instances"));
     let named = |names: &Names| names.iter().any(|(k, n)| *k == m.kind && *n == m.name);
-    let mine = a.files.iter().zip(&a.names).filter(|(_, n)| named(n)).find_map(|((f, t), _)| t.as_deref().filter(|t| whole(t)).map(|t| (f.clone(), t.to_string())));
+    let moved = a.saves.iter().find(|s| s.id == m.out_save).and_then(|s| s.steps.last());
+    let left = |f: &str| moved.and_then(|st| text_at(repo, &st.commit, f)).is_some_and(|t| whole(&t));
+    let mine = a.files.iter().zip(&a.names).filter(|((f, _), n)| named(n) && !left(f)).find_map(|((f, t), _)| t.as_deref().filter(|t| whole(t)).map(|t| (f.clone(), t.to_string())));
     let (file, text) = mine.or_else(|| {
         let (f, _) = item_on(repo, &a.d.head, m, &m.base).filter(|(f, _)| !a.files.iter().any(|(g, _)| g == f))?;
         let t = text_at(repo, &a.d.head, &f).filter(|t| whole(t))?;
         Some((f, t))
     })?;
     let theirs = [&a.d.head, &m.base].map(|rev| item_on(repo, rev, m, &m.base).map(|(_, i)| i));
+    let now = item_in(&text, &m.kind, &m.name)?;
+    let rows = |i: &Mapping| i.get("instances").cloned();
+    let as_main = theirs.iter().flatten().any(|t| *t == now || (m.stub && now.contains_key("retired") && rows(t) == rows(&now)));
     let mut changed = false;
     for st in a.saves.iter().skip_while(|s| s.id != m.out_save).skip(1).filter(|s| s.live()).flat_map(|s| &s.steps) {
         let Some((was, Some(now))) = changes(repo, &st.parent, &st.commit, m) else { continue };
@@ -171,7 +177,7 @@ pub(super) fn stays(repo: &Repo, a: &After, m: &Move) -> Option<Stays> {
         }
         changed = !theirs.contains(&Some(now));
     }
-    (!m.stub || !changed).then_some(Stays { file, text, changed })
+    (!m.stub || !changed).then_some(Stays { file, text, changed: changed || !as_main })
 }
 
 /// What lining a space's branch up with main brought back of what moved out of it, taken out again (or its stub put back as
