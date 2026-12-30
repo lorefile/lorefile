@@ -2,8 +2,8 @@
 //! in every space it touches, and each space is checked there with the others as they would be: everything goes back, or
 //! nothing does (0.4.38).
 
-use super::moves::{item_in, take_out_of, Who};
-use super::update::{taken, text_at};
+use super::moves::{a_kind, item_in, take_out_of, Who};
+use super::update::{item_on, own_make, taken, text_at};
 use super::{count, errors, load, new_errors, shape, Move, Record, View, Ws, TRAILER};
 use crate::mine::{self, Save};
 use std::collections::HashMap;
@@ -110,6 +110,14 @@ pub(super) fn take_out(ws: &Ws, who: &Who, r: &Record, ids: &[String]) -> Result
     // what it brought has to be there still
     if let Some((m, on)) = moves.iter().find_map(|m| Some((m, super::publish::moved_on(r, m).filter(|n| !ids.contains(&n.id))?))) {
         return Err(format!("{} moved on from {} to {}: undo that move first (nothing was undone)", m.new_name(), m.to, on.to));
+    }
+    // somebody else's own has its name there by now, and Update my branch brought it in
+    for m in moves.iter().filter(|m| !m.merge) {
+        let Ok((_, repo)) = ws.repo_of(&m.from) else { continue };
+        let Some(d) = crate::branch::draft(&repo, who.draft)? else { continue };
+        if own_make(&repo, who.draft, m).is_some_and(|began| item_on(&repo, &d.base, m, &began).is_some()) {
+            return Err(format!("{} has {} {} of its own on main now, so yours can't go back there: publish it in {}, or take it out there (nothing was undone)", m.from, a_kind(&m.kind), m.name, m.to));
+        }
     }
     // the old homes first, the new ones last; a space that is gone has nothing of theirs any more
     let all = moves.iter().filter(|m| !m.merge).map(|m| &m.from).chain(r.pointed.iter().filter(|p| ids.contains(&p.move_id)).map(|p| &p.space)).chain(moves.iter().map(|m| &m.to));

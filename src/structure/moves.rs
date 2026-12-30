@@ -176,21 +176,19 @@ fn source_in(v: &View, conn: &str) -> Option<(String, Mapping)> {
     None
 }
 
+/// A space's files as its branch has them with these laid on top, for planning the next: a file that is gone is an empty one,
+/// so what main has in it doesn't come back.
+fn planned(v: &View, files: &[(String, Option<String>)]) -> HashMap<String, String> {
+    let mut all = v.draft.as_ref().map(|d| d.planned()).unwrap_or_default();
+    all.extend(files.iter().map(|(f, t)| (f.clone(), t.clone().unwrap_or_default())));
+    all
+}
+
 /// The source `conn` of `vf`, copied into `vt` with these files laid over it: appended to a sources file of its own
 /// there (one these files write first), else a new `sources/<conn>.yaml`. False when `vf` has no such source.
 fn copy_source(vf: &View, vt: &View, to_files: &mut Files, conn: &str) -> Result<bool, String> {
     let Some((_, item)) = source_in(vf, conn) else { return Ok(false) };
-    let mut pending: HashMap<String, String> = vt.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
-    for (f, t) in to_files.iter() {
-        match t {
-            Some(t) => {
-                pending.insert(f.clone(), t.clone());
-            }
-            None => {
-                pending.remove(f);
-            }
-        }
-    }
+    let pending = planned(vt, to_files);
     let ws_t = crate::patch::Workspace { ont: &vt.ont, pending: &pending };
     let into = to_files
         .iter()
@@ -489,15 +487,6 @@ fn free(v: &View, taken: &[String], want: &str, kind: &str, name: &str) -> Strin
 fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> Result<(Vec<(String, Option<String>)>, Vec<(String, Vec<(String, String)>)>, HashMap<(String, String), String>), String> {
     let mut to_files: Vec<(String, Option<String>)> = Vec::new();
     let mut at: HashMap<(String, String), String> = HashMap::new();
-    let pending = |files: &Vec<(String, Option<String>)>| -> HashMap<String, String> {
-        let mut p: HashMap<String, String> = vt.draft.as_ref().map(|d| d.pending()).unwrap_or_default();
-        for (f, t) in files {
-            if let Some(t) = t {
-                p.insert(f.clone(), t.clone());
-            }
-        }
-        p
-    };
     // by the file they are in, in the order asked
     let mut by_file: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for (kind, name, file) in items {
@@ -546,7 +535,7 @@ fn plan(vf: &View, vt: &View, items: &[(String, String, String)], how: &How) -> 
                 // a word or a guardrail joins a file of them the new home has
                 let own = |f: &String| vt.ont.layer_of(f).is_none() && !crate::private::under_private(f);
                 let existing = to_files.iter().find(|(f, t)| t.as_deref().is_some_and(|t| t.contains(&format!("{}:", list_key))) && own(f)).map(|(f, _)| f.clone()).or_else(|| if kind == "term" { vt.ont.glossary.iter().map(|g| g.file.clone()).find(own) } else { vt.ont.constraints.values().map(|c| c.file.clone()).find(own) });
-                let p = pending(&to_files);
+                let p = planned(vt, &to_files);
                 let ws = crate::patch::Workspace { ont: &vt.ont, pending: &p };
                 let f = existing.unwrap_or_else(|| ws.made(if kind == "term" { "glossary.yaml" } else { "constraints/rules.yaml" }));
                 let (f, t) = crate::patch::append_list_item(&ws, &f, list_key, item_yaml)?;

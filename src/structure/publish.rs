@@ -155,11 +155,13 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
     }
     // a definition another branch moved away first: the second to publish gets the clash (Part 8)
     for m in &r.moves {
-        if let Some(why) = Some(m).filter(|m| !m.merge).and_then(|m| moved_away(ws, &r.draft, m)) {
+        // what main has or had there under its name is no concern of a thing the branch made itself
+        let mains = |_: &String| !ws.repo_of(&m.from).is_ok_and(|(_, repo)| super::update::own_make(&repo, &r.draft, m).is_some());
+        if let Some(why) = Some(m).filter(|m| !m.merge).and_then(|m| moved_away(ws, &r.draft, m)).filter(mains) {
             out.push(why);
         } else if let Some(why) = super::update::both_have(ws, &r.draft, m) {
             out.push(why);
-        } else if let Some(why) = Some(m).filter(|m| !m.merge && !m.stub && !back_home(r, m)).and_then(|m| left_behind(ws, &r.draft, m)) {
+        } else if let Some(why) = Some(m).filter(|m| !m.merge && !m.stub && !back_home(r, m)).and_then(|m| left_behind(ws, &r.draft, m)).filter(mains) {
             out.push(why);
         }
     }

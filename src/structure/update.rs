@@ -93,6 +93,16 @@ fn takes_out(repo: &Repo, draft: &str, m: &Move) -> bool {
     m.out_save.is_empty() || crate::mine::saves(repo, &d).map_or(true, |all| all.iter().any(|s| s.id == m.out_save && s.live()))
 }
 
+/// Where the branch began, when what a move took out of its old home was made on the branch and never on main there: what
+/// main has under its name is somebody else's own, and stays. By the branch's history: it was there just before the move,
+/// and not where the branch began (a save on top of something main added since brings the branch up to main first).
+pub(super) fn own_make(repo: &Repo, draft: &str, m: &Move) -> Option<String> {
+    let d = branch::draft(repo, draft).ok()??;
+    let before = crate::mine::saves(repo, &d).ok()?.into_iter().find(|s| s.id == m.out_save)?.before;
+    let began = crate::history::current().merge_base(&repo.top, &d.head, &before).ok()?;
+    (item_on(repo, &before, m, &began).is_some() && item_on(repo, &began, m, &before).is_none()).then_some(began)
+}
+
 /// What main has at the new home beside what a move put there on the branch, added there after it: a definition of the
 /// moved one's name. Published, two things would be one. In a sentence without its full stop.
 pub(super) fn both_have(ws: &Ws, draft: &str, m: &Move) -> Option<String> {
@@ -130,6 +140,11 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             continue;
         }
         let (was, now) = (at_rev(&repo, &m.base, m), item_on(&repo, &head, m, &m.base));
+        // somebody else's own of that name stays there, and nothing of it comes here
+        if now.is_some() && own_make(&repo, who.draft, m).is_some() {
+            bases.push((m.clone(), head, m.file.clone()));
+            continue;
+        }
         bases.push((m.clone(), head.clone(), now.as_ref().map(|(f, _)| f.clone()).unwrap_or_else(|| m.file.clone())));
         let theirs = now.map(|(_, i)| i);
         // what a publish that got that far took out there is no change of anybody else's
@@ -237,7 +252,7 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             out.said.extend(both.into_iter().map(|w| format!("{}.", w)));
             continue;
         }
-        let outs: Vec<&Move> = r.moves.iter().filter(|m| m.from == id && !m.merge).collect();
+        let outs: Vec<&Move> = r.moves.iter().filter(|m| m.from == id && !m.merge && own_make(&repo, who.draft, m).is_none()).collect();
         // one save for each space, which reads its branch again (a bucket may run it again)
         let mut words = String::new();
         ws.save(|| {

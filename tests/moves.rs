@@ -1050,3 +1050,79 @@ fn the_first_word_of_a_glossary_leaves_after_an_update() {
         a.server.stop().unwrap();
     }
 }
+
+/// Priya makes a Lead in client-globex on her branch and moves it to acme-internal; Sam publishes a Lead of their own in
+/// client-globex, before the move or after it. Hers was never on main there, so Sam's stays, whether she presses Update my
+/// branch or not: it was taken off main, and nothing said so. The same for a word.
+#[test]
+fn what_somebody_else_made_there_of_the_same_name_stays() {
+    if !has_git() {
+        return;
+    }
+    let lead = |row: &str| json!({ "kind": "type", "name": "Lead", "content": entity("Lead", "Somebody who may buy.", NAMED, row, "") });
+    let word = |about: &str| json!({ "op": "add_term", "term": "lead", "means": "Order", "description": about });
+    let brief = ("glossary.yaml", "terms:\n  - term: brief\n    means: Order\n    description: What they ask for.\n");
+    for (first, update) in [(true, false), (true, true), (false, false), (false, true)] {
+        let a = acme(&format!("own-lead-{}-{}", first, update), &[MEETING, ORDER], &[brief]);
+        let sams = || {
+            a.sam.ok("/s/client-globex/api/create", lead("sam-1"));
+            a.sam_publishes("client-globex", word("What a paper opens with."));
+        };
+        a.priya.ok("/s/client-globex/api/create", lead("priya-1"));
+        a.priya.ok("/s/client-globex/api/patch", word("Hers alone."));
+        if first {
+            sams();
+        }
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-internal", "names": [{ "kind": "entity", "name": "Lead" }, { "kind": "term", "name": "lead" }] }));
+        if !first {
+            sams();
+        }
+        assert_eq!(a.mine()["problems"], json!([]));
+        if update {
+            let said = a.update();
+            assert!(!said.contains("keep yours"), "{}", said);
+            assert_eq!((&a.mine()["problems"], &a.mine()["clashes"]), (&json!([]), &json!([])));
+            let no = a.priya.no("/api/structure/discard", json!({}));
+            assert_eq!(no, "client-globex has an entity Lead of its own on main now, so yours can't go back there: publish it in acme-internal, or take it out there (nothing was undone)");
+        }
+        a.publishes();
+        let where_is = |x: &str| ["client-globex", "acme-internal"].map(|s| a.holds(s, x).lines().count());
+        assert_eq!(["sam-1", "opens with", "priya-1", "Hers alone"].map(where_is), [[1, 0], [1, 0], [0, 1], [0, 1]], "Sam first: {}, Update: {}", first, update);
+        a.server.stop().unwrap();
+    }
+    // a Lead of hers that was published there is main's by then, and leaves
+    let a = acme("own-lead-published", &[MEETING], &[]);
+    a.priya.ok("/s/client-globex/api/create", lead("priya-1"));
+    a.priya.ok("/s/client-globex/api/draft/publish", json!({}));
+    a.moved("Lead");
+    a.publishes();
+    assert_eq!((a.holds("client-globex", "priya-1").as_str(), a.holds("acme-internal", "priya-1").lines().count()), ("", 1));
+    a.server.stop().unwrap();
+}
+
+/// The only word of client-globex's glossary leaves and another space's word comes in: the one that left was written back
+/// with it, so it stayed on main and Publish said it had worked. The same when it comes home: it was there twice.
+#[test]
+fn the_only_word_that_left_is_not_written_back() {
+    if !has_git() {
+        return;
+    }
+    let glossary = |word: &str| format!("terms:\n  - term: {}\n    means: Order\n    description: One {} more.\n", word, word);
+    let goes = |a: &Acme, word: &str, from: &str, to: &str| {
+        a.priya.ok(&format!("/s/{}/api/structure/move", from), json!({ "to": to, "names": [{ "kind": "term", "name": word }] }));
+    };
+    for home in [false, true] {
+        let a = acme(&format!("only-word-{}", home), &[MEETING, ORDER, ("glossary.yaml", &glossary("margin"))], &[("glossary.yaml", &glossary("discount"))]);
+        goes(&a, "discount", "client-globex", "acme-internal");
+        if home {
+            goes(&a, "discount", "acme-internal", "client-globex");
+            assert_eq!(a.branch("client-globex", "glossary.yaml"), glossary("discount").trim());
+        } else {
+            goes(&a, "margin", "acme-internal", "client-globex");
+            assert_eq!(a.branch("client-globex", "glossary.yaml"), glossary("margin").trim());
+            a.publishes();
+            assert_eq!((a.main("client-globex", "glossary.yaml").as_str(), a.main("acme-internal", "glossary.yaml").as_str()), (glossary("margin").trim(), glossary("discount").trim()));
+        }
+        a.server.stop().unwrap();
+    }
+}
