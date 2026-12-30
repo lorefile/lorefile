@@ -1316,6 +1316,7 @@ mod tests {
 
     /// What leaves is as main has it, to the letter, until the last step: every file of every example, taken out as a whole,
     /// and each thing in it left as a stub (an entity's own links are a map under `relationships`, and were lost).
+    #[cfg(feature = "serve")]
     #[test]
     fn what_leaves_is_as_it_was_to_the_letter() {
         let mut left = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples")];
