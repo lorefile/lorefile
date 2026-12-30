@@ -154,6 +154,7 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
         }
     }
     // a definition another branch moved away first: the second to publish gets the clash (Part 8)
+    let mut afters = Vec::new();
     for m in &r.moves {
         // what main has or had there under its name is no concern of a thing the branch made itself
         let mains = |_: &String| !ws.repo_of(&m.from).is_ok_and(|(_, repo)| super::update::own_make(&repo, &r.draft, m).is_some());
@@ -161,7 +162,7 @@ pub fn problems(ws: &Ws, r: &Record) -> Vec<String> {
             out.push(why);
         } else if let Some(why) = super::update::both_have(ws, &r.draft, m) {
             out.push(why);
-        } else if let Some(why) = Some(m).filter(|m| !m.merge && !m.stub && !back_home(r, m)).and_then(|m| left_behind(ws, &r.draft, m)).filter(mains) {
+        } else if let Some(why) = left_behind(ws, r, m, &mut afters).filter(|w| !out.contains(w)) {
             out.push(why);
         }
     }
@@ -293,14 +294,27 @@ pub fn moved_away(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
     }
 }
 
-/// Whether main would still have what a move took out after the last step: in a file the branch, begun before it, says
-/// nothing of. Update my branch takes it out of there too, and then the branch is behind no more.
-fn left_behind(ws: &Ws, draft: &str, m: &super::Move) -> Option<String> {
+/// Whether main would still have what a move took out after the last step, which Update my branch takes out: main added it
+/// after the branch began. `afters`: each space as it will be, read once.
+fn left_behind(ws: &Ws, r: &Record, m: &super::Move, afters: &mut Vec<(String, Option<super::update::After>)>) -> Option<String> {
+    if m.merge || back_home(r, m) {
+        return None;
+    }
     let (_, repo) = ws.repo_of(&m.from).ok()?;
-    let d = branch::draft(&repo, draft).ok()?.filter(|d| d.behind())?;
-    let (file, _) = super::update::item_on(&repo, &d.head, m, &m.base)?;
-    let says = d.files.iter().any(|(f, t)| *f == file || t.as_deref().is_some_and(|t| super::moves::item_in(t, &m.kind, &m.name).is_some()));
-    (!says).then(|| format!("{} would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", m.from, m.name))
+    if !afters.iter().any(|(id, _)| *id == m.from) {
+        afters.push((m.from.clone(), super::update::after(&repo, &r.draft)));
+    }
+    let after = afters.iter().find(|(id, _)| *id == m.from)?.1.as_ref()?;
+    let stays = super::update::stays(&repo, after, m)?;
+    // what main has under the name of something the branch made itself is somebody else's
+    if super::update::own_make(&repo, &r.draft, m).is_some() {
+        return None;
+    }
+    Some(if stays.changed {
+        format!("{} has {} again, which main added there since your branch began, and your branch changed it there after the move: take it out of {}, or undo the move", m.from, m.name, m.from)
+    } else {
+        format!("{} would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", m.from, m.name)
+    })
 }
 
 /// The steps of a branch's Publish, in their order.
@@ -481,7 +495,10 @@ pub fn finish(ws: &Ws, by: &str, cfg_for: &dyn Fn(&Path) -> EditConfig, may: &dy
 fn waits_for(ws: &Ws, r: &Record, step: &Step) -> Option<(String, bool)> {
     let goes = matches!(step.what.as_str(), "remove" | "archive");
     let choice = r.clashes.iter().find(|c| goes && c.from == step.space).map(|c| (super::update::clash_words(c), true));
-    choice.or_else(|| r.moves.iter().filter(|m| step.what == "add" && m.to == step.space).find_map(|m| super::update::both_have(ws, &r.draft, m)).map(|w| (w, false)))
+    let mut afters = Vec::new();
+    choice
+        .or_else(|| r.moves.iter().filter(|m| step.what == "add" && m.to == step.space).find_map(|m| super::update::both_have(ws, &r.draft, m)).map(|w| (w, false)))
+        .or_else(|| r.moves.iter().filter(|m| step.what == "remove" && m.from == step.space).find_map(|m| left_behind(ws, r, m, &mut afters)).map(|w| (w, false)))
 }
 
 /// Whether Update my branch wrote at a new home after its step was done (a change on main in the old one followed it): that
@@ -555,7 +572,7 @@ pub(super) fn moved_on<'r>(r: &'r Record, m: &super::Move) -> Option<&'r super::
 }
 
 /// Whether what a move took out came home again on the same branch.
-fn back_home(r: &Record, m: &super::Move) -> bool {
+pub(super) fn back_home(r: &Record, m: &super::Move) -> bool {
     std::iter::successors(moved_on(r, m), |n| moved_on(r, n)).any(|n| n.to == m.from && n.new_name() == m.name)
 }
 

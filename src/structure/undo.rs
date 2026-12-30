@@ -116,7 +116,7 @@ pub(super) fn take_out(ws: &Ws, who: &Who, r: &Record, ids: &[String]) -> Result
         let Ok((_, repo)) = ws.repo_of(&m.from) else { continue };
         let Some(d) = crate::branch::draft(&repo, who.draft)? else { continue };
         if own_make(&repo, who.draft, m).is_some_and(|began| item_on(&repo, &d.base, m, &began).is_some()) {
-            return Err(format!("{} has {} {} of its own on main now, so yours can't go back there: publish it in {}, or take it out there (nothing was undone)", m.from, a_kind(&m.kind), m.name, m.to));
+            return Err(format!("{} has {} {} of its own on main now, so yours can't go back there: publish it in {}, or take it out there and press Publish (nothing was undone)", m.from, a_kind(&m.kind), m.name, m.to));
         }
     }
     // the old homes first, the new ones last; a space that is gone has nothing of theirs any more

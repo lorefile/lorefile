@@ -266,7 +266,7 @@ impl Acme {
     }
 }
 
-/// Vinay's choice of 2026-12-29: a move never puts rows into an entity that is there already, and nothing compares the two.
+/// A choice of 2026-12-29: a move never puts rows into an entity that is there already, and nothing compares the two.
 /// Refused in one sentence however it is asked for, with where the rows go instead, and with no row, key or value in it.
 #[test]
 fn an_entity_that_is_there_already_is_never_moved_into() {
@@ -1083,7 +1083,7 @@ fn what_somebody_else_made_there_of_the_same_name_stays() {
             assert!(!said.contains("keep yours"), "{}", said);
             assert_eq!((&a.mine()["problems"], &a.mine()["clashes"]), (&json!([]), &json!([])));
             let no = a.priya.no("/api/structure/discard", json!({}));
-            assert_eq!(no, "client-globex has an entity Lead of its own on main now, so yours can't go back there: publish it in acme-internal, or take it out there (nothing was undone)");
+            assert_eq!(no, "client-globex has an entity Lead of its own on main now, so yours can't go back there: publish it in acme-internal, or take it out there and press Publish (nothing was undone)");
         }
         a.publishes();
         let where_is = |x: &str| ["client-globex", "acme-internal"].map(|s| a.holds(s, x).lines().count());
@@ -1125,4 +1125,127 @@ fn the_only_word_that_left_is_not_written_back() {
         }
         a.server.stop().unwrap();
     }
+}
+
+/// Sam publishes a new thing in client-globex after Priya's branch began there, and Priya moves it out. Then something else
+/// lines her branch up with main: her AI saves a row, or she presses Update in that one space. That brought it back, the
+/// warning went, and Publish said it had worked with the thing still there for Globex to read. The same for a word in a
+/// glossary she added one of her own to, and for the rows of a thing that leaves a stub.
+#[test]
+fn what_lining_up_brings_back_leaves_again() {
+    if !has_git() {
+        return;
+    }
+    let said = |x: &str| format!("client-globex would still have {} afterwards, as main changed there since your branch began: press Update my branch, then publish again", x);
+    let row = |name: &str| json!({ "op": "set_type_description", "type": "Order", "text": name });
+    for how in ["ai", "update", "word", "stub"] {
+        let a = acme(&format!("lined-up-{}", how), &[MEETING], &[]);
+        a.priya.ok("/s/client-globex/api/patch", row("One order of theirs."));
+        a.sam.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "Ad", "content": entity("Ad", "One ad.", NAMED, "ad-1", "") }));
+        if how == "stub" {
+            a.sam.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "Call", "content": entity("Call", "One call.", "  ad_id: { type: string, description: Which ad. }\n", "call-1", "relationships:\n  about: { to: Ad, cardinality: many-to-one, via: ad_id }\n") }));
+        }
+        a.sam_publishes("client-globex", json!({ "op": "add_term", "term": "MRR", "means": "Order", "description": "What comes in." }));
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": "acme-internal", "names": [{ "kind": "entity", "name": "Ad" }, { "kind": "term", "name": "MRR" }] }));
+        match how {
+            "update" => a.priya.ok("/s/client-globex/api/draft/update", json!({})),
+            "word" => a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_term", "term": "churn", "means": "Order", "description": "Who left." })),
+            _ => {
+                let (ai, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-globex", "op": "set_type_description", "type": "Order", "text": "One order, said again.", "reason": "Clearer" }));
+                assert!(!bad, "{}", ai);
+                Json::Null
+            }
+        };
+        assert_eq!(a.mine()["problems"], json!([said("Ad"), said("MRR")]), "{}", how);
+        let no = a.priya.no("/api/structure/publish", json!({}));
+        assert!(no.contains(&said("Ad")) && a.holds("acme-internal", "ad-1").is_empty(), "{}: {}", how, no);
+        a.update();
+        assert_eq!(a.mine()["problems"], json!([]), "{}", how);
+        a.publishes();
+        let there = |s: &str| ["ad-1", "What comes in"].map(|x| a.holds(s, x).lines().count());
+        assert_eq!((there("client-globex"), there("acme-internal")), ([0, 0], [1, 1]), "{}", how);
+        assert_eq!((a.holds("client-globex", "entity: Ad").is_empty(), a.holds("client-globex", "Who left").is_empty()), (how != "stub", how != "word"), "{}", how);
+        a.server.stop().unwrap();
+    }
+    // her AI changed it there after it was brought back: hers to say which, and nothing of it is thrown away
+    let a = acme("lined-up-changed", &[MEETING], &[]);
+    a.priya.ok("/s/client-globex/api/patch", row("One order of theirs."));
+    a.sam.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "Ad", "content": entity("Ad", "One ad.", NAMED, "ad-1", "") }));
+    a.sam.ok("/s/client-globex/api/draft/publish", json!({}));
+    a.moved("Ad");
+    let (ai, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-globex", "op": "set_row", "type": "Ad", "key": "ad-1", "set": { "name": "Said later" }, "reason": "Its name" }));
+    assert!(!bad, "{}", ai);
+    let says = "client-globex has Ad again, which main added there since your branch began, and your branch changed it there after the move: take it out of client-globex, or undo the move";
+    assert_eq!(a.mine()["problems"], json!([says]));
+    a.update();
+    assert!(a.mine()["problems"] == json!([says]) && a.branch("client-globex", "types/ad.yaml").contains("Said later"));
+    assert_eq!(a.priya.send("DELETE", "/s/client-globex/api/file?file=types/ad.yaml", Some(&json!({}))).0, 200);
+    a.publishes();
+    assert_eq!((a.holds("client-globex", "ad-1").as_str(), a.holds("acme-internal", "ad-1").lines().count()), ("", 1));
+    a.server.stop().unwrap();
+}
+
+/// A word Sam published in client-globex, moved out twice before Update my branch, as her page still shows it there, and
+/// brought back by her AI's save: said once, and taken out once.
+#[test]
+fn a_word_moved_out_twice_is_taken_out_once() {
+    if !has_git() {
+        return;
+    }
+    let a = acme_with("out-twice", &[MEETING], &[("glossary.yaml", "terms:\n  - term: brief\n    means: Order\n    description: What they ask for.\n")], Some(&[]));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Order", "text": "One order of theirs." }));
+    a.sam_publishes("client-globex", json!({ "op": "add_term", "term": "MRR", "means": "Order", "description": "What comes in." }));
+    for to in ["acme-internal", "client-initech"] {
+        a.priya.ok("/s/client-globex/api/structure/move", json!({ "to": to, "names": [{ "kind": "term", "name": "MRR" }] }));
+    }
+    let (ai, bad) = call(a.server.addr(), &a.priya.chatgpt(), "propose_patch", json!({ "space": "client-globex", "op": "set_type_description", "type": "Order", "text": "One order, said again.", "reason": "Clearer" }));
+    assert!(!bad, "{}", ai);
+    assert_eq!(a.mine()["problems"], json!(["client-globex would still have MRR afterwards, as main changed there since your branch began: press Update my branch, then publish again"]));
+    assert_eq!(a.update().matches("MRR").count(), 1);
+    a.publishes();
+    assert_eq!(["client-globex", "acme-internal", "client-initech"].map(|s| a.holds(s, "What comes in").lines().count()), [0, 1, 1]);
+    assert_eq!(a.holds("client-globex", "What they ask for"), "main:glossary.yaml");
+    a.server.stop().unwrap();
+}
+
+/// Priya's AI makes a Lead in client-globex and changes it in a second save. Sam accepts the first, so Lead is on main there,
+/// and what is left can't be lined up. She moves Lead out: it was taken for hers alone, never published, and stayed.
+#[test]
+fn what_was_accepted_before_the_move_leaves_too() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("accepted-part", &[MEETING], &[]);
+    a.priya.ok("/s/client-globex/api/create", json!({ "kind": "type", "name": "Lead", "content": entity("Lead", "Somebody who may buy.", NAMED, "priya-1", "") }));
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "set_type_description", "type": "Lead", "text": "Somebody who asked for a price." }));
+    let ids: Vec<String> = a.priya.get("/s/client-globex/api/draft/saves")["saves"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect();
+    a.priya.ok("/s/client-globex/api/draft/ask", json!({ "says": "Look at these" }));
+    let seen = a.sam.get("/s/client-globex/api/draft/saves?draft=priya")["seen"].clone();
+    a.sam.ok("/s/client-globex/api/proposals/accept", json!({ "id": "draft-priya", "seen": seen, "left": [{ "save": ids[1], "why": "Not now" }] }));
+    assert_eq!(a.holds("client-globex", "priya-1"), "main:types/lead.yaml");
+    a.moved("Lead");
+    assert_eq!(a.mine()["problems"], json!(["client-globex would still have Lead afterwards, as main changed there since your branch began: press Update my branch, then publish again"]));
+    a.update();
+    a.priya.ok("/api/structure/settle", json!({ "name": "Lead", "take": "mine" }));
+    a.publishes();
+    assert_eq!((a.holds("client-globex", "priya-1").as_str(), a.holds("acme-internal", "asked for a price").lines().count()), ("", 1));
+    a.server.stop().unwrap();
+}
+
+/// Priya adds the first word of client-globex's glossary and moves it out, and Sam publishes a word there: her file is
+/// gone and Sam's is new, and Update my branch asked her to open it and save it. There is nothing to ask.
+#[test]
+fn the_first_word_was_hers_and_a_colleague_adds_one() {
+    if !has_git() {
+        return;
+    }
+    let a = acme("first-word-hers", &[MEETING], &[("glossary.yaml", "# Business words\nterms: []\n")]);
+    a.priya.ok("/s/client-globex/api/patch", json!({ "op": "add_term", "term": "lead", "means": "Order", "description": "Hers alone." }));
+    a.priya.ok("/s/client-globex/api/structure/move", moves("term", "lead"));
+    a.sam_publishes("client-globex", json!({ "op": "add_term", "term": "brief", "means": "Order", "description": "What they ask for." }));
+    a.update();
+    a.publishes();
+    let there = |s: &str| ["Hers alone", "What they ask for"].map(|x| a.holds(s, x).lines().count());
+    assert_eq!((there("client-globex"), there("acme-internal")), ([0, 1], [1, 0]));
+    a.server.stop().unwrap();
 }

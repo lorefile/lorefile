@@ -95,12 +95,120 @@ fn takes_out(repo: &Repo, draft: &str, m: &Move) -> bool {
 
 /// Where the branch began, when what a move took out of its old home was made on the branch and never on main there: what
 /// main has under its name is somebody else's own, and stays. By the branch's history: it was there just before the move,
-/// and not where the branch began (a save on top of something main added since brings the branch up to main first).
+/// and not where the branch began (a save on top of something main added since brings the branch up to main first), nor
+/// did a save of the branch put it on main since (a part of it was accepted, or a publish stopped): main's commit names the
+/// saves it brought. What can't be read says it is main's.
 pub(super) fn own_make(repo: &Repo, draft: &str, m: &Move) -> Option<String> {
     let d = branch::draft(repo, draft).ok()??;
-    let before = crate::mine::saves(repo, &d).ok()?.into_iter().find(|s| s.id == m.out_save)?.before;
-    let began = crate::history::current().merge_base(&repo.top, &d.head, &before).ok()?;
-    (item_on(repo, &before, m, &began).is_some() && item_on(repo, &began, m, &before).is_none()).then_some(began)
+    let saves = crate::mine::saves(repo, &d).ok()?;
+    let out = saves.iter().position(|s| s.id == m.out_save)?;
+    let before = &saves[out].before;
+    let began = crate::history::current().merge_base(&repo.top, &d.head, before).ok()?;
+    repo.read(&began, std::slice::from_ref(&m.file)).ok()?;
+    repo.changed(before, &began).ok()?;
+    let range = format!("{}..{}", began, d.head);
+    let main = crate::history::current().log(&repo.top, &crate::history::LogAsk { rev: &range, first_parent: true, ..Default::default() }, crate::history::How::Plumb).ok()?;
+    let ours = |body: &str| body.lines().filter_map(|l| l.split_once(" (")).any(|(id, _)| saves[..out].iter().any(|s| s.id == id));
+    let joined = main.iter().filter(|e| ours(&e.body)).any(|e| changes(repo, e.parents.first().map_or("", |p| p), &e.id, m).is_some_and(|(_, now)| now.is_some()));
+    (!joined && item_on(repo, before, m, &began).is_some() && item_on(repo, &began, m, before).is_none()).then_some(began)
+}
+
+/// What one commit made of what a move is about, in the space it left: before it and after it, when they differ.
+fn changes(repo: &Repo, parent: &str, commit: &str, m: &Move) -> Option<(Option<Mapping>, Option<Mapping>)> {
+    let at = |rev: &str, other: &str| item_on(repo, rev, m, other).map(|(_, i)| i);
+    let (was, now) = (at(parent, commit), at(commit, parent));
+    (was != now).then_some((was, now))
+}
+
+/// A space as main has it once a person's branch is published there: every file the branch writes, lined up with main, and
+/// the definitions each holds.
+pub(super) struct After {
+    d: branch::Draft,
+    files: Vec<(String, Option<String>)>,
+    names: Vec<Names>,
+    saves: Vec<crate::mine::Save>,
+}
+
+pub(super) fn after(repo: &Repo, draft: &str) -> Option<After> {
+    let d = branch::draft(repo, draft).ok()??;
+    let saves = crate::mine::saves(repo, &d).ok()?;
+    // two that can't be lined up are refused for that: until then, the branch as it is
+    let files = branch::lined_up(repo, &d).map(|l| l.files).unwrap_or_else(|_| d.files.clone());
+    let names = files.iter().map(|(f, t)| t.as_deref().filter(|_| !crate::edit::is_trust_file(f)).map(names_in).unwrap_or_default()).collect();
+    Some(After { d, files, names, saves })
+}
+
+/// What stays in a space of what a move took out of it.
+pub(super) struct Stays {
+    file: String,
+    text: String,
+    /// The branch changed it there after the move: whose it is now is for its person to say.
+    pub changed: bool,
+}
+
+/// Whether a space still has what a move took out of it once the branch is published: by the text it will have, and not by
+/// how the branch was lined up (an AI's save does that too, and brings back what main added since the branch began, as does
+/// a save beside it in one file). What the branch made there again, once it had taken main's out, is meant. Of a stub: the
+/// thing itself, or its rows.
+pub(super) fn stays(repo: &Repo, a: &After, m: &Move) -> Option<Stays> {
+    let whole = |t: &str| item_in(t, &m.kind, &m.name).is_some_and(|i| !m.stub || !i.contains_key("retired") || i.contains_key("instances"));
+    let named = |names: &Names| names.iter().any(|(k, n)| *k == m.kind && *n == m.name);
+    let mine = a.files.iter().zip(&a.names).filter(|(_, n)| named(n)).find_map(|((f, t), _)| t.as_deref().filter(|t| whole(t)).map(|t| (f.clone(), t.to_string())));
+    let (file, text) = mine.or_else(|| {
+        let (f, _) = item_on(repo, &a.d.head, m, &m.base).filter(|(f, _)| !a.files.iter().any(|(g, _)| g == f))?;
+        let t = text_at(repo, &a.d.head, &f).filter(|t| whole(t))?;
+        Some((f, t))
+    })?;
+    let theirs = [&a.d.head, &m.base].map(|rev| item_on(repo, rev, m, &m.base).map(|(_, i)| i));
+    let mut changed = false;
+    for st in a.saves.iter().skip_while(|s| s.id != m.out_save).skip(1).filter(|s| s.live()).flat_map(|s| &s.steps) {
+        let Some((was, Some(now))) = changes(repo, &st.parent, &st.commit, m) else { continue };
+        if was.is_none() {
+            let began = crate::history::current().merge_base(&repo.top, &a.d.head, &st.parent).unwrap_or_default();
+            if item_on(repo, &began, m, &st.parent).is_some() {
+                return None;
+            }
+        }
+        changed = !theirs.contains(&Some(now));
+    }
+    (!m.stub || !changed).then_some(Stays { file, text, changed })
+}
+
+/// What lining a space's branch up with main brought back of what moved out of it, taken out again (or its stub put back as
+/// the move left it): their names. A commit that lines up, as `line_up_source` makes: no save of anybody's.
+fn take_again(repo: &Repo, draft: &str, outs: &[&Move], by: &str) -> Result<Vec<String>, String> {
+    let Some(a) = after(repo, draft).filter(|a| !a.d.behind()) else { return Ok(Vec::new()) };
+    let mut all = a.files.clone();
+    let mut names = Vec::new();
+    for m in outs {
+        let Some(s) = stays(repo, &a, m).filter(|s| !s.changed) else { continue };
+        let at = all.iter().position(|(f, _)| *f == s.file).unwrap_or_else(|| {
+            all.push((s.file.clone(), Some(s.text.clone())));
+            all.len() - 1
+        });
+        // moved out twice, it is taken out once
+        let Some(text) = all[at].1.clone().filter(|t| item_in(t, &m.kind, &m.name).is_some()) else { continue };
+        let &(_, list, id_key, _) = moves::kind_of(&m.kind)?;
+        all[at].1 = if m.stub {
+            let step = a.saves.iter().find(|x| x.id == m.out_save).and_then(|x| x.steps.last());
+            let Some(stub) = step.and_then(|st| st.files.iter().find_map(|f| item_in(&text_at(repo, &st.commit, f)?, &m.kind, &m.name))).filter(|i| i.contains_key("retired")) else { continue };
+            Some(crate::patch::edit_item(&text, &s.file, list, id_key, &m.name, |x| {
+                *x = stub;
+                Ok(())
+            })?)
+        } else {
+            moves::take_out_of(&text, &s.file, &[(m.kind.clone(), m.name.clone())], &m.to, &|_, _| false)?
+        };
+        names.push(m.name.clone());
+    }
+    if !names.is_empty() {
+        let lock = crate::edit::repo_lock(&repo.top);
+        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let message = format!("Update the branch with {}, what moved out staying out", repo.main);
+        let c = repo.commit(&a.d.head, &[&a.d.tip, &a.d.head], &all, by, None, &message)?;
+        repo.set(&a.d.refname, &c, Some(&a.d.tip))?;
+    }
+    Ok(names)
 }
 
 /// What main has at the new home beside what a move put there on the branch, added there after it: a definition of the
@@ -243,16 +351,14 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
     for id in r.touched() {
         let Ok((_, repo)) = ws.repo_of(&id) else { continue };
         let Some(d) = branch::draft(&repo, who.draft)? else { continue };
-        if !d.behind() {
-            continue;
-        }
         // lined up, that space would hold two things of one name: it waits, as Publish does, and the move can be undone
-        let both: Vec<String> = r.moves.iter().filter(|m| m.to == id).filter_map(|m| both_have(ws, who.draft, m)).collect();
+        let both: Vec<String> = r.moves.iter().filter(|m| d.behind() && m.to == id).filter_map(|m| both_have(ws, who.draft, m)).collect();
         if !both.is_empty() {
             out.said.extend(both.into_iter().map(|w| format!("{}.", w)));
             continue;
         }
-        let outs: Vec<&Move> = r.moves.iter().filter(|m| m.from == id && !m.merge && own_make(&repo, who.draft, m).is_none()).collect();
+        // of what the branch made there itself, only the file it was in counts: what main has under its name stays
+        let (own, outs): (Vec<&Move>, Vec<&Move>) = r.moves.iter().filter(|m| m.from == id && !m.merge).partition(|m| own_make(&repo, who.draft, m).is_some());
         // one save for each space, which reads its branch again (a bucket may run it again)
         let mut words = String::new();
         ws.save(|| {
@@ -260,11 +366,20 @@ pub fn update(ws: &Ws, who: &Who) -> Result<Updated, String> {
             if !d.behind() {
                 return Ok(());
             }
-            words = if outs.is_empty() { branch::update(&repo, &d, who.by)? } else { line_up_source(&repo, &d, &outs, who.by)? };
+            words = if outs.is_empty() && own.is_empty() { branch::update(&repo, &d, who.by)? } else { line_up_source(&repo, &d, &outs, &own, who.by)? };
             Ok(())
         })?;
         if !words.is_empty() {
             out.said.push(format!("{}: {}.", id, words.trim_end_matches('.')));
+        }
+        let gone: Vec<&Move> = outs.into_iter().filter(|m| !super::publish::back_home(&r, m)).collect();
+        let mut again = Vec::new();
+        ws.save(|| {
+            again = take_again(&repo, who.draft, &gone, who.by)?;
+            Ok(())
+        })?;
+        if !again.is_empty() && words.is_empty() {
+            out.said.push(format!("{} {} out of {} again, as you moved {}.", again.join(", "), if again.len() == 1 { "is" } else { "are" }, id, if again.len() == 1 { "it" } else { "them" }));
         }
     }
     Ok(out)
@@ -313,15 +428,16 @@ fn names_in(text: &str) -> Vec<(String, String)> {
 }
 
 /// Update my branch in a space things moved out of: every file lined up with main as usual, except a file the
-/// branch only took moved definitions out of, which is main's text now with them taken out again (or a stub).
-fn line_up_source(repo: &Repo, d: &branch::Draft, outs: &[&Move], by: &str) -> Result<String, String> {
+/// branch only took moved definitions out of, which is main's text now with them taken out again (or a stub). `own`: what
+/// the branch made there itself and moved out, of which main has nothing.
+fn line_up_source(repo: &Repo, d: &branch::Draft, outs: &[&Move], own: &[&Move], by: &str) -> Result<String, String> {
     // each in the file it was in when the branch was lined up last, and in the one main has it in now
     let holds = |rev: &str, f: &str, m: &Move| text_at(repo, rev, f).is_some_and(|t| item_in(&t, &m.kind, &m.name).is_some());
     let then: Vec<Move> = outs.iter().map(|m| Move { file: std::iter::once(&m.file).chain(d.files.iter().map(|(f, _)| f)).find(|f| holds(&d.base, f, m)).unwrap_or(&m.file).clone(), ..(*m).clone() }).collect();
     let now: Vec<Move> = then.iter().map(|m| Move { file: item_on(repo, &d.head, m, &d.base).map(|(f, _)| f).unwrap_or_else(|| m.file.clone()), ..m.clone() }).collect();
     let (then, now): (Vec<&Move>, Vec<&Move>) = (then.iter().collect(), now.iter().collect());
     let mut files: Vec<&String> = Vec::new();
-    for m in then.iter().chain(&now) {
+    for m in then.iter().chain(&now).chain(own) {
         if !files.contains(&&m.file) {
             files.push(&m.file);
         }
