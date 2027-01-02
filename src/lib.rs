@@ -50,13 +50,14 @@
 //!
 //! # What the library never does
 //!
-//! It never runs an action, and reads no credential but the sign-in of a server it starts and, with
+//! It never runs an action. By default it reads no credential but the sign-in of a server it starts and, with
 //! the `git-builtin` feature, a token an app passes to one `Space::push`, `Space::pull` or
 //! `Space::sync`, used for that call and kept nowhere; a server started with `ServeOptions::bucket`
 //! (the `bucket` feature) reads that bucket's key where Google's own tools look for it, and one with
 //! `ServeOptions::bucket_pass` reads no key and holds the short-lived pass your app lends in memory
-//! only; a function your app gives ([`Space::function`]) runs in your process and is handed no
-//! file, no credential and no way to write. It
+//! only; one with `ServeOptions::team_tools` (the `team-tools` feature) keeps the keys its owner gives
+//! it for other MCPs, locked, and calls only the addresses the owner added; a function your app gives
+//! ([`Space::function`]) runs in your process and is handed no file, no credential and no way to write. It
 //! writes a space's YAML files in these ways only, each through the page's save gate (compiled
 //! again on today's files, refused if the space would have an error, written, committed when the
 //! space has its own history, recorded): [`Space::accept`] accepts a proposal for a named person,
@@ -235,6 +236,8 @@ mod task;
 mod structure;
 #[cfg(feature = "serve")]
 mod team;
+#[cfg(feature = "team-tools")]
+mod team_tools;
 mod templates;
 #[cfg(feature = "serve")]
 mod house_rules;

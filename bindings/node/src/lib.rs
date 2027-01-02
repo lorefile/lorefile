@@ -409,7 +409,7 @@ pub fn cli_main(args: Vec<String>) -> i32 {
 #[napi(catch_unwind)]
 pub fn about() -> String {
     let mut features = vec!["cli"];
-    for (name, yes) in [("duckdb", cfg!(feature = "duckdb")), ("rdf", cfg!(feature = "rdf")), ("xlsx", cfg!(feature = "xlsx")), ("git-builtin", cfg!(feature = "git-builtin")), ("bucket", cfg!(feature = "bucket"))] {
+    for (name, yes) in [("duckdb", cfg!(feature = "duckdb")), ("rdf", cfg!(feature = "rdf")), ("xlsx", cfg!(feature = "xlsx")), ("git-builtin", cfg!(feature = "git-builtin")), ("bucket", cfg!(feature = "bucket")), ("team-tools", cfg!(feature = "team-tools"))] {
         if yes {
             features.push(name);
         }

@@ -91,7 +91,7 @@ pub struct Loaded {
     /// The space's DuckDB, opened by the first request that asks a question of the rows (not
     /// when the space loads: a load, or the reload after a save, opens no database nobody uses).
     #[cfg(feature = "duckdb")]
-    db: OnceLock<Arc<Db>>,
+    db: Mutex<Option<Arc<Db>>>,
     /// Opening DuckDB failed once (and said so): each request after opens its own.
     #[cfg(feature = "duckdb")]
     db_failed: AtomicBool,
@@ -158,7 +158,7 @@ impl Loaded {
             ont,
             report,
             #[cfg(feature = "duckdb")]
-            db: OnceLock::new(),
+            db: Mutex::new(None),
             #[cfg(feature = "duckdb")]
             db_failed: AtomicBool::new(false),
             with_db,
@@ -228,13 +228,8 @@ impl Loaded {
 
     pub fn data(&self) -> DataLayer<'_> {
         #[cfg(feature = "duckdb")]
-        if self.with_db {
-            if let Some(db) = self.db.get() {
-                return DataLayer::with_db(&self.ont, db.clone());
-            }
-            if !self.db_failed.load(Ordering::Relaxed) {
-                return DataLayer::sharing(&self.ont, crate::data::Shared { db: &self.db, failed: &self.db_failed, dir: &self.dir });
-            }
+        if self.with_db && !self.db_failed.load(Ordering::Relaxed) {
+            return DataLayer::sharing(&self.ont, crate::data::Shared { db: &self.db, failed: &self.db_failed, dir: &self.dir });
         }
         DataLayer::new(&self.ont)
     }

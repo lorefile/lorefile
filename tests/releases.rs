@@ -171,6 +171,35 @@ fn priyas_december_release_end_to_end() {
     let _ = fs::remove_dir_all(&s);
 }
 
+/// What changed since a release is said as an AI reads the space: a kind that picks other rows by a private field now
+/// does so, and neither which field nor which value is said.
+#[test]
+fn what_a_kind_picks_by_is_not_said_in_what_changed_since_a_release() {
+    let (s, dir) = space("picks");
+    let acme = |d: &str, v: &str| format!("entity: Acme\ndescription: {}\nextends: Buyer\nwhere: {{ email: {} }}\n", d, v);
+    fs::write(dir.join("types/buyer.yaml"), "entity: Buyer\ndescription: Who buys.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, private: true, description: Where to write. }\n").unwrap();
+    fs::write(dir.join("types/acme.yaml"), acme("The one.", "priya@acme.example")).unwrap();
+    commit_by_hand(&dir, "Acme");
+    let srv = here(&dir, &[]);
+    let (st, j) = srv.page("/api/releases/mark", "Priya Shah", json!({ "name": "December release" }));
+    assert_eq!(st, 200, "{}", j);
+    // the value alone: for who may not see it nothing changed
+    fs::write(dir.join("types/acme.yaml"), acme("The one.", "lee@acme.example")).unwrap();
+    commit_by_hand(&dir, "They moved");
+    let (t, err) = ai(&srv, "releases", json!({ "name": "december-release" }));
+    assert!(!err && json_of(&t)["changes_since"] == 0 && !t.contains("@acme.example"), "{}", t);
+    fs::write(dir.join("types/acme.yaml"), acme("Our first buyer.", "lee@acme.example")).unwrap();
+    commit_by_hand(&dir, "Said better");
+    let (t, err) = ai(&srv, "releases", json!({ "name": "december-release" }));
+    assert!(!err && t.contains("Acme now picks Buyer's rows where a private field has a certain value"), "{}", t);
+    for args in [json!({ "name": "Acme" }), json!({ "name": "Acme", "release": "december-release" }), json!({ "name": "Buyer", "release": "december-release" })] {
+        let (d, err) = ai(&srv, "describe", args);
+        assert!(!err && d.contains("a private field has a certain value"), "{}", d);
+        assert!(!format!("{}{}", t, d).contains("@acme.example"), "{}{}", t, d);
+    }
+    let _ = fs::remove_dir_all(&s);
+}
+
 #[test]
 fn with_a_required_review_going_back_waits_for_another_person() {
     let (s, dir) = space("review");

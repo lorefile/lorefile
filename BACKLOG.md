@@ -29,11 +29,22 @@ A plain list of what is in the repository, what it is for, and what to do with i
 | Action `effects: create / remove` | Correct but rarely used; `validate` honours it. |
 | `--commit-edits` (one commit per change) | Keep for the hosted path; the Settings commit button covers local use. |
 
+## Team tools, after 0.4.39
+
+Steps 2 and 3 of [the spec](specs/2027-01-01-team-tools-open-source.md): changing outside production (Write, All, `change_with_tool`); changing in production, with somebody's yes. Found while building step 1, and left:
+
+- **Limits are counted in each server's memory:** two servers on one bucket give an app key twice its calls a minute, at most.
+- **The holder of an app key who leaves the team** stays named on it until the owner picks somebody else; the key goes on working.
+- **The log on Google Storage, twice within a second:** Google slows down a file that is written more than once a second, and a call's file is written as it starts and as it ends. Google may refuse the second writing of a short call; its line then stays "started", and the log doesn't say how it ended.
+- **The log's pages, where one ends within a millisecond:** lines are paged by their time, so two calls of the same millisecond on either side of a page's end can leave one of them off both pages. Both are in the log.
+- **An older MCP server that answers the first try with 500:** Lorefile tries the newer way of speaking first, and the older one when the server says it doesn't know it. A 500 is read as a fault, so such a server can't be added.
+- **The lock's key in the Mac's keychain,** and programs Lorefile starts itself (`npx …`): not planned yet.
+
 ## Bin
 
 | Piece | Why |
 |---|---|
-| The server executing actions with a credential vault (first Phase 3 draft) | Withdrawn by design: the ontology never runs anything and never holds credentials. |
+| The server executing actions with a credential vault (first Phase 3 draft) | Withdrawn by design: the ontology runs no action. Keys to other MCPs came back in 0.4.39, off by default, to read with: [team tools](README.md#team-tools-your-other-systems-through-lorefile). |
 | Dark theme | Removed. |
 | "Things" as the word for entities | Renamed. |
 | Separate example folders in the picker's place | Replaced by shipped read-only spaces. |
@@ -159,7 +170,7 @@ Built: export of the semantic model, ontology and mapping (all three pass Ossie'
 
 ## Hosted version, later
 
-Decided 2026-12-01: the hosted version ships as **0.4.0**, built to [specs/2026-12-01-hosted-plan.md](specs/2026-12-01-hosted-plan.md); the service holds credentials to the git home and notification channels only, never to a data system, and the binary holds none. What follows is the 2026-11-26 sketch it grew from. Decided 2026-11-26: the project launches as Lorefile, open source only, and the hosted plan (then called Stella Cloud) waits. It is collected here from ARCHITECTURE.md (§10, §11, §17.6 to §17.8), DEPLOY.md (§2C and the status table), PRODUCTION.md (§2) and the backlog above, so the design is not lost. The rules stand: a hosted copy runs the same open-source binary, never executes, and holds no third-party credentials. What it would add is one safe copy of each space that agents read, SSO and roles, an audit log, and GitHub sync.
+Decided 2026-12-01: the hosted version ships as **0.4.0**, built to [specs/2026-12-01-hosted-plan.md](specs/2026-12-01-hosted-plan.md); the service holds credentials to the git home and notification channels only, never to a data system, and the binary holds none. What follows is the 2026-11-26 sketch it grew from. Decided 2026-11-26: the project launches as Lorefile, open source only, and the hosted plan (then called Stella Cloud) waits. It is collected here from ARCHITECTURE.md (§10, §11, §17.6 to §17.8), DEPLOY.md (§2C and the status table), PRODUCTION.md (§2) and the backlog above, so the design is not lost. The rules stand: a hosted copy runs the same open-source binary, never executes, and holds no third-party credentials but those its owner adds as team tools. What it would add is one safe copy of each space that agents read, SSO and roles, an audit log, and GitHub sync.
 
 **What it would be.** The one copy, kept:
 
@@ -370,6 +381,10 @@ Three independent reviews of the 0.3.0 candidate (engineering, security, ontolog
 22. **`domains:` against "areas" in the names.**
 23. **Skips carry no who or when.**
 24. **W133 covers an entity's fields only.** A link's edge-table fields with no column aren't named by it, nor, for a parquet or duckdb table, a `columns:` entry naming a column the table lacks (DuckDB's rename passes over it and the field reads its own column, if there is one).
+
+### Left for later by the file fence of 0.4.39 (2027-01-02)
+
+1. **A pattern over tens of thousands of files is listed again for each question**, to see whether one came or went (40,000 files: 0.18 s a question in a debug build). Look at the folder's own time first, or ask the computer to tell when it changes.
 
 ### Left for later by the reviews of 0.4.38 (2026-12-29, `specs/2026-12-29-spaces-pr-view-and-advice.md`)
 

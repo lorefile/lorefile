@@ -579,6 +579,10 @@ struct Connection {
     /// branch. `None` (every connection allowed before 0.4.20 until answered): they wait as suggestions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     whose: Option<String>,
+    /// `read`: whoever allowed it lets it read with the team's other tools, as far as they may themselves (Part 4). None,
+    /// as every connection starts, and for a word a later Lorefile writes: not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_tools: Option<String>,
 }
 
 /// `oauth.json`'s version, and its version once a connection is a person's (#108).
@@ -722,6 +726,9 @@ pub struct Grant {
     pub person: Option<Person>,
     /// Whose AI an owner's connection is (My branch, decision 4): its saves go to that name's branch.
     pub whose: Option<String>,
+    /// It may read with the team's other tools, as far as its person may (or the owner).
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub team_tools: bool,
 }
 
 impl Grant {
@@ -1162,7 +1169,7 @@ impl Server {
         }
         let stale = c.last_used.map(|t| now - t >= USE_SAVE_EVERY).unwrap_or(true);
         c.last_used = Some(now);
-        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone(), person: c.person.clone(), whose: c.whose.clone() };
+        let grant = Grant { id: c.id.clone(), name: c.name.clone(), scopes: c.scopes.clone(), approved: c.approved, direct: c.writes == DIRECT, private: c.private, acts_as: c.acts_as.clone(), spaces: c.spaces.clone(), person: c.person.clone(), whose: c.whose.clone(), team_tools: c.team_tools.as_deref() == Some(crate::tokens::TOOLS_READ) };
         if stale && !self.cfg.shared {
             let _ = self.save(&mut st);
         }
@@ -1204,6 +1211,9 @@ impl Server {
                 });
                 if let Some(p) = &c.person {
                     j["person"] = json!(p.name);
+                }
+                if let Some(t) = &c.team_tools {
+                    j["team_tools"] = json!(t);
                 }
                 j
             })
@@ -1271,6 +1281,19 @@ impl Server {
         let mut st = self.lock();
         let c = st.store.connections.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no connection {}", id))?;
         c.acts_as = name;
+        self.save(&mut st)
+    }
+
+    /// Settings › Connections: whether it may read with the team's other tools. Whoever allowed it says yes (`of`, None for
+    /// the owner); the owner may switch anybody's off.
+    #[cfg(feature = "team-tools")]
+    pub fn set_team_tools(&self, id: &str, of: Option<&str>, on: bool) -> Result<(), String> {
+        let mut st = self.lock();
+        let c = st.store.connections.iter_mut().find(|c| c.id == id && of.is_none_or(|of| c.person.as_ref().is_some_and(|p| p.id == of))).ok_or_else(|| format!("no connection {}", id))?;
+        if let (None, true, Some(p)) = (of, on, &c.person) {
+            return Err(crate::tokens::only_theirs(&p.name));
+        }
+        c.team_tools = on.then(|| crate::tokens::TOOLS_READ.to_string());
         self.save(&mut st)
     }
 
@@ -1763,6 +1786,7 @@ impl Server {
                     spaces: code.spaces.clone(),
                     person: code.person.clone(),
                     whose: code.whose.clone(),
+                    team_tools: None,
                 };
                 if let Some(c) = st.codes.get_mut(&h) {
                     c.used_by = Some(conn.id.clone());

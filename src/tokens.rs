@@ -48,6 +48,15 @@ const VERSION_PEOPLE: u32 = 3;
 /// The file's version once it holds a customer key or a key-making key (customer keys, specs/2026-12-19-client-data-with-context.md,
 /// Part 3): an older Lorefile turns every named token off, rather than reading a customer key without its limits.
 const VERSION_KEYS: u32 = 4;
+/// The file's version once a token says what it is for, when it ends or that it uses the team's other tools
+/// (specs/2027-01-01-team-tools-open-source.md, Part 5): an older Lorefile turns every named token off, rather than reading
+/// a key without its end.
+const VERSION_APP_KEYS: u32 = 5;
+/// How long a secret that was replaced still works, in seconds: seven days, for the program to get the new one.
+#[cfg(feature = "team-tools")]
+const OLD_SECRET: i64 = 7 * 86_400;
+/// What a token's `team_tools` says when its person lets this AI app read with the team's other tools.
+pub const TOOLS_READ: &str = "read";
 /// The tools a customer key may be offered, at most (Part 3.1): it reads definitions, and nothing else.
 pub const CUSTOMER_TOOLS: [&str; 10] = ["summary", "can_answer", "describe", "search", "list", "where_is", "constraints_for", "validate", "neighbors", "releases"];
 /// The most tokens one person keeps for their AI apps, so nobody uses up the folder's.
@@ -109,6 +118,18 @@ pub struct Grant {
     pub customer: bool,
     /// A key-making key (Part 3.2): it makes, lists, shows and revokes customer keys on `/api/keys`, and reads no space.
     pub makes_keys: bool,
+    /// What the team's other tools know it by (`key_id`): never another key's, also not a later one of the same name.
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub id: String,
+    /// An app key: for production, or not. `None`: nobody said, so it gets none of the team's other tools.
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub production: Option<bool>,
+    /// The most calls it makes to them in a minute, when the owner changed it.
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub calls: Option<u32>,
+    /// A person's own AI app: the person lets it read with the tools they may use.
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub team_tools: bool,
 }
 
 impl Grant {
@@ -155,9 +176,80 @@ struct Stored {
     /// Who made a customer key: the key-making key's name, or the person who made it on the page or the command line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     made_by: Option<String>,
+    /// An app key (team tools, Part 5): for production, or not, for good. A file that holds one of these fields is written
+    /// as version 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    production: Option<bool>,
+    /// What the key is for, in the owner's words.
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    about: Option<String>,
+    /// Who looks after it; none: the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    holder: Option<Person>,
+    /// When it ends, RFC 3339; none: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ends: Option<String>,
+    /// The most calls it makes to the team's other tools in a minute; none: what every key gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calls: Option<u32>,
+    /// The hash of its first secret, once that was replaced: what it is known by (`key_id`, `bucket/current.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<String>,
+    /// The secret before this one, which works a while longer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    old: Option<Old>,
+    /// A person's own AI app (`read`): it may read with the team's other tools, as far as its person may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_tools: Option<String>,
+}
+
+/// A secret that was replaced, until it stops.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Old {
+    hash: String,
+    until: String,
+}
+
+/// A stored moment, in seconds since 1970. One that can't be read is long ago: what should have ended has.
+pub(crate) fn moment(t: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(t).map(|t| t.timestamp()).unwrap_or(0)
+}
+
+/// What a key is known by in `team-tools.json`: made from its first secret's hash, so a key that takes an old one's name
+/// is another key, every server that shares a bucket has the same one, and it stays when the secret is replaced.
+fn key_id(first: &str) -> String {
+    hash(&format!("lorefile-key-id:v1:{}", first)).trim_start_matches("sha256:").chars().take(16).collect()
 }
 
 impl Stored {
+    /// A new token that may do nothing yet beyond `level`.
+    fn new(name: &str, token: &str, level: Level) -> Stored {
+        Stored { name: name.to_string(), hash: hash(token), level, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces: None, person: None, app: None, customer: false, makes_keys: false, made_by: None, production: None, about: None, holder: None, ends: None, calls: None, first: None, old: None, team_tools: None }
+    }
+
+    fn id(&self) -> String {
+        key_id(self.first.as_deref().unwrap_or(&self.hash))
+    }
+
+    /// Whether it has ended: it is then refused as one that was revoked.
+    fn ended(&self, now: i64) -> bool {
+        self.ends.as_deref().is_some_and(|t| moment(t) <= now)
+    }
+
+    /// Whether it says something only version 5 knows.
+    fn is_v5(&self) -> bool {
+        self.app_key() || self.first.is_some() || self.old.is_some() || self.team_tools.is_some()
+    }
+
+    fn app_key(&self) -> bool {
+        self.production.is_some() || self.about.is_some() || self.holder.is_some() || self.ends.is_some() || self.calls.is_some()
+    }
+
+    /// Whether `h` is the hash of its secret, or of the one before it while that still works.
+    fn takes(&self, h: &str, now: i64) -> bool {
+        (hash_ok(&self.hash) && same_token(h, &self.hash)) || self.old.as_ref().is_some_and(|o| hash_ok(&o.hash) && same_token(h, &o.hash) && moment(&o.until) > now)
+    }
+
     fn created_at(&self) -> i64 {
         chrono::DateTime::parse_from_rfc3339(&self.created).map(|t| t.timestamp()).unwrap_or(0)
     }
@@ -169,7 +261,7 @@ impl Stored {
             Some(t) => Some(ToolSet::parse(t)?),
             None => None,
         };
-        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone(), person: self.person.clone().map(|p| (p, self.app.clone().unwrap_or_else(|| self.name.clone()))), customer: self.customer, makes_keys: self.makes_keys })
+        Ok(Grant { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), created: self.created_at(), tools, spaces: self.spaces.clone(), person: self.person.clone().map(|p| (p, self.app.clone().unwrap_or_else(|| self.name.clone()))), customer: self.customer, makes_keys: self.makes_keys, id: self.id(), production: self.production, calls: self.calls, team_tools: self.person.is_some() && self.team_tools.as_deref() == Some(TOOLS_READ) })
     }
 
     /// The fields a list shows: never the hash. `here`: the spaces the folder holds now, so a
@@ -183,7 +275,7 @@ impl Stored {
         } else {
             None
         };
-        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, person: self.person.as_ref().map(|p| p.name.clone()), app: self.app.clone(), kind, made_by: self.made_by.clone(), created: self.created.clone(), last_used: last_used.cloned() }
+        Row { name: self.name.clone(), level: self.level, private: self.private, acts_as: self.acts_as.clone(), tools: self.tools.clone(), spaces: self.spaces.clone(), gone, person: self.person.as_ref().map(|p| p.name.clone()), app: self.app.clone(), kind, made_by: self.made_by.clone(), created: self.created.clone(), last_used: last_used.cloned(), id: self.id(), production: self.production, about: self.about.clone(), holder: self.holder.as_ref().map(|p| p.name.clone()), ends: self.ends.clone(), ended: self.ended(chrono::Utc::now().timestamp()), old_until: self.old.as_ref().filter(|o| moment(&o.until) > chrono::Utc::now().timestamp()).map(|o| o.until.clone()), calls: self.calls, team_tools: self.team_tools.clone() }
     }
 }
 
@@ -220,6 +312,31 @@ pub struct Row {
     pub created: String,
     /// When it was last used, RFC 3339, from `tokens-used.json`.
     pub last_used: Option<String>,
+    /// What the team's other tools know it by (`key_id`); the page's list of them says it, no other.
+    #[serde(skip)]
+    #[cfg_attr(not(feature = "team-tools"), allow(dead_code))]
+    pub id: String,
+    /// An app key (team tools, Part 5): for production, or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub production: Option<bool>,
+    #[serde(rename = "for", skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Who looks after it, by name; none: the owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// When it ends, RFC 3339; none: never.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+    /// Until when the secret it had before still works, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_until: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub calls: Option<u32>,
+    /// A person's own AI app: `read` when it may read with the team's other tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team_tools: Option<String>,
 }
 
 /// Why `add` or `revoke` changed nothing: refused for what was asked (a name, the ceiling, a
@@ -280,9 +397,9 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.to_string()),
     };
-    let f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if !(VERSION..=VERSION_KEYS).contains(&f.version) {
-        return Err(format!("it is version {}, and this Lorefile reads versions {} to {}", f.version, VERSION, VERSION_KEYS));
+    let mut f: File = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if !(VERSION..=VERSION_APP_KEYS).contains(&f.version) {
+        return Err(format!("it is version {}, and this Lorefile reads versions {} to {}", f.version, VERSION, VERSION_APP_KEYS));
     }
     if let Some(t) = f.tokens.iter().find(|t| name_ok(&t.name).is_err() || !hash_ok(&t.hash)) {
         return Err(format!("the entry `{}` has a name or a hash Lorefile doesn't write", t.name.chars().take(40).collect::<String>()));
@@ -291,11 +408,24 @@ fn read_at(at: &crate::signin::Place) -> Result<Vec<Stored>, String> {
     if let Some(t) = f.tokens.iter().find(|t| t.person.is_some() && (t.level == Level::Direct || t.private)) {
         return Err(format!("the entry `{}` belongs to a person and may do more than suggest, which Lorefile doesn't write", t.name));
     }
+    // a customer key that was left with no space reads nothing, so it is one that isn't there: 0.4.29 to 0.4.38 wrote one
+    // when its space's name was taken again (`drop_space` revokes it now), and then no named token worked
+    f.tokens.retain(|t| !spaceless(t));
     // a customer key's limits, and a key-making key's, are fixed (Part 3): an entry that widens one is no file of Lorefile's
     if let Some(t) = f.tokens.iter().find(|t| (t.customer || t.makes_keys) && !fixed_ok(t)) {
         return Err(format!("the entry `{}` is a customer key or a key-making key with more rights than Lorefile writes", t.name));
     }
+    // an app key is nobody's own, and only ever reads or suggests; only a person's own AI app follows its person to the
+    // team's other tools (team tools, Part 5)
+    if let Some(t) = f.tokens.iter().find(|t| (t.app_key() && (t.person.is_some() || t.customer || t.makes_keys || t.level == Level::Direct)) || (t.team_tools.is_some() && t.person.is_none())) {
+        return Err(format!("the entry `{}` is an app key with more rights than Lorefile writes", t.name));
+    }
     Ok(f.tokens)
+}
+
+/// A customer key whose one space was taken off it, and nothing else about it changed.
+fn spaceless(t: &Stored) -> bool {
+    t.customer && t.spaces.as_ref().is_some_and(|s| s.is_empty()) && fixed_ok(&Stored { spaces: Some(vec!["one".into()]), ..t.clone() })
 }
 
 /// A customer key reads one space, never private, acts as no caller, belongs to nobody, and is offered the customer tools
@@ -315,7 +445,9 @@ fn write(root: &Path, tokens: &[Stored]) -> Result<(), String> {
     let path = at.to_write().map_err(|e| format!("could not save {}: {}", at.path.display(), e))?;
     // version 2 once a token names its spaces (#78), 3 once one is a person's (#108), so an older
     // Lorefile turns them all off
-    let version = if tokens.iter().any(|t| t.customer || t.makes_keys) {
+    let version = if tokens.iter().any(Stored::is_v5) {
+        VERSION_APP_KEYS
+    } else if tokens.iter().any(|t| t.customer || t.makes_keys) {
         VERSION_KEYS
     } else if tokens.iter().any(|t| t.person.is_some()) {
         VERSION_PEOPLE
@@ -400,7 +532,16 @@ fn known_spaces(root: &Path, ids: &[String]) -> Result<Option<Vec<String>>, Stri
 /// `spaces` the spaces it reaches (#78), every space when empty. `lorefile token add` and the
 /// library's `Tokens::add` both make one here; neither prints it here.
 pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>, spaces: &[String]) -> Result<String, Fail> {
+    add_for(root, name, level, private, acts_as, tools, spaces, None)
+}
+
+/// `add_in`, and for an app key what it is for (team tools, Part 5).
+#[allow(clippy::too_many_arguments)] // one more than `add_in`, which both the command line and the library call
+pub fn add_for(root: &Path, name: &str, level: Level, private: bool, acts_as: Option<&str>, tools: Option<&ToolSet>, spaces: &[String], key: Option<&AppKey>) -> Result<String, Fail> {
     name_ok(name).map_err(Fail::Refused)?;
+    if key.is_some() && level == Level::Direct {
+        return Err(Fail::Refused(NEVER_DIRECT.into()));
+    }
     let acts_as = match acts_as {
         Some(a) => crate::approvals::acts_as_flag(a).map_err(Fail::Refused)?,
         None => None,
@@ -414,9 +555,159 @@ pub fn add_in(root: &Path, name: &str, level: Level, private: bool, acts_as: Opt
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level, private, acts_as, created: stamp(chrono::Utc::now().timestamp()), tools: tools.map(|t| t.flag()), spaces, person: None, app: None, customer: false, makes_keys: false, made_by: None });
+        let mut made = Stored { private, acts_as, tools: tools.map(|t| t.flag()), spaces, ..Stored::new(name, &token, level) };
+        if let Some(k) = key {
+            k.put(&mut made)?;
+        }
+        tokens.push(made);
         Ok(token)
     })
+}
+
+/// What a key that may write straight in is told when it should become an app key.
+const NEVER_DIRECT: &str = "An app key may read, or suggest: what other services say can carry hidden orders, so a person accepts what it suggests. Use --level read or --level propose";
+
+/// What an app key is for (team tools, Part 5).
+#[derive(Debug, Clone, Default)]
+pub struct AppKey {
+    /// "The orders app, in QA".
+    pub about: Option<String>,
+    pub production: bool,
+    /// Who looks after it; none: the owner.
+    pub holder: Option<Person>,
+    /// When it ends (seconds since 1970); none: never.
+    pub ends: Option<i64>,
+}
+
+impl AppKey {
+    fn put(&self, t: &mut Stored) -> Result<(), Fail> {
+        let about = self.about.as_deref().map(|a| a.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|a| !a.is_empty());
+        if about.as_ref().is_some_and(|a| a.chars().count() > 100 || a.chars().any(|c| c.is_control())) {
+            return Err(Fail::Refused("say what the key is for in up to 100 characters, like: The orders app, in QA".into()));
+        }
+        if self.ends.is_some_and(|e| e <= chrono::Utc::now().timestamp()) {
+            return Err(Fail::Refused("a key ends later than now".into()));
+        }
+        (t.production, t.about, t.holder, t.ends) = (Some(self.production), about, self.holder.clone(), self.ends.map(stamp));
+        Ok(())
+    }
+}
+
+/// The days of `--ends` and of the page's list: `90d`, `1y`, or `never` (None).
+#[cfg(feature = "team-tools")]
+pub fn ends_in(text: &str) -> Result<Option<i64>, String> {
+    let t = text.trim().to_ascii_lowercase();
+    if t == "never" {
+        return Ok(None);
+    }
+    let days = match (t.strip_suffix('d'), t.strip_suffix('y')) {
+        (Some(n), _) => n.parse::<i64>().ok(),
+        (_, Some(n)) => n.parse::<i64>().ok().and_then(|y| y.checked_mul(365)),
+        _ => None,
+    };
+    match days.filter(|d| (1..=3650).contains(d)) {
+        Some(d) => Ok(Some(chrono::Utc::now().timestamp() + d * 86_400)),
+        None => Err(format!("`{}` isn't a length of time: 90d, 1y, or never", text.trim())),
+    }
+}
+
+/// Find the token `name` that can be an app key: nobody's own AI app, no customer key, no key-making key.
+#[cfg(feature = "team-tools")]
+fn app_key_of<'t>(tokens: &'t mut [Stored], name: &str) -> Result<&'t mut Stored, Fail> {
+    let t = tokens.iter_mut().find(|t| t.name == name).ok_or_else(|| Fail::Refused(format!("no token named {}. lorefile token list shows them.", name)))?;
+    let why = if t.customer {
+        "is a customer key: it never reaches the team's other tools"
+    } else if t.makes_keys {
+        "is a key-making key: it never reaches the team's other tools"
+    } else if t.person.is_some() {
+        "is a person's own AI app: it may use what its person may"
+    } else {
+        return Ok(t);
+    };
+    Err(Fail::Refused(format!("{} {}", name, why)))
+}
+
+/// Say what a key made before is for, once: for production or not never changes after (Part 5). Its `key_id`.
+#[cfg(feature = "team-tools")]
+pub fn mark(root: &Path, name: &str, key: &AppKey) -> Result<String, Fail> {
+    change(root, |tokens| {
+        let t = app_key_of(tokens, name)?;
+        if let Some(p) = t.production {
+            return Err(Fail::Refused(format!("{} is {} for good. Make another key for the other.", name, if p { "for production" } else { "not for production" })));
+        }
+        if t.level == Level::Direct {
+            return Err(Fail::Refused(NEVER_DIRECT.into()));
+        }
+        key.put(t)?;
+        Ok(t.id())
+    })
+}
+
+/// A new secret for the same key, to be shown once: the one it had works for seven more days, or stops `at_once`. `ends`:
+/// its new end, as the key was for an end before; none keeps what it had.
+#[cfg(feature = "team-tools")]
+pub fn replace(root: &Path, name: &str, at_once: bool, ends: Option<Option<i64>>) -> Result<String, Fail> {
+    change(root, |tokens| {
+        let t = app_key_of(tokens, name)?;
+        if t.production.is_none() {
+            return Err(Fail::Refused(format!("say first what {} is for: for production, or not", name)));
+        }
+        let now = chrono::Utc::now().timestamp();
+        if t.ended(now) && ends.is_none() {
+            return Err(Fail::Refused(format!("{} has ended. Say when the new secret ends.", name)));
+        }
+        let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
+        let was = std::mem::replace(&mut t.hash, hash(&token));
+        // (an ended key's old secret stays stopped)
+        t.old = (!at_once && !t.ended(now)).then(|| Old { hash: was.clone(), until: stamp(now + OLD_SECRET) });
+        t.first.get_or_insert(was);
+        if let Some(e) = ends {
+            t.ends = e.map(stamp);
+        }
+        Ok(token)
+    })
+}
+
+/// How many calls a minute the key makes to the team's other tools at most (`None`: what every key gets), and who looks
+/// after it, when either is said.
+#[cfg(feature = "team-tools")]
+pub fn set_key(root: &Path, name: &str, calls: Option<Option<u32>>, holder: Option<Option<Person>>) -> Result<(), Fail> {
+    if calls.flatten().is_some_and(|n| !(1..=6000).contains(&n)) {
+        return Err(Fail::Refused("a key makes 1 to 6000 calls a minute at most".into()));
+    }
+    change(root, |tokens| {
+        let t = app_key_of(tokens, name)?;
+        if t.production.is_none() {
+            return Err(Fail::Refused(format!("say first what {} is for: for production, or not", name)));
+        }
+        if let Some(c) = calls {
+            t.calls = c;
+        }
+        if let Some(h) = holder {
+            t.holder = h;
+        }
+        Ok(())
+    })
+}
+
+/// Whether the AI app `name` may read with the team's other tools, as far as its person may. That person alone says yes
+/// (`of`); the owner (`None`) may only switch it off.
+#[cfg(feature = "team-tools")]
+pub fn set_team_tools(root: &Path, name: &str, of: Option<&str>, on: bool) -> Result<(), Fail> {
+    change(root, |tokens| {
+        let t = tokens.iter_mut().find(|t| t.name == name && t.person.as_ref().is_some_and(|p| of.is_none_or(|of| p.id == of))).ok_or_else(|| Fail::Refused(format!("no AI app named {}", name)))?;
+        if let (None, true, Some(p)) = (of, on, &t.person) {
+            return Err(Fail::Refused(only_theirs(&p.name)));
+        }
+        t.team_tools = on.then(|| TOOLS_READ.to_string());
+        Ok(())
+    })
+}
+
+/// Why nobody but its person switches the team's other tools on for an AI app.
+#[cfg(feature = "team-tools")]
+pub fn only_theirs(name: &str) -> String {
+    format!("this is {}'s AI app, and only {} says that it may use the team's other tools", name, name)
 }
 
 /// "Connect my AI" (#108): a token for one of a person's AI apps, which reads, and suggests unless
@@ -439,7 +730,7 @@ pub fn add_theirs(root: &Path, person: &Person, app: &str, level: Level) -> Resu
         let name = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{}-{}", base, n))).find(|n| !tokens.iter().any(|t| &t.name == n)).unwrap_or_default();
         name_ok(&name).map_err(Fail::Refused)?;
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.clone(), hash: hash(&token), level, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces: None, person: Some(person.clone()), app: Some(app), customer: false, makes_keys: false, made_by: None });
+        tokens.push(Stored { person: Some(person.clone()), app: Some(app), ..Stored::new(&name, &token, level) });
         Ok((name, token))
     })
 }
@@ -476,7 +767,7 @@ pub fn add_customer(root: &Path, name: &str, space: &str, tools: &[String], made
             return Err(Fail::Refused(format!("{} customer keys is the most. Revoke one first.", MAX_CUSTOMER)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level: Level::Read, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: Some(set.flag()), spaces: Some(vec![id.clone()]), person: None, app: None, customer: true, makes_keys: false, made_by });
+        tokens.push(Stored { tools: Some(set.flag()), spaces: Some(vec![id.clone()]), customer: true, made_by, ..Stored::new(name, &token, Level::Read) });
         Ok(token)
     })
 }
@@ -501,7 +792,7 @@ pub fn add_key_maker(root: &Path, name: &str, spaces: &[String]) -> Result<Strin
             return Err(Fail::Refused(format!("{} named tokens is the most. Revoke one first.", MAX)));
         }
         let token = format!("{}{}", PREFIX, random(32).ok_or_else(|| Fail::Io("the operating system gave no random bytes for the token".into()))?);
-        tokens.push(Stored { name: name.to_string(), hash: hash(&token), level: Level::Read, private: false, acts_as: None, created: stamp(chrono::Utc::now().timestamp()), tools: None, spaces, person: None, app: None, customer: false, makes_keys: true, made_by: None });
+        tokens.push(Stored { spaces, makes_keys: true, ..Stored::new(name, &token, Level::Read) });
         Ok(token)
     })
 }
@@ -536,18 +827,31 @@ pub fn customer_key_counts(root: &Path) -> HashMap<String, usize> {
 
 /// The named tokens whose own list names the space `id`, by name (access per space, Part 10: a new space that
 /// takes an id still on somebody's list asks first).
-pub fn listing(root: &Path, id: &str) -> Vec<String> {
-    read(root).map(|t| t.iter().filter(|t| t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).map(|t| t.name.clone()).collect()).unwrap_or_default()
+pub fn listing(root: &Path, id: &str) -> Result<Vec<String>, String> {
+    let all = read(root).map_err(|why| format!("{} can't be read ({})", NAME, why))?;
+    Ok(all.iter().filter(|t| t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id))).map(|t| t.name.clone()).collect())
+}
+
+/// What `drop_space` did: how many lists the space was in, and the customer keys it revoked, by name, for the line in
+/// the team's log and the event (`keys::told_gone`).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Dropped {
+    pub lists: usize,
+    pub revoked: Vec<(String, Gone)>,
 }
 
 /// Take the space `id` out of every token's own list: a token whose list named it alone then reaches no space
-/// ("no space (connect it again)"), never every space. How many lists it was in.
-pub fn drop_space(root: &Path, id: &str) -> Result<usize, Fail> {
-    if listing(root, id).is_empty() {
-        return Ok(0);
+/// ("no space (connect it again)"), never every space. A customer key reads exactly one space, so one that read this is
+/// revoked: with no space it would be a key Lorefile doesn't write, and the whole file would count as damaged.
+pub fn drop_space(root: &Path, id: &str) -> Result<Dropped, Fail> {
+    if listing(root, id).map_err(Fail::Io)?.is_empty() {
+        return Ok(Dropped::default());
     }
     change(root, |tokens| {
-        let mut n = 0;
+        let of_it = |t: &Stored| t.customer && t.spaces.as_ref().is_some_and(|l| l.iter().any(|s| s == id));
+        let revoked: Vec<(String, Gone)> = tokens.iter().filter(|t| of_it(t)).map(|t| (t.name.clone(), Gone::of(t.clone()))).collect();
+        tokens.retain(|t| !of_it(t));
+        let mut n = revoked.len();
         for t in tokens.iter_mut() {
             if let Some(l) = t.spaces.as_mut() {
                 let before = l.len();
@@ -557,7 +861,7 @@ pub fn drop_space(root: &Path, id: &str) -> Result<usize, Fail> {
                 }
             }
         }
-        Ok(n)
+        Ok(Dropped { lists: n, revoked })
     })
 }
 
@@ -737,7 +1041,8 @@ impl Live {
             return None;
         }
         let h = hash(bearer);
-        let found = st.tokens.iter().find(|t| hash_ok(&t.hash) && same_token(&h, &t.hash) && self.held(t))?.clone();
+        let now = chrono::Utc::now().timestamp();
+        let found = st.tokens.iter().find(|t| t.takes(&h, now) && !t.ended(now) && self.held(t))?.clone();
         let grant = match found.grant() {
             Ok(g) => g,
             Err(why) => {
@@ -747,7 +1052,6 @@ impl Live {
                 return None;
             }
         };
-        let now = chrono::Utc::now().timestamp();
         st.used.insert(found.name.clone(), now);
         if st.saved.get(&found.name).is_none_or(|at| now - at >= USE_SAVE_EVERY) {
             st.saved.insert(found.name.clone(), now);
@@ -797,7 +1101,8 @@ impl Live {
     pub fn has(&self, name: &str, created: i64) -> bool {
         let mut st = self.lock();
         self.reload(&mut st);
-        st.broken.is_none() && st.tokens.iter().any(|t| t.name == name && t.created_at() == created && self.held(t))
+        let now = chrono::Utc::now().timestamp();
+        st.broken.is_none() && st.tokens.iter().any(|t| t.name == name && t.created_at() == created && !t.ended(now) && self.held(t))
     }
 
     /// The page's Revoke: the file read fresh, the name taken out, written. `of`: a person takes out
@@ -841,6 +1146,111 @@ mod tests {
 
     fn live(d: &Path) -> Live {
         Live::open(d, Arc::new(crate::team::Live::open(d)))
+    }
+
+    /// Team tools, Part 5: what a key is for makes the file version 5, which an older Lorefile refuses whole.
+    #[cfg(feature = "team-tools")]
+    #[test]
+    fn an_app_key_says_what_it_is_for_once_and_ends() {
+        let d = folder("app-key");
+        let (priya, _) = crate::team::add(&d, "Priya").unwrap();
+        let version = || serde_json::from_str::<Json>(&std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap()).unwrap()["version"].clone();
+        let before = add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        add(&d, "writes", Level::Direct, false, None, None).unwrap();
+        let (own, own_token) = add_theirs(&d, &priya, "Claude", Level::Propose).unwrap();
+        assert_eq!(version(), 3);
+        let now = chrono::Utc::now().timestamp();
+        let key = |production| AppKey { about: Some(" The orders app,  in QA ".into()), production, holder: Some(priya.clone()), ends: Some(now + 90 * 86_400) };
+        let token = add_for(&d, "orders-app-qa", Level::Read, false, None, None, &[], Some(&key(false))).unwrap();
+        assert_eq!(version(), 5);
+        let t = live(&d);
+        let (was, qa) = (t.check(&before).unwrap(), t.check(&token).unwrap());
+        assert_eq!((was.production, qa.production, qa.calls, qa.team_tools), (None, Some(false), None, false));
+        assert!(was.id.len() == 16 && was.id != qa.id);
+        let row = |name: &str| list(&d).unwrap().into_iter().find(|r| r.name == name).unwrap();
+        let r = row("orders-app-qa");
+        assert_eq!((r.about.as_deref(), r.holder.as_deref(), r.ended, r.id == qa.id), (Some("The orders app, in QA"), Some("Priya"), false, true));
+        // a key from before says it once; for production or not is for good
+        assert_eq!(mark(&d, "nightly", &key(true)).unwrap(), was.id);
+        for (name, says) in [("nightly", "for production for good"), ("orders-app-qa", "not for production for good"), ("writes", "may read, or suggest"), (own.as_str(), "a person's own AI app"), ("nobody", "no token named nobody")] {
+            let e = mark(&d, name, &key(false)).unwrap_err().to_string();
+            assert!(e.contains(says), "{}: {}", name, e);
+        }
+        assert!(add_for(&d, "x", Level::Direct, false, None, None, &[], Some(&key(false))).unwrap_err().to_string().contains("may read, or suggest"));
+        // its end is checked on every request, and it can't be one that is over
+        assert!(add_for(&d, "x", Level::Read, false, None, None, &[], Some(&AppKey { ends: Some(now - 1), ..key(false) })).is_err());
+        let text = std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap();
+        std::fs::write(d.join(".lorefile/tokens.json"), text.replace(&stamp(now + 90 * 86_400), &stamp(now - 1))).unwrap();
+        assert!(t.check(&token).is_none() && !t.has("orders-app-qa", qa.created) && row("orders-app-qa").ended);
+        assert!(t.check(&own_token).is_some());
+        // more than Lorefile writes turns every one off
+        let odd = |from: &str, to: &str| {
+            std::fs::write(d.join(".lorefile/tokens.json"), text.replacen(from, to, 1)).unwrap();
+            let off = t.check(&own_token).is_none();
+            std::fs::write(d.join(".lorefile/tokens.json"), format!("{} ", text)).unwrap();
+            assert!(t.check(&own_token).is_some());
+            off
+        };
+        assert!(odd("\"level\": \"direct\"", "\"level\": \"direct\", \"production\": true") && odd("\"app\": \"Claude\"", "\"app\": \"Claude\", \"production\": true") && odd("\"level\": \"direct\"", "\"level\": \"direct\", \"team_tools\": \"read\""));
+        for (text, fine) in [("90d", true), ("1y", true), (" Never ", true), ("0d", false), ("90", false), ("4000d", false), ("-3d", false), ("", false)] {
+            assert_eq!(ends_in(text).is_ok(), fine, "{}", text);
+        }
+        assert!(ends_in("never").unwrap().is_none() && (ends_in("90d").unwrap().unwrap() - now - 90 * 86_400).abs() < 5);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(feature = "team-tools")]
+    #[test]
+    fn a_replaced_secret_stops_after_seven_days_or_at_once() {
+        let d = folder("replace");
+        let first = add_for(&d, "orders-app", Level::Read, false, None, None, &[], Some(&AppKey { production: true, ..Default::default() })).unwrap();
+        let t = live(&d);
+        let id = t.check(&first).unwrap().id;
+        let second = replace(&d, "orders-app", false, None).unwrap();
+        assert!(t.check(&first).is_some_and(|g| g.id == id) && t.check(&second).is_some_and(|g| g.id == id), "the same key");
+        let file = d.join(".lorefile/tokens.json");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(&first) && !text.contains(&second));
+        let until = list(&d).unwrap()[0].old_until.clone().unwrap();
+        assert!((moment(&until) - chrono::Utc::now().timestamp() - 7 * 86_400).abs() < 5, "{}", until);
+        // seven days later
+        std::fs::write(&file, text.replace(&until, "2026-12-01T09:00:00Z")).unwrap();
+        assert!(t.check(&first).is_none() && t.check(&second).is_some() && list(&d).unwrap()[0].old_until.is_none());
+        // it leaked: the one it had stops now, and so does the one before
+        let third = replace(&d, "orders-app", true, None).unwrap();
+        assert!(t.check(&first).is_none() && t.check(&second).is_none() && t.check(&third).is_some_and(|g| g.id == id));
+        let fourth = replace(&d, "orders-app", false, None).unwrap();
+        let fifth = replace(&d, "orders-app", false, Some(None)).unwrap();
+        assert!(t.check(&third).is_none() && t.check(&fourth).is_some() && t.check(&fifth).is_some(), "two at most");
+        // a new key with the old one's name is another key
+        revoke(&d, "orders-app").unwrap();
+        let other = add_for(&d, "orders-app", Level::Read, false, None, None, &[], Some(&AppKey { production: true, ..Default::default() })).unwrap();
+        assert!(t.check(&fifth).is_none() && t.check(&other).is_some_and(|g| g.id != id));
+        add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        assert!(replace(&d, "nightly", false, None).unwrap_err().to_string().contains("say first what nightly is for"));
+        set_key(&d, "orders-app", Some(Some(5)), None).unwrap();
+        assert_eq!(t.check(&other).unwrap().calls, Some(5));
+        assert!(set_key(&d, "orders-app", Some(Some(0)), None).is_err() && set_key(&d, "nightly", Some(Some(5)), None).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(feature = "team-tools")]
+    #[test]
+    fn a_persons_ai_app_uses_the_teams_tools_when_they_say_so() {
+        let d = folder("own-tools");
+        let ((sam, _), (priya, _)) = (crate::team::add(&d, "Sam").unwrap(), crate::team::add(&d, "Priya").unwrap());
+        let (name, token) = add_theirs(&d, &sam, "Claude", Level::Propose).unwrap();
+        add(&d, "nightly", Level::Read, false, None, None).unwrap();
+        let t = live(&d);
+        assert!(!t.check(&token).unwrap().team_tools, "it starts off");
+        assert!(set_team_tools(&d, &name, Some(&priya.id), true).is_err() && set_team_tools(&d, "nightly", None, true).is_err());
+        assert!(set_team_tools(&d, &name, None, true).unwrap_err().to_string().contains("only Sam says"), "the owner can't");
+        set_team_tools(&d, &name, Some(&sam.id), true).unwrap();
+        assert!(t.check(&token).unwrap().team_tools);
+        set_team_tools(&d, &name, None, false).unwrap();
+        assert!(!t.check(&token).unwrap().team_tools);
+        assert!(std::fs::read_to_string(d.join(".lorefile/tokens.json")).unwrap().contains("\"version\": 3"), "nothing of version 5 is left");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     /// #108: a person's AI app says whose it is, makes the file version 3, and ends with the person.
@@ -962,7 +1372,7 @@ mod tests {
         assert!(tokens.check(&t).is_some());
         let no_hash = good.replace(&format!("\"hash\": \"{}\",", hash(&t)), "");
         let empty_hash = good.replace(&hash(&t), "");
-        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 5, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
+        for broken in ["", "{", "not json", "{\"version\": 1}", "{\"version\": 6, \"tokens\": []}", no_hash.as_str(), empty_hash.as_str(), &good[..good.len() / 2]] {
             // a different size each time, so the server sees the change
             std::fs::write(d.join(".lorefile/tokens.json"), broken).unwrap();
             assert!(tokens.check(&t).is_none(), "{:?}", broken);
@@ -1139,7 +1549,7 @@ mod tests {
 
     #[test]
     fn the_label_names_the_token_and_its_day() {
-        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None, person: None, customer: false, makes_keys: false };
+        let g = Grant { name: "nightly".into(), level: Level::Propose, private: false, acts_as: None, created: 1_764_930_000, tools: None, spaces: None, person: None, customer: false, makes_keys: false, id: String::new(), production: None, calls: None, team_tools: false };
         assert_eq!(g.label(), "agent via MCP (token \"nightly\", made 5 Dec)");
     }
 }

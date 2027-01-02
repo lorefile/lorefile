@@ -13,6 +13,7 @@
 //!   drafts/sam/<print>.pack
 //!   proposals/<id>/<print>.json  a suggestion's card
 //!   state/<print>                private/, the activity log, who may come in
+//!   team-tools-log/<time>.json   a call to another service, or a change of who may use what, for 90 days (team tools; no part of a save)
 //! ```
 //!
 //! `home` has the order of things, `current` what may be in `current.json`, `google` Google's part.
@@ -165,6 +166,12 @@ trait Bucket: Send + Sync {
     fn put(&self, name: &str, bytes: &[u8], only_if: u64, limit: std::time::Duration) -> Result<u64, Fail>;
     /// The first files' names.
     fn list(&self, limit: std::time::Duration) -> Result<Vec<String>, Fail>;
+    /// The names that start with `folder`, from `after` on, in order, `most` of them (1000 at most).
+    #[cfg(feature = "team-tools")]
+    fn names(&self, folder: &str, after: &str, most: usize, limit: std::time::Duration) -> Result<Vec<String>, Fail>;
+    /// Take a file out for good; one that isn't there is no error.
+    #[cfg(feature = "team-tools")]
+    fn delete(&self, name: &str, limit: std::time::Duration) -> Result<(), Fail>;
     /// How this server signs in, in words, with nothing of the key.
     fn signed_in(&self) -> &'static str;
     /// Where the files really go when that isn't the company's own address.
@@ -313,6 +320,31 @@ impl Home {
     }
 
     pub fn access<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnOnce(Moved) -> T) -> T {
+        match *self {}
+    }
+
+    #[cfg(feature = "team-tools")]
+    pub fn write_lists<T>(&self, _moved: &dyn Fn(Moved), _run: impl FnMut(Moved) -> T) -> Result<T, String> {
+        match *self {}
+    }
+
+    #[cfg(feature = "team-tools")]
+    pub fn note_put(&self, _name: &str, _bytes: &[u8], _was: Option<u64>) -> Result<u64, String> {
+        match *self {}
+    }
+
+    #[cfg(feature = "team-tools")]
+    pub fn note_names(&self, _folder: &str, _after: &str, _most: usize) -> Result<Vec<String>, String> {
+        match *self {}
+    }
+
+    #[cfg(feature = "team-tools")]
+    pub fn notes(&self, _names: &[String]) -> Result<Vec<Vec<u8>>, String> {
+        match *self {}
+    }
+
+    #[cfg(feature = "team-tools")]
+    pub fn note_drop(&self, _names: &[String]) {
         match *self {}
     }
 

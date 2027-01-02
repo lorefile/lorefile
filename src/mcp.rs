@@ -1667,7 +1667,13 @@ impl<'a> Server<'a> {
     /// What a save changes as a list, and what to do next (0.4.38): at most three steps, the ones about what this save
     /// wrote first.
     pub(crate) fn list_and_steps(ont: &Ontology, after: &Ontology, changes: &[Json], diags: &[crate::validate::Diag], held: Option<&crate::private::PrivateSet>, around: Option<&crate::clash::Around>) -> (Json, Vec<Json>) {
-        let list = crate::changelist::of(ont, after, changes, None, held, crate::changelist::ANSWER);
+        // (before the list cuts a long sentence: half a value would be left of one)
+        let said = held.filter(|h| !h.is_empty()).map(|h| {
+            let mut all = changes.to_vec();
+            crate::private::Scrub::new(after, h).picked_in_changes(&mut all);
+            all
+        });
+        let list = crate::changelist::of(ont, after, said.as_deref().unwrap_or(changes), None, held, crate::changelist::ANSWER);
         let steps = around.and_then(|a| a.advice.as_ref()).map(|a| {
             let wrote = crate::advice::Wrote { entities: changes.iter().filter(|c| c["kind"] == "entity").filter_map(|c| c["name"].as_str().map(String::from)).collect(), more: changes.iter().any(|c| c["kind"] != "entity") };
             crate::advice::steps(after, diags, a, &wrote).iter().take(crate::advice::STEPS).map(crate::advice::Step::json).collect()
@@ -6976,7 +6982,7 @@ pub(crate) fn serve_lines(hub: &mut Hub<'_>, reader: impl BufRead, mut out: impl
 
 // the catalogue's own copies of each view's text (`sqlite_master`, `pg_views`, the views of
 // `information_schema`) are DuckDB's views by other names (0.4.0 review, S2)
-static GUEST_BLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(current_setting|duckdb_settings|duckdb_secrets|duckdb_extensions|duckdb_databases|duckdb_views|getenv|pragma_[a-z_]+|sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pg_views|pg_matviews|information_schema\s*\.\s*views)\b").unwrap());
+static GUEST_BLOCKED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(current_setting|duckdb_settings|duckdb_secrets|duckdb_extensions|duckdb_databases|duckdb_views|getenv|pragma_[a-z_]+|sqlite_master|sqlite_schema|sqlite_temp_master|sqlite_temp_schema|pg_views|pg_matviews|pg_get_viewdef|json_serialize_plan|information_schema\s*\.\s*views)\b").unwrap());
 
 /// The ontology's own tables in the SQL door (`duck::ontology_tables`): their rows are definitions.
 static ONTOLOGY_TABLES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(nodes|properties|edges|constraints|actions|sources|decisions|parts)\b").unwrap());
@@ -7314,7 +7320,7 @@ mod tests {
 
     #[test]
     fn s2_a_connection_reads_no_catalogue_copy_of_a_views_text() {
-        for sql in ["select sql from sqlite_master", "SELECT * FROM sqlite_schema", "select * from pg_catalog.pg_views", "select definition from PG_VIEWS", "select view_definition from information_schema.views", "select * from information_schema . views", "select sql from duckdb_views()"] {
+        for sql in ["select sql from sqlite_master", "SELECT * FROM sqlite_schema", "select * from pg_catalog.pg_views", "select definition from PG_VIEWS", "select view_definition from information_schema.views", "select * from information_schema . views", "select sql from duckdb_views()", "select pg_get_viewdef(oid) from pg_class", "select json_serialize_plan('select * from Engagement')"] {
             assert!(guest_blocked_sql(sql).is_some(), "{}", sql);
         }
         for sql in ["select * from Engagement", "select * from information_schema.columns", "select view_name from nodes"] {

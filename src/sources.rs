@@ -273,8 +273,10 @@ pub fn data_dirs() -> &'static [std::path::PathBuf] {
 pub struct Fenced {
     /// The real path; a glob keeps its pattern after the real folder.
     pub path: std::path::PathBuf,
-    /// The folder it reads from: the only one DuckDB is let into for it.
+    /// The folder it is in; of a pattern, the one before the first wildcard.
     pub dir: std::path::PathBuf,
+    /// What a pattern says after that folder; `None` for a name.
+    pub pattern: Option<std::path::PathBuf>,
 }
 
 /// Why a file a source names is not read here.
@@ -282,19 +284,56 @@ pub struct Fenced {
 pub enum Unfenced {
     /// Outside the space's folder and every `--data-dir`, where it really is.
     Outside(std::path::PathBuf),
+    /// Inside, and it or a folder it is in has a name that starts with a dot: `.lorefile` holds the server's
+    /// own logins and keys, `.git` may hold one in a remote's address, `.env` is made to hold them.
+    Hidden(std::path::PathBuf),
+    /// Inside, and a `.yaml` or `.yml` file: those hold definitions, and a private one read as rows would be shown
+    /// to everybody who reads the space's rows. Which one is never said: a link may lead to a private one.
+    Definitions,
     /// Inside, but not there (nothing is let in for it).
     Missing,
 }
 
-/// Is a real path inside the space's real folder or a `--data-dir`?
-fn within(real: &std::path::Path, root: &std::path::Path) -> bool {
-    real.starts_with(root) || data_dirs().iter().any(|d| real.starts_with(d))
+/// Does a name start with a dot (`..` and `.` are no names)?
+fn dotted(c: &std::path::Component) -> bool {
+    matches!(c, std::path::Component::Normal(n) if n.to_string_lossy().starts_with('.'))
+}
+
+/// Does this name say a file of definitions (`.yaml`, `.yml`), in upper or lower case?
+fn is_yaml(name: &str) -> bool {
+    // (on Windows `a.yaml::$DATA` is the file `a.yaml` too)
+    let name = if cfg!(windows) { name.split(':').next().unwrap_or(name) } else { name };
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
+/// May a real path be read: inside the space's real folder or one of `dirs` (each `--data-dir`), with no
+/// name that starts with a dot on the way down from there, and no file of definitions (the space's own, or those of
+/// another space in a `--data-dir`). The folder itself may be under a hidden one.
+fn inside(real: &std::path::Path, root: &std::path::Path, dirs: &[std::path::PathBuf]) -> Result<(), Unfenced> {
+    let mut hidden = false;
+    for base in std::iter::once(root).chain(dirs.iter().map(|d| d.as_path())) {
+        match real.strip_prefix(base) {
+            Ok(rest) if rest.components().any(|c| dotted(&c)) => hidden = true,
+            Ok(_) if real.file_name().is_some_and(|n| is_yaml(&n.to_string_lossy())) && !real.is_dir() => return Err(Unfenced::Definitions),
+            Ok(_) => return Ok(()),
+            Err(_) => {}
+        }
+    }
+    Err(if hidden { Unfenced::Hidden(real.to_path_buf()) } else { Unfenced::Outside(real.to_path_buf()) })
+}
+
+fn within(real: &std::path::Path, root: &std::path::Path) -> Result<(), Unfenced> {
+    inside(real, root, data_dirs())
 }
 
 /// Where a file a csv, parquet, duckdb or markdown source names really is, when it is inside the
 /// space's folder or a `--data-dir`: `..` and links are followed first, so neither leaves the
-/// folder. A glob (`orders_*.csv`) is judged by its folder and may not climb out with `..`. A file
-/// that is not there is judged by where it would be.
+/// folder. Nothing below either whose name starts with a dot, or that is in such a folder, is read
+/// (0.4.39): a space served by itself keeps the server's own logins in its `.lorefile`. Nor is a `.yaml` or
+/// `.yml` file: it holds definitions, and may hold private ones. A glob
+/// (`orders_*.csv`) is judged by its folder and may not climb out with `..`; the files it finds
+/// are judged one by one (`found`). A file that is not there is judged by where it would be.
+/// In a pattern `\` parts two names as `/` does, on every computer, as DuckDB has it.
 ///
 /// A name with `*`, `?` or `[` in it that is on disk as written (a file, a folder or a link called
 /// `star*.md` or `out[1]`) is a name, not a pattern: it is judged by where it really is, as any
@@ -315,27 +354,195 @@ pub fn fence(root: &std::path::Path, p: &std::path::Path) -> Result<Fenced, Unfe
     if let Some(at) = parts.iter().skip(on_disk).position(wild).map(|i| i + on_disk) {
         // the folder before the first wildcard must be real; the pattern after it never climbs
         let dir: PathBuf = parts[..at].iter().collect();
-        let pattern: PathBuf = parts[at..].iter().collect();
-        if parts[at..].iter().any(|c| matches!(c, Component::ParentDir)) {
+        let written: Vec<String> = parts[at..].iter().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+        let written: Vec<&str> = written.iter().flat_map(|c| c.split('\\')).filter(|n| !n.is_empty() && *n != ".").collect();
+        if written.contains(&"..") {
             return Err(Unfenced::Outside(p.to_path_buf()));
         }
-        return match std::fs::canonicalize(&dir) {
-            Ok(real) if within(&real, &root) => Ok(Fenced { path: real.join(pattern), dir: real }),
-            Ok(real) => Err(Unfenced::Outside(real.join(pattern))),
-            Err(_) => Err(if within(&lexical(&dir), &root) { Unfenced::Missing } else { Unfenced::Outside(lexical(&dir).join(pattern)) }),
+        // (a pattern that asks for hidden names, or for definitions, is refused as such; any other passes them over)
+        let asks = written.iter().any(|n| n.starts_with('.'));
+        let yaml = written.last().is_some_and(|n| is_yaml(n));
+        let pattern = PathBuf::from(written.join("/"));
+        let said = |why: Unfenced| match why {
+            Unfenced::Outside(at) => Unfenced::Outside(at.join(&pattern)),
+            Unfenced::Hidden(at) => Unfenced::Hidden(at.join(&pattern)),
+            other => other,
+        };
+        let real = std::fs::canonicalize(&dir);
+        within(real.as_deref().unwrap_or(&lexical(&dir)), &root).map_err(said)?;
+        return match real {
+            Ok(real) if asks => Err(Unfenced::Hidden(real.join(pattern))),
+            Ok(_) if yaml => Err(Unfenced::Definitions),
+            Ok(real) => Ok(Fenced { path: real.join(&pattern), dir: real, pattern: Some(pattern) }),
+            Err(_) => Err(Unfenced::Missing),
         };
     }
-    match std::fs::canonicalize(p) {
-        Ok(real) if within(&real, &root) => {
-            let dir = real.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| real.clone());
-            Ok(Fenced { path: real, dir })
+    let real = std::fs::canonicalize(p);
+    within(real.as_deref().unwrap_or(&lexical(p)), &root)?;
+    let real = real.map_err(|_| Unfenced::Missing)?;
+    Ok(Fenced { dir: real.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| real.clone()), path: real, pattern: None })
+}
+
+/// What a source's name or pattern stands for (`found`).
+#[cfg(any(feature = "duckdb", test))]
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    /// The files that are read, each where it really is, sorted.
+    pub files: Vec<std::path::PathBuf>,
+    /// How many links it matches that lead outside, or to a hidden name: passed over.
+    pub links: usize,
+    /// How many files its last part matches whose name starts with a dot: passed over.
+    pub hidden: usize,
+    /// How many files of definitions (`.yaml`, `.yml`) its last part matches, or a link there leads to: passed over.
+    pub definitions: usize,
+}
+
+#[cfg(any(feature = "duckdb", test))]
+impl Found {
+    /// What was passed over though the pattern matches it: how many, and never where a link leads.
+    pub fn passed_words(&self, connection: &str, pattern: &str) -> Option<String> {
+        let some = |n: usize, one: &str, many: &str| (n > 0).then(|| format!("{} {}", n, if n == 1 { one } else { many }));
+        let what: Vec<String> = [
+            some(self.links, "link that leads outside the space's folder or to a hidden file", "links that lead outside the space's folder or to a hidden file"),
+            some(self.hidden, "file whose name starts with a dot", "files whose names start with a dot"),
+            some(self.definitions, "file that holds definitions (.yaml)", "files that hold definitions (.yaml)"),
+        ].into_iter().flatten().collect();
+        (!what.is_empty()).then(|| format!(
+            "source `{}` passes over {} that `{}` matches, so no row comes from there. Keep the rows themselves in the space's folder under another name, or start Lorefile with --data-dir <folder> to let it read data kept elsewhere",
+            connection,
+            match &what[..] {
+                [a, b, c] => format!("{}, {} and {}", a, b, c),
+                less => less.join(" and "),
+            },
+            mask_userinfo(pattern)
+        ))
+    }
+}
+
+/// The files a source's name or pattern stands for, each where it really is and judged by it as `fence` judges a
+/// name: what DuckDB is given, and let into, in place of the pattern. One that is hidden or holds definitions, or a
+/// link to a file outside, is passed over and counted; a hidden folder is passed by. A folder stands for the `.<ext>` files below
+/// it, as DuckDB reads one.
+///
+/// A pattern means what it means to DuckDB: `*`, `?`, `[a-c]` and `[!a]` in any part of it, and one `**` for any
+/// folders between.
+#[cfg(any(feature = "duckdb", test))]
+pub fn found(root: &std::path::Path, f: &Fenced, ext: &str) -> Result<Found, String> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let (from, parts) = match &f.pattern {
+        Some(p) => (f.dir.clone(), p.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>()),
+        None if f.path.is_dir() => (f.path.clone(), vec!["**".to_string(), format!("*.{}", ext)]),
+        None => return Ok(Found { files: vec![f.path.clone()], ..Found::default() }),
+    };
+    if parts.iter().filter(|p| *p == "**").count() > 1 {
+        return Err("a path may have one `**`".into());
+    }
+    let (mut out, mut links, mut hidden, mut definitions) = (std::collections::BTreeSet::new(), 0, 0, 0);
+    // where a name leads, when what is there is what this part of the pattern takes (a file last, a folder before)
+    // and may be read
+    let mut really = |p: std::path::PathBuf, last: bool| {
+        let real = std::fs::canonicalize(p).ok().filter(|r| if last { r.is_file() } else { r.is_dir() })?;
+        match within(&real, &root) {
+            Ok(()) => return Some(real),
+            Err(Unfenced::Definitions) => definitions += 1,
+            Err(_) => links += 1,
         }
-        Ok(real) => Err(Unfenced::Outside(real)),
-        Err(_) => {
-            let would = lexical(p);
-            Err(if within(&would, &root) { Unfenced::Missing } else { Unfenced::Outside(would) })
+        None
+    };
+    let mut yaml = 0;
+    // (each folder here is where it really is, and may be read: so is what is in it, but for a link and for YAML)
+    let mut todo = vec![(from, 0usize)];
+    while let Some((dir, at)) = todo.pop() {
+        let (part, last) = (&parts[at], at + 1 == parts.len());
+        if !part.contains(['*', '?', '[']) {
+            match really(dir.join(part), last) {
+                Some(p) if last => drop(out.insert(p)),
+                Some(p) => todo.push((p, at + 1)),
+                None => {}
+            }
+            continue;
+        }
+        let deep = part == "**";
+        if deep && !last {
+            todo.push((dir.clone(), at + 1));
+        }
+        for e in std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok()) {
+            let (name, Ok(kind)) = (e.file_name().to_string_lossy().to_string(), e.file_type()) else { continue };
+            // a link is followed where a name was asked for, and never by `**`, which could go round for ever
+            if !(deep || wild_match(part.as_bytes(), name.as_bytes())) || (deep && kind.is_symlink()) {
+                continue;
+            }
+            if name.starts_with('.') {
+                hidden += usize::from(last && e.path().is_file());
+                continue;
+            }
+            let (p, folder, file) = match kind.is_symlink() {
+                false => (e.path(), kind.is_dir(), kind.is_file()),
+                true => match really(e.path(), last) {
+                    Some(p) => (p, !last, last),
+                    None => continue,
+                },
+            };
+            match last {
+                true if file && !kind.is_symlink() && is_yaml(&name) => yaml += 1,
+                true if file => drop(out.insert(p)),
+                _ if folder && deep => todo.push((p, at)),
+                false if folder => todo.push((p, at + 1)),
+                _ => {}
+            }
         }
     }
+    Ok(Found { files: out.into_iter().collect(), links, hidden, definitions: definitions + yaml })
+}
+
+/// Does one part of a path match one part of a pattern, as DuckDB has it: `*`, `?`, `[a-c]` and `[!a]`, with upper
+/// and lower case apart on every computer?
+#[cfg(any(feature = "duckdb", test))]
+fn wild_match(pattern: &[u8], name: &[u8]) -> bool {
+    // where to go back to when what follows a `*` doesn't fit: one more letter for the star
+    let (mut p, mut n, mut star) = (0, 0, None);
+    loop {
+        let step = match pattern.get(p) {
+            None if n == name.len() => return true,
+            None => None,
+            Some(b'*') => {
+                star = Some((p + 1, n));
+                p += 1;
+                continue;
+            }
+            Some(_) if n == name.len() => return false,
+            Some(b'?') => Some(1),
+            Some(b'[') => class(&pattern[p + 1..], name[n]).map(|len| len + 1),
+            Some(c) => (*c == name[n]).then_some(1),
+        };
+        match (step, star) {
+            (Some(by), _) => (p, n) = (p + by, n + 1),
+            (None, Some((after, from))) if from < name.len() => {
+                star = Some((after, from + 1));
+                (p, n) = (after, from + 1);
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// How long the class after a `[` is, with its `]`, when `c` is in it. `None`: it isn't, or the class has no end.
+#[cfg(any(feature = "duckdb", test))]
+fn class(rest: &[u8], c: u8) -> Option<usize> {
+    let not = rest.first() == Some(&b'!');
+    let start = usize::from(not);
+    let end = start + 1 + rest.get(start + 1..)?.iter().position(|x| *x == b']')?;
+    let (mut i, mut hit) = (start, false);
+    while i < end {
+        if i + 2 < end && rest[i + 1] == b'-' {
+            hit |= (rest[i]..=rest[i + 2]).contains(&c);
+            i += 3;
+        } else {
+            hit |= rest[i] == c;
+            i += 1;
+        }
+    }
+    (hit != not).then_some(end + 1)
 }
 
 /// Where a path that is not there would be: `..` taken off as written, then its nearest real
@@ -373,9 +580,25 @@ fn lexical(p: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// The words for a file a source names outside the space: in a `query` warning, `where_is`, the
-/// page and `validate` (W132).
-pub fn outside_words(connection: &str, real: &std::path::Path) -> String {
+/// Why a file a source names is not read here, in words: in a `query` warning, `where_is`, the page and
+/// `validate` (W132). `None` for one that is only not there.
+pub fn unfenced_words(connection: &str, why: &Unfenced) -> Option<String> {
+    match why {
+        Unfenced::Outside(real) => Some(outside_words(connection, real)),
+        Unfenced::Hidden(real) => Some(format!(
+            "source `{}` names {}, which is not read here: no source reads a file or a folder whose name starts with a dot, since those hold logins and keys (.lorefile, .git, .env). Keep the rows in a folder with another name",
+            connection,
+            mask_userinfo(&real.display().to_string())
+        )),
+        Unfenced::Definitions => Some(format!(
+            "source `{}` names a .yaml file, which is not read here: it holds definitions, maybe private ones, and no source reads those as rows. Keep the rows in a file of their own, such as a .csv",
+            connection
+        )),
+        Unfenced::Missing => None,
+    }
+}
+
+fn outside_words(connection: &str, real: &std::path::Path) -> String {
     format!(
         "source `{}` names {}, outside the space's folder, so it is not read here. Keep the file inside the space, or start Lorefile with --data-dir <folder> to let it read data kept elsewhere",
         connection,
@@ -932,6 +1155,144 @@ mod tests {
         let j = safe_json(&s);
         assert!(!j.to_string().contains("s3cret") && !j.to_string().contains(":v@"), "{}", j);
         assert_eq!(mask_text("server: postgres://app:s3cret@db/prod\npath: data\n"), "server: postgres://app:***@db/prod\npath: data\n");
+    }
+
+    /// Hidden is judged from the folder a file is let in by: the space's own, or a `--data-dir`.
+    #[test]
+    fn a_hidden_name_is_judged_from_the_folder_that_lets_it_in() {
+        use std::path::{Path, PathBuf};
+        let (root, dirs) = (Path::new("/w/.homes/shop"), [PathBuf::from("/w"), PathBuf::from("/data/.rows")]);
+        for ok in ["/w/.homes/shop/data/a.csv", "/w/other/a.csv", "/data/.rows/a.csv", "/data/.rows/b/a.csv", "/w/.homes/shop/a..csv"] {
+            assert_eq!(inside(Path::new(ok), root, &dirs), Ok(()), "{}", ok);
+        }
+        for no in ["/w/.homes/shop/.lorefile/lock.key", "/w/.homes/shop/.env", "/w/.homes/shop/data/.git/config", "/w/.homes/other/a.csv", "/data/.rows/.a.csv"] {
+            assert!(matches!(inside(Path::new(no), root, &dirs), Err(Unfenced::Hidden(_))), "{}", no);
+        }
+        assert!(matches!(inside(Path::new("/data/a.csv"), root, &dirs), Err(Unfenced::Outside(_))));
+    }
+
+    #[test]
+    fn a_part_of_a_path_matches_as_duckdb_has_it() {
+        for (p, n) in [("*", "a.csv"), ("a*", "a"), ("*.csv", "a.b.csv"), ("a?c", "abc"), ("a[bx]c", "abc"), ("a[a-c]c", "abc"), ("a[!x]c", "abc"), ("[]]", "]"), ("*a*b*", "xaxxbx"), ("2026-*-0[1-9].csv", "2026-12-04.csv")] {
+            assert!(wild_match(p.as_bytes(), n.as_bytes()), "{} {}", p, n);
+        }
+        for (p, n) in [("*.csv", "a.txt"), ("a?c", "ac"), ("a[bx]c", "aac"), ("a[!b]c", "abc"), ("a[b", "ab"), ("a", "ab"), ("ab", "a"), ("", "a"), ("[a-c]", "d"), ("*.csv", "A.CSV"), ("day_*", "Day_1")] {
+            assert!(!wild_match(p.as_bytes(), n.as_bytes()), "{} {}", p, n);
+        }
+        // many stars over a long name that almost fits stay quick: one step back, never a tree of them
+        let (p, n, t) = ("*a".repeat(60) + "b", "a".repeat(250), std::time::Instant::now());
+        assert!(!wild_match(p.as_bytes(), n.as_bytes()) && t.elapsed().as_secs() < 2);
+    }
+
+    /// `\` parts two names of a pattern as `/` does, on every computer, as DuckDB has it (a space written on Windows
+    /// reads the same rows elsewhere), and hides neither a `..` nor a name that starts with a dot.
+    #[test]
+    fn a_pattern_may_be_written_with_either_slash() {
+        let base = std::env::temp_dir().join(format!("lorefile-slash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let space = base.join("space");
+        std::fs::create_dir_all(space.join("data/2026/jan")).unwrap();
+        std::fs::create_dir_all(space.join("data/.kept")).unwrap();
+        for f in ["space/data/2026/day_1.csv", "space/data/2026/jan/day_2.csv", "space/data/2026/Day_3.csv", "space/data/.kept/day_4.csv", "day_5.csv"] {
+            std::fs::write(base.join(f), "id\n").unwrap();
+        }
+        let names = |pattern: &str| {
+            let f = fence(&space, &space.join("data").join(pattern))?;
+            let mut names: Vec<String> = found(&space, &f, "csv").unwrap().files.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+            names.sort();
+            Ok(names.join(" "))
+        };
+        for (slash, back, want) in [("2026/day_*.csv", "2026\\day_*.csv", "day_1.csv"), ("20*/*/day_*.csv", "20*\\*\\day_*.csv", "day_2.csv"), ("**/day_*.csv", "**\\day_*.csv", "day_1.csv day_2.csv"), ("20*/./day_*.csv", "20*\\.\\day_*.csv", "day_1.csv")] {
+            assert_eq!((names(slash), names(back)), (Ok(want.to_string()), Ok(want.to_string())), "{}", slash);
+        }
+        for p in ["*/../../day_*.csv", "*\\..\\..\\day_*.csv", "*/..\\..\\*.csv"] {
+            assert!(matches!(names(p), Err(Unfenced::Outside(_))), "{}", p);
+        }
+        for p in ["*/.kept/*.csv", "*\\.kept\\*.csv", ".ke*\\*.csv"] {
+            assert!(matches!(names(p), Err(Unfenced::Hidden(_))), "{}", p);
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A `.yaml` file holds definitions, private ones too: no source reads one as rows, by its name, a link or a
+    /// pattern, there or not yet, in the space or in a `--data-dir` that holds another space.
+    #[test]
+    fn no_source_reads_a_file_of_definitions() {
+        let base = std::env::temp_dir().join(format!("lorefile-definitions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (space, other) = (base.join("space"), base.join("other"));
+        for d in ["private/data", "types.yaml"] {
+            std::fs::create_dir_all(space.join(d)).unwrap();
+        }
+        std::fs::create_dir_all(&other).unwrap();
+        for f in ["space/private/glossary.yaml", "space/private/old.YML", "space/private/data/rows.csv", "space/private/yaml", "space/types.yaml/rows.csv", "other/client.yaml"] {
+            std::fs::write(base.join(f), "id\n").unwrap();
+        }
+        let at = |p: &str| fence(&space, &space.join(p));
+        for p in ["private/glossary.yaml", "private/old.YML", "private/not_yet.yaml", "private/*.yaml", "private/*.Yml", "*/glossary.yaml", "**/*.yaml", "private/../private/glossary.yaml"] {
+            assert_eq!(at(p), Err(Unfenced::Definitions), "{}", p);
+        }
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
+        assert_eq!(inside(&real(&other.join("client.yaml")), &real(&space), &[real(&base)]), Err(Unfenced::Definitions), "another space's, in a --data-dir");
+        // what is no definition is read as before: rows in private/, a file called `yaml`, a folder with such a name
+        for p in ["private/data/rows.csv", "private/yaml", "types.yaml/rows.csv", "types.yaml"] {
+            assert!(at(p).is_ok(), "{}: {:?}", p, at(p));
+        }
+        let count = |p: &str| {
+            let f = found(&space, &at(p).unwrap(), "csv").unwrap();
+            (f.files.iter().map(|p| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>().join(" "), f.links, f.definitions)
+        };
+        assert_eq!(count("private/*"), ("yaml".to_string(), 0, 2));
+        assert_eq!(count("**/*"), ("rows.csv yaml rows.csv".to_string(), 0, 2));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(space.join("private/glossary.yaml"), space.join("private/data/words.csv")).unwrap();
+            assert_eq!(at("private/data/words.csv"), Err(Unfenced::Definitions), "a link is judged by where it leads");
+            assert_eq!(count("private/data/*.csv"), ("rows.csv".to_string(), 0, 1));
+            assert_eq!(count("*/data/words.csv"), (String::new(), 0, 1));
+        }
+        let f = Found { links: 1, hidden: 1, definitions: 2, ..Found::default() };
+        let said = f.passed_words("files", "private/*").unwrap();
+        assert!(said.contains("hidden file, 1 file whose name starts with a dot and 2 files that hold definitions (.yaml) that `private/*` matches"), "{}", said);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What a pattern matches and isn't read is counted: a link that leads outside or to a hidden name, and a hidden
+    /// file its last part matches. A hidden folder is passed by, and so is a link that leads nowhere.
+    #[test]
+    #[cfg(unix)]
+    fn what_a_pattern_passes_over_is_counted() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("lorefile-passed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (space, out) = (base.join("space"), base.join("out"));
+        for dir in [space.join("data/.kept"), space.join("data/a"), out.join("b")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        for f in ["space/data/a_1.csv", "space/data/.a_2.csv", "space/data/.note.txt", "space/data/.kept/a_3.csv", "space/data/a/rows.csv", "out/far.csv", "out/b/rows.csv"] {
+            std::fs::write(base.join(f), "id\n").unwrap();
+        }
+        symlink(out.join("far.csv"), space.join("data/a_far.csv")).unwrap();
+        symlink(space.join("data/.a_2.csv"), space.join("data/a_kept.csv")).unwrap();
+        symlink(space.join("data/a_1.csv"), space.join("data/a_same.csv")).unwrap();
+        symlink(out.join("gone.csv"), space.join("data/a_gone.csv")).unwrap();
+        symlink(out.join("b"), space.join("data/b")).unwrap();
+        let count = |pattern: &str| {
+            let f = found(&space, &fence(&space, &space.join("data").join(pattern)).unwrap(), "csv").unwrap();
+            (f.files.len(), f.links, f.hidden)
+        };
+        assert_eq!(count("a_*.csv"), (1, 2, 0), "the link inside is the file itself");
+        assert_eq!(count("*.csv"), (1, 2, 1));
+        assert_eq!(count("*/rows.csv"), (1, 1, 0), "a folder outside");
+        assert_eq!(count("?/*.csv"), (1, 1, 0));
+        assert_eq!(count("**/*.csv"), (2, 2, 1), "by `**` no link is followed, to a folder or the hidden one");
+        assert_eq!(count("a_1*"), (1, 0, 0));
+        assert_eq!(count(""), (2, 2, 1), "the folder itself: what it holds, as `**/*.csv`");
+        let f = Found { links: 2, hidden: 1, ..Found::default() };
+        let said = f.passed_words("files", "data/a_*.csv").unwrap();
+        assert!(said.starts_with("source `files` passes over 2 links that lead outside the space's folder or to a hidden file and 1 file whose name starts with a dot that `data/a_*.csv` matches, so no row comes from there."), "{}", said);
+        assert_eq!(Found::default().passed_words("files", "a"), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

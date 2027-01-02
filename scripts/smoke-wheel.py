@@ -19,6 +19,8 @@ import sys
 import tempfile
 import venv
 
+from smoke_rows import rows_are_read
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHECK = """
 import json, lorefile
@@ -71,6 +73,7 @@ def main():
         print("mcp: answered initialize")
         if release:
             assert {"duckdb", "git-builtin"} <= set(got["features"]), got["features"]
+            rows_are_read([python, "-m", "lorefile"])
             run([python, "-c", LICENCES])
     print(f"{wheel.name}: installed and used")
 

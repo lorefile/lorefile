@@ -21,6 +21,8 @@ import subprocess
 import sys
 import tempfile
 
+from smoke_rows import rows_are_read
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CHECK = """
 const lorefile = require("lorefile");
@@ -86,6 +88,7 @@ def main():
         print("mcp: answered initialize")
         if release:
             assert {"duckdb", "git-builtin"} <= set(got["features"]), got["features"]
+            rows_are_read([npx, "--no", "--", "lorefile"], cwd=app, env=env)
             platforms = list((app / "node_modules" / "@lorefile").iterdir())
             assert len(platforms) == 1, platforms
             text = (platforms[0] / "THIRD-PARTY-LICENSES.txt").read_text(encoding="utf-8")

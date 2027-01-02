@@ -205,6 +205,7 @@ fn answer(s: TcpStream, at: &State) {
             return say(s, 401, "WWW-Authenticate: Bearer\r\n", br#"{"error":{"code":401,"message":"Invalid Credentials"}}"#);
         }
     }
+    let delete = head.starts_with("DELETE ");
     let write = path.starts_with("/upload/");
     let file = if write { ask("name").unwrap_or_default() } else { path.split_once("/o/").map(|(_, n)| plain(n)).unwrap_or_default() };
     let n = at.calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -219,7 +220,7 @@ fn answer(s: TcpStream, at: &State) {
         std::thread::sleep(Duration::from_millis(delay / 2 + (n as u64 * 7919) % delay.max(1)));
     }
     let rule = at.rule.lock().unwrap().clone();
-    let act = rule.map(|f| f(&Call { n, write, file: file.clone() })).unwrap_or(Act::Do);
+    let act = rule.map(|f| f(&Call { n, write: write || delete, file: file.clone() })).unwrap_or(Act::Do);
     let hang = || while !at.over.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -244,9 +245,15 @@ fn answer(s: TcpStream, at: &State) {
                 files.insert(file, (g, body));
                 (200, String::new(), format!("{{\"generation\":\"{}\"}}", g).into_bytes())
             }
+        } else if delete {
+            match files.remove(&file) {
+                Some(_) => (204, String::new(), Vec::new()),
+                None => (404, String::new(), b"{}".to_vec()),
+            }
         } else if file.is_empty() {
-            let under = ask("prefix").unwrap_or_default();
-            let items: Vec<String> = files.keys().filter(|n| n.starts_with(&under)).map(|n| format!("{{\"name\":\"{}\"}}", n)).collect();
+            let (under, from) = (ask("prefix").unwrap_or_default(), ask("startOffset").unwrap_or_default());
+            let most = ask("maxResults").and_then(|n| n.parse().ok()).unwrap_or(1000);
+            let items: Vec<String> = files.keys().filter(|n| n.starts_with(&under) && **n >= from).take(most).map(|n| format!("{{\"name\":\"{}\"}}", n)).collect();
             (200, String::new(), format!("{{\"items\":[{}]}}", items.join(",")).into_bytes())
         } else {
             match files.get(&file) {

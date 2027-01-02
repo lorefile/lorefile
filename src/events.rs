@@ -464,6 +464,20 @@ pub fn structure_published(r: &crate::structure::Record, renamed: &[(String, Str
     }
 }
 
+/// A call of one of the team's other tools, from its line in their log.
+#[cfg(feature = "team-tools")]
+pub fn team_tool_called(line: &serde_json::Value) -> Event {
+    let text = |k: &str| line[k].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    let names = line["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
+    Event::TeamToolCalled { who: text("who").unwrap_or_default(), app: text("app"), mcp: text("mcp"), tool: text("tool"), ended: text("ended").unwrap_or_default(), why: text("why"), args: names, ms: line["ms"].as_u64().unwrap_or(0), at: now() }
+}
+
+/// The owner changed what the team's other tools are, or who may use them.
+#[cfg(feature = "team-tools")]
+pub fn team_tools_changed(by: &str, said: &str) -> Event {
+    Event::TeamToolsChanged { by: by.to_string(), said: said.to_string(), at: now() }
+}
+
 /// A customer key made, by `by` (`acme-onboarding via API`, `Dana via page`): the key's name and the space it reads.
 #[cfg_attr(not(feature = "serve"), allow(dead_code))]
 pub fn key_made(key: &str, reads: &str, by: &str) -> Event {

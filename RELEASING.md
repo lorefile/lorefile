@@ -63,7 +63,9 @@ CHANGELOG section.
      `allow_edit(true)`, which are `lorefile serve`'s own code.
 4. **A dry run** of `release.yml` (Actions › release › Run workflow) on the branch. It builds the
    five Python wheels, installs and uses each on its runner and runs `twine check`, and uploads
-   nothing. Take one wheel from its artifacts (`wheel-aarch64-apple-darwin` on an Apple-silicon Mac)
+   nothing. Each binary, wheel and Node package also counts the rows of a tiny space there, from a csv
+   by its name and by a pattern (`scripts/smoke_rows.py`): the one place where Windows' own paths are
+   tried. Take one wheel from its artifacts (`wheel-aarch64-apple-darwin` on an Apple-silicon Mac)
    and walk it by hand: `python3 scripts/smoke-wheel.py <the .whl> --release` from the repository's
    root installs it in a fresh virtual environment and runs `lorefile --version`, `python -m lorefile
    validate`, a check and MCP; then `lorefile serve` from that environment, stopped with Ctrl+C.

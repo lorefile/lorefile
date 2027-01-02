@@ -16,6 +16,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 const PAGE: &str = include_str!("../src/ui/index.html");
+
+/// What a server without `--team-tools` serves: the file without the parts that flag adds (0.4.39), which stand between two
+/// marks. A mark alone on its line takes the line with it.
+fn plain_page() -> String {
+    let (mut out, mut rest) = (String::new(), PAGE);
+    while let Some((before, marked)) = rest.split_once("/*tt<*/") {
+        let (_, after) = marked.split_once("/*>tt*/").expect("each part has its end");
+        out.push_str(before);
+        rest = if out.ends_with('\n') { after.strip_prefix('\n').unwrap_or(after) } else { after };
+    }
+    out + rest
+}
 const LOGIN: &str = "menu-links-login-0123456789abcdefghijklmn";
 const AGENT: &str = "menu-links-agent-0123456789abcdefghijklmn";
 
@@ -120,7 +132,7 @@ fn without_a_menu_the_page_is_byte_for_byte_the_file() {
     let s = shop();
     let server = Server::start(&s.0, &options()).unwrap();
     let (head, page) = page_with_head(&server);
-    assert!(page == PAGE, "the page changed without a menu");
+    assert!(page == plain_page(), "the page changed without a menu");
     assert!(!page.contains("lf-menu\">"));
     assert_eq!(csp(&head), "frame-ancestors 'none'", "the headers as in 0.4.11");
     server.stop().unwrap();
@@ -133,7 +145,7 @@ fn the_apps_links_ride_in_one_block_before_head_in_the_order_given() {
     let server = Server::start(&s.0, &opts).unwrap();
     let page = page_of(&server);
     let (block, without) = block_of(&page);
-    assert!(without == PAGE, "nothing else in the page changed");
+    assert!(without == plain_page(), "nothing else in the page changed");
     assert!(page.find("id=\"lf-menu\"").unwrap() < page.find("</head>").unwrap(), "in the head, before any script runs");
     assert!(!block.contains('<') && !block.contains('>') && !block.contains('&'), "{}", block);
     let menu: Json = serde_json::from_str(&block).unwrap();
@@ -274,7 +286,7 @@ fn an_inside_link_has_a_name_in_the_address_and_its_frame_shows_this_site_alone(
     let server = Server::start(&s.0, &opts).unwrap();
     let (head, page) = page_with_head(&server);
     let (block, without) = block_of(&page);
-    assert!(without == PAGE, "nothing else in the page changed");
+    assert!(without == plain_page(), "nothing else in the page changed");
     assert!(!block.contains('<') && !block.contains('>') && !block.contains('&'), "{}", block);
     let menu: Json = serde_json::from_str(&block).unwrap();
     assert_eq!(
@@ -338,7 +350,7 @@ fn the_pages_items_replaced_or_hidden_ride_in_the_block() {
     let server = Server::start(&s.0, &opts).unwrap();
     let (head, page) = page_with_head(&server);
     let (block, without) = block_of(&page);
-    assert!(without == PAGE, "nothing else in the page changed");
+    assert!(without == plain_page(), "nothing else in the page changed");
     let menu: Json = serde_json::from_str(&block).unwrap();
     assert_eq!(
         menu,
@@ -539,7 +551,7 @@ fn a_menu_link_may_name_its_icon() {
         .menu("Your account", [("Sign out", "/account/sign-out")]);
     let server = Server::start(&s.0, &opts).unwrap();
     let (block, without) = block_of(&page_of(&server));
-    assert!(without == PAGE, "nothing else in the page changed");
+    assert!(without == plain_page(), "nothing else in the page changed");
     let menu: Json = serde_json::from_str(&block).unwrap();
     assert_eq!(
         menu,

@@ -246,6 +246,9 @@ pub struct Ontology {
     pub kind_problems: Vec<KindProblem>,
     /// What `resolve_sets` and `resolve_kinds` found wrong with field sets (E026, E027).
     pub set_problems: Vec<KindProblem>,
+    /// A `sensitivity:` that is none of the four words, on a field an entity has from its parent or a field set and
+    /// writes again (W129): (entity, field, the word). On a field of its own it is an error (E042).
+    pub odd_marks: Vec<(String, String, String)>,
     /// The space's file format is newer than this binary reads (E019).
     pub newer_format: Option<u32>,
     /// The bases it uses whose own format is newer than this binary reads (E019, naming the base).
@@ -293,9 +296,16 @@ pub struct Ontology {
     pub rows: Option<PathBuf>,
     /// For a space kept in a store (#72): its manifest's name and text, as loaded (`Raw::own_manifest`).
     pub own_manifest: Option<(String, String)>,
-    /// Set by `private::public_view`: per entity, the keys its rows carry that hold a private
-    /// field's values (the field and its column), which the SQL door leaves out.
+    /// Set by `private::public_view`: per entity, and per link by its qualified name, the keys its
+    /// rows carry that hold a private field's values (the field and its column), which the SQL door leaves out.
     pub hidden_columns: HashMap<String, Vec<String>>,
+    /// Set by `private::public_view`: per entity whose rows are written in its file and lost a private value there, those
+    /// rows as written. Its kinds pick theirs from these, each entity's hidden columns are taken out of what it answers
+    /// (`DataLayer::instances`, `query`'s views), and nothing writes them out.
+    pub written: HashMap<String, Vec<IndexMap<String, Yaml>>>,
+    /// Set by `private::public_view`: per entity, the fields masked in its rows in the whole space (`data::masked_in`),
+    /// so that a mark a private kind makes holds for who may not see that kind.
+    pub marked_too: HashMap<String, Vec<String>>,
     /// Set by `private::public_view`: how a caller who may not see private definitions reads text,
     /// every private name in it `(private)`, as the last guard writes the answer. Search, `list`'s
     /// words and a summary's task match a shown definition's text as that caller reads it (`seen`),
@@ -309,6 +319,8 @@ pub struct Ontology {
     /// People as `people::derive` names them from the space alone (no history), worked out the first time the
     /// sidebar's step 8, a plain name for who made a save, or History asks (0.4.21 review: every summary did it).
     people_seen: std::sync::OnceLock<crate::people::Derived>,
+    /// Per entity, the fields its kinds mark personal or restricted (`marked_by_kinds`), worked out once.
+    kind_marks: std::sync::OnceLock<HashMap<String, Vec<String>>>,
     /// `people.yaml` by name and every owner spelling by its fold (`people::Lookups`, 0.4.24), worked out the first
     /// time People looks a name up: no name is found by reading the whole people list again.
     people_lookups: std::sync::OnceLock<crate::people::Lookups>,
@@ -447,6 +459,7 @@ fn metric_from(m: &MetricDef) -> String {
 /// else what it may not do. A redeclaration that leaves `type:` out reads as `string` (the
 /// format's default), so `string` over another type is taken as "not said" and the parent's
 /// type stays; `required` can only be added, never taken away.
+/// Who may see its values is never given up: the stricter of the two marks stays (`keep_marks`).
 fn narrowing(base: &Property, mine: &Property) -> Result<Property, &'static str> {
     if mine.kind != base.kind && mine.kind != "string" {
         return Err("change its type");
@@ -473,7 +486,28 @@ fn narrowing(base: &Property, mine: &Property) -> Result<Property, &'static str>
     if base.unit.is_none() && mine.unit.is_some() {
         out.unit = mine.unit.clone();
     }
+    keep_marks(&mut out, mine);
     Ok(out)
+}
+
+/// A field written in two places is as closed as the stricter of them says: `private: true` in one is enough, and so
+/// is `sensitivity: personal` or `restricted` (of those two, the word of the second). A word that is none of the four
+/// is not taken: no space that compiled may stop to (`odd_mark`, W129, says it instead).
+fn keep_marks(out: &mut Property, mine: &Property) {
+    let word = |p: &Property| {
+        let w = p.sensitivity.as_deref().map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+        crate::migrate::SENSITIVITY.iter().position(|x| *x == w)
+    };
+    let (mine_at, out_at) = (word(mine), word(out));
+    if mine_at > out_at || (mine.masked() && out.masked()) {
+        out.sensitivity = mine_at.map(|i| crate::migrate::SENSITIVITY[i].to_string());
+    }
+    out.private |= mine.private;
+}
+
+/// A field's `sensitivity` that is none of the four words exactly as they are written.
+fn odd_mark(p: &Property) -> Option<String> {
+    p.sensitivity.as_deref().filter(|s| !s.trim().is_empty() && !crate::migrate::SENSITIVITY.contains(s)).map(str::to_string)
 }
 
 fn field_kind_words(p: &Property) -> String {
@@ -840,6 +874,7 @@ impl Ontology {
             graded: self.graded.clone(),
             kind_problems: self.kind_problems.clone(),
             set_problems: self.set_problems.clone(),
+            odd_marks: self.odd_marks.clone(),
             newer_format: self.newer_format,
             newer_bases: self.newer_bases.clone(),
             odd_formats: self.odd_formats.clone(),
@@ -861,11 +896,14 @@ impl Ontology {
             rows: self.rows.clone(),
             own_manifest: self.own_manifest.clone(),
             hidden_columns: self.hidden_columns.clone(),
+            written: self.written.clone(),
+            marked_too: self.marked_too.clone(),
             masked: self.masked.clone(),
             idx: Index::default(),
             answering: std::sync::OnceLock::new(),
             people_seen: std::sync::OnceLock::new(),
             people_lookups: std::sync::OnceLock::new(),
+            kind_marks: std::sync::OnceLock::new(),
         };
         edit(&mut o);
         o.reindex();
@@ -875,6 +913,7 @@ impl Ontology {
 
     /// Every lookup `from_raw` builds, built again from the parts as they are now.
     fn reindex(&mut self) {
+        self.kind_marks = std::sync::OnceLock::new();
         let mut idx = Index::default();
         for d in &self.manifest.domains {
             for t in &d.types {
@@ -965,6 +1004,9 @@ impl Ontology {
                     let mut sp = spec.normalize();
                     sp.key = false;
                     if let Some(other) = from.get(&name) {
+                        if let Some(PropertySpec::Full(first)) = added.get_mut(&name) {
+                            keep_marks(first, &sp);
+                        }
                         out.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} comes from the field sets {} and {}; a field comes from one place", t.name, name, other, fs.name) });
                         continue;
                     }
@@ -972,9 +1014,15 @@ impl Ontology {
                         // its own field of the same name may only add words or narrow, as a kind may
                         Some(mine) => match narrowing(&sp, &mine) {
                             Ok(merged) => {
+                                self.odd_marks.extend(odd_mark(&mine).map(|w| (n.clone(), name.clone(), w)));
                                 t.properties.insert(name.clone(), PropertySpec::Full(merged));
                             }
-                            Err(why) => out.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} {} in the field set {}; {} can't {}", t.name, name, field_words(&sp), fs.name, t.name, why) }),
+                            Err(why) => {
+                                out.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} {} in the field set {}; {} can't {}", t.name, name, field_words(&sp), fs.name, t.name, why) });
+                                let mut kept = mine.clone();
+                                keep_marks(&mut kept, &sp);
+                                t.properties.insert(name.clone(), PropertySpec::Full(kept));
+                            }
                         },
                         None => {
                             added.insert(name.clone(), PropertySpec::Full(sp));
@@ -1097,11 +1145,17 @@ impl Ontology {
             for (f, spec) in &pt.properties {
                 let from = pt.inherited.get(f).cloned().unwrap_or_else(|| p.clone());
                 let base = spec.normalize();
+                // (where the two can't go together, the parent's field stays, with the marks of both)
+                let both = |mine: &Property| {
+                    let mut kept = base.clone();
+                    keep_marks(&mut kept, mine);
+                    PropertySpec::Full(kept)
+                };
                 if let Some(set) = t.from_set.get(f).cloned() {
                     // a field from a field set and from the parent: the parent's stays
                     self.set_problems.push(KindProblem { code: "E027", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} comes from the field set {} and from {}; a field comes from one place", t.name, f, set, p) });
                     t.from_set.shift_remove(f);
-                    props.insert(f.clone(), spec.clone());
+                    props.insert(f.clone(), own.get(f).map_or_else(|| spec.clone(), |x| both(&x.normalize())));
                     inherited.insert(f.clone(), from);
                     continue;
                 }
@@ -1112,11 +1166,12 @@ impl Ontology {
                     }
                     Some(mine) => match narrowing(&base, &mine) {
                         Ok(merged) => {
+                            self.odd_marks.extend(odd_mark(&mine).map(|w| (n.clone(), f.clone(), w)));
                             props.insert(f.clone(), PropertySpec::Full(merged));
                         }
                         Err(why) => {
                             out.push(KindProblem { code: "E021", file: t.file.clone(), entity: t.name.clone(), message: format!("{}.{} {} in {}; a kind can't {}", t.name, f, field_words(&base), p, why) });
-                            props.insert(f.clone(), spec.clone());
+                            props.insert(f.clone(), both(&mine));
                             inherited.insert(f.clone(), from);
                         }
                     },
@@ -1235,14 +1290,31 @@ impl Ontology {
     /// Every kind below this one, at any depth.
     pub fn all_kinds_of(&self, name: &str) -> Vec<String> {
         let mut out = Vec::new();
+        let mut had: HashSet<String> = HashSet::new();
         let mut todo = self.kinds_of(name);
         while let Some(k) = todo.pop() {
-            if !out.contains(&k) {
+            if had.insert(k.clone()) {
                 todo.extend(self.kinds_of(&k));
                 out.push(k);
             }
         }
         out
+    }
+
+    /// The fields an entity's kinds, at any depth, mark personal or restricted, each once.
+    pub fn marked_by_kinds(&self, name: &str) -> &[String] {
+        let all = self.kind_marks.get_or_init(|| {
+            let mut of: HashMap<String, Vec<String>> = HashMap::new();
+            for t in self.types.values() {
+                let marked = t.masked_fields();
+                for a in if marked.is_empty() { Vec::new() } else { self.ancestors(&t.name) } {
+                    let list = of.entry(a).or_default();
+                    marked.iter().for_each(|f| if !list.contains(f) { list.push(f.clone()) });
+                }
+            }
+            of
+        });
+        all.get(name).map_or(&[], |l| l)
     }
 
     /// `a` is `b`, or a kind of `b` at any depth: what fits where `b` is asked for.
@@ -1273,6 +1345,26 @@ impl Ontology {
             .join(" and ")
     }
 
+    /// Whether a kind picks its rows by a field its reader may not see: one whose values this view leaves out of its
+    /// rows, or out of the rows it picks from (`hidden_columns`).
+    pub fn picks_by_hidden(&self, t: &TypeDef, field: &str) -> bool {
+        [Some(&t.name), t.rows_of.as_ref()].into_iter().flatten().filter_map(|n| self.hidden_columns.get(n)).flatten().any(|c| c.eq_ignore_ascii_case(field))
+    }
+
+    /// What a kind picks its rows by, in words its reader may read: `where_words`, and of a private field that there is
+    /// one, never its name or its value.
+    pub fn where_said(&self, t: &TypeDef) -> String {
+        let shown: IndexMap<String, Vec<Yaml>> = t.where_all.iter().filter(|(f, _)| !self.picks_by_hidden(t, f)).map(|(f, v)| (f.clone(), v.clone())).collect();
+        let mut said: Vec<String> = Vec::new();
+        if !shown.is_empty() {
+            said.push(Self::where_words(&shown));
+        }
+        if shown.len() < t.where_all.len() {
+            said.push(crate::private::PICKED.to_string());
+        }
+        said.join(" and ")
+    }
+
     /// What a metric over an entity counts of that entity's kinds (decision 11): "Counts Sale's
     /// rows, so it includes PromoSales (where kind is promo). It does not include WholesaleSale's
     /// separate rows: never add the two." `None` when the entities it counts have no kinds.
@@ -1282,7 +1374,7 @@ impl Ontology {
             let Some(et) = self.types.get(&e) else { continue };
             let base = et.rows_of.clone().unwrap_or_else(|| e.clone());
             let kinds: Vec<&TypeDef> = self.all_kinds_of(&e).iter().filter_map(|k| self.types.get(k)).collect();
-            let inc: Vec<String> = kinds.iter().filter(|t| t.is_where_kind() && t.rows_of.as_deref() == Some(base.as_str())).map(|t| format!("{}s (where {})", t.name, Self::where_words(&t.where_all))).collect();
+            let inc: Vec<String> = kinds.iter().filter(|t| t.is_where_kind() && t.rows_of.as_deref() == Some(base.as_str())).map(|t| format!("{}s (where {})", t.name, self.where_said(t))).collect();
             let sep: Vec<String> = kinds.iter().filter(|t| t.source.is_some()).map(|t| t.name.clone()).collect();
             if inc.is_empty() && sep.is_empty() {
                 continue;
@@ -1325,7 +1417,7 @@ impl Ontology {
     /// Where a kind's rows are, short: "where kind is promo", "its own rows in user_files.promo_sales".
     pub fn kind_how(&self, t: &TypeDef) -> String {
         if t.is_where_kind() {
-            format!("where {}", Self::where_words(&t.where_all))
+            format!("where {}", self.where_said(t))
         } else if let Some(s) = &t.source {
             format!("its own rows in {}.{}", s.connection, if s.table.is_empty() { s.tool.as_str() } else { s.table.as_str() })
         } else {
@@ -1341,9 +1433,9 @@ impl Ontology {
             let at = self.types.get(&base).and_then(|b| b.source.as_ref()).map(|s| format!(" ({}.{})", s.connection, if s.table.is_empty() { s.tool.as_str() } else { s.table.as_str() })).unwrap_or_default();
             let has_rows = self.types.get(&base).map(|b| b.source.is_some() || !b.instances.is_empty()).unwrap_or(false);
             return Some(if has_rows {
-                format!("{}'s rows where {}{}. Every number about {}s already includes {}s.", base, Self::where_words(&t.where_all), at, p, t.name)
+                format!("{}'s rows where {}{}. Every number about {}s already includes {}s.", base, self.where_said(t), at, p, t.name)
             } else {
-                format!("{}'s rows where {}, and {} has no data yet.", base, Self::where_words(&t.where_all), base)
+                format!("{}'s rows where {}, and {} has no data yet.", base, self.where_said(t), base)
             });
         }
         if let Some(s) = &t.source {
@@ -5100,6 +5192,32 @@ mod tests {
         assert_eq!(plural(1, "entity"), "1 entity");
         assert_eq!(plural(2000, "entity"), "2,000 entities");
         assert_eq!(plural(3, "link"), "3 links");
+    }
+
+    #[test]
+    fn of_two_marks_on_one_field_the_stricter_stays() {
+        let marked = |sensitivity: &str, private: bool| Property { kind: "string".into(), sensitivity: (!sensitivity.is_empty()).then(|| sensitivity.to_string()), private, ..serde_yaml::from_str("{ type: string }").unwrap() };
+        for (first, second, want) in [
+            ("", "personal", "personal"),
+            ("internal", "restricted", "restricted"),
+            ("public", "internal", "internal"),
+            ("personal", "", "personal"),
+            ("personal", "public", "personal"),
+            ("restricted", "internal", "restricted"),
+            ("restricted", "personal", "personal"),
+            ("Personal", "public", "Personal"),
+            // another spelling of a word is that word, and one that is none of the four is not taken (W129 says both)
+            ("", "Personal", "personal"),
+            ("internal", "persnal", "internal"),
+            ("personal", "persnal", "personal"),
+        ] {
+            let got = narrowing(&marked(first, false), &marked(second, false)).unwrap();
+            assert_eq!(got.sensitivity.as_deref(), Some(want), "{:?} then {:?}", first, second);
+        }
+        for (first, second) in [(true, false), (false, true), (true, true)] {
+            assert!(narrowing(&marked("", first), &marked("", second)).unwrap().private, "{} then {}", first, second);
+        }
+        assert!(!narrowing(&marked("", false), &marked("", false)).unwrap().private);
     }
 
     #[test]

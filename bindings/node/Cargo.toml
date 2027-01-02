@@ -8,7 +8,7 @@
 [package]
 name = "lorefile-node"
 # Kept equal to the core crate's version and to the npm packages': npm/test/package.test.js checks them.
-version = "0.4.38"
+version = "0.4.39"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
@@ -36,12 +36,13 @@ napi-build = "2"
 # The program's own defaults, as the Python package's: a check reads parquet and duckdb rows, history
 # needs no git program, and every command is there, so a space answers in Node as it does on the
 # command line. CI's quick build turns them off (`--no-default-features`): no DuckDB to compile.
-default = ["duckdb", "rdf", "xlsx", "git-builtin", "bucket"]
+default = ["duckdb", "rdf", "xlsx", "git-builtin", "bucket", "team-tools"]
 duckdb = ["lorefile/duckdb"]
 rdf = ["lorefile/rdf"]
 xlsx = ["lorefile/xlsx"]
 git-builtin = ["lorefile/git-builtin"]
 bucket = ["lorefile/bucket"]
+team-tools = ["lorefile/team-tools"]
 
 [profile.release]
 # the release binaries' own settings: one native file holds the library and the program

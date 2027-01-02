@@ -387,7 +387,7 @@ pub fn save_extras(before: &crate::ontology::Ontology, after: &crate::ontology::
     let mut new_rows = 0usize;
     for (name, t) in &after.types {
         let Some(key) = t.key_property() else { continue };
-        let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_ascii_lowercase()).collect();
+        let masked: Vec<String> = if t.instances.is_empty() { Vec::new() } else { crate::data::masked_in(after, name).iter().map(|f| f.to_ascii_lowercase()).collect() };
         // the rows it had, by a hash of each, so a new row is looked up, not compared with every old one
         // (0.4.24: 100,000 rows made one AI save take 194 s); a match is still `==`, as before
         let mut had: std::collections::HashMap<u64, Vec<&Row>> = std::collections::HashMap::new();

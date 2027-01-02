@@ -132,11 +132,7 @@ impl Server {
         }
         let mut raw = Vec::new();
         let _ = s.write_all(format!("{}\r\n{}", req, text).as_bytes()).and_then(|_| s.read_to_end(&mut raw));
-        let raw = String::from_utf8_lossy(&raw).into_owned();
-        let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-        let chunked = head.to_ascii_lowercase().contains("transfer-encoding: chunked");
-        let text = if chunked { dechunk(rest) } else { rest.to_string() };
-        (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(&text).unwrap_or(Json::String(text)))
+        answer(&raw)
     }
 
     /// A request that came through the public address: the status, and the whole answer.
@@ -243,15 +239,26 @@ pub fn wait_for(what: &str, so: impl Fn() -> bool) {
     }
 }
 
-pub fn dechunk(body: &str) -> String {
-    let (mut out, mut rest) = (String::new(), body);
-    while let Some((size, after)) = rest.split_once("\r\n") {
-        let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+/// The status and the body of an answer, as it came.
+pub fn answer(raw: &[u8]) -> (u16, Json) {
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+    let (head, rest) = (String::from_utf8_lossy(&raw[..at]), raw.get(at + 4..).unwrap_or_default());
+    let chunked = head.to_ascii_lowercase().contains("transfer-encoding: chunked");
+    let text = String::from_utf8_lossy(&if chunked { dechunk(rest) } else { rest.to_vec() }).into_owned();
+    (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(&text).unwrap_or(Json::String(text)))
+}
+
+/// The bytes of an answer sent in pieces: a piece may end in the middle of a letter.
+pub fn dechunk(body: &[u8]) -> Vec<u8> {
+    let (mut out, mut rest) = (Vec::new(), body);
+    while let Some(end) = rest.windows(2).position(|w| w == b"\r\n") {
+        let n = std::str::from_utf8(&rest[..end]).ok().and_then(|size| usize::from_str_radix(size.trim(), 16).ok()).unwrap_or(0);
+        let after = &rest[end + 2..];
         if n == 0 || after.len() < n {
             break;
         }
-        out.push_str(&after[..n]);
-        rest = after[n..].strip_prefix("\r\n").unwrap_or(&after[n..]);
+        out.extend_from_slice(&after[..n]);
+        rest = after[n..].strip_prefix(b"\r\n").unwrap_or(&after[n..]);
     }
     out
 }

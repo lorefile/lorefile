@@ -49,10 +49,7 @@ fn mcp_at(port: u16, args: &Json) -> (u16, Json) {
     let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);
-    let raw = String::from_utf8_lossy(&raw).into_owned();
-    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-    let text = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { dechunk(rest) } else { rest.to_string() };
-    (head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), serde_json::from_str(&text).unwrap_or(Json::String(text)))
+    answer(&raw)
 }
 
 fn over_mcp(srv: &Server, args: &Json) -> (u16, Json) {

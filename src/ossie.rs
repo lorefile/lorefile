@@ -176,11 +176,17 @@ fn to_json<T: serde::Serialize>(v: &T) -> Result<Json> {
 }
 
 /// An entity as its file says it: a kind that follows its parent's area says no area of its own.
-fn type_json(t: &TypeDef) -> Result<Json> {
+fn type_json(ont: &Ontology, t: &TypeDef) -> Result<Json> {
     let mut j = to_json(t)?;
+    if t.where_written().is_none() {
+        j.as_object_mut().and_then(|o| o.remove("where"));
+    }
     // a personal or restricted value in an inline row never leaves in an export (format 4)
-    if !t.instances.is_empty() && !t.masked_fields().is_empty() {
-        j["instances"] = to_json(&t.instances_for_export())?;
+    if !t.instances.is_empty() {
+        let masked = crate::data::masked_in(ont, &t.name);
+        if !masked.is_empty() {
+            j["instances"] = to_json(&t.instances_for_export(&masked))?;
+        }
     }
     if t.domain_follows {
         if let Some(o) = j.as_object_mut() {
@@ -851,7 +857,7 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
         }
         ds.insert("fields".into(), json!(fields));
         let portable = Json::Object(ds.clone());
-        let d = diff(&type_json(t)?, &type_from_dataset(&portable, None), &["properties"]);
+        let d = diff(&type_json(ont, t)?, &type_from_dataset(&portable, None), &["properties"]);
         if !d.is_empty() {
             ds.insert("nonportable_extensions".into(), ext_list(d));
         }
@@ -1007,7 +1013,7 @@ pub fn export(ont: &Ontology) -> Result<Exported> {
     insert_if(&mut root_ext, "manifest", Json::Object(manifest));
     // a setting's value that could be a secret never leaves in an export (screen-gaps batch 3)
     insert_if(&mut root_ext, "sources", Json::Array(ont.sources.values().map(|s| to_json(s).map(|mut j| { crate::sources::mask_location(s, &mut j); for (k, v) in crate::sources::safe_config(s) { j[k] = v; } j })).collect::<Result<_>>()?));
-    insert_if(&mut root_ext, "entities", Json::Array(ont.types.values().filter(|t| !dataset_names.contains(&t.name)).map(type_json).collect::<Result<_>>()?));
+    insert_if(&mut root_ext, "entities", Json::Array(ont.types.values().filter(|t| !dataset_names.contains(&t.name)).map(|t| type_json(ont, t)).collect::<Result<_>>()?));
     let standalone: Vec<Json> = ont
         .relationships
         .iter()

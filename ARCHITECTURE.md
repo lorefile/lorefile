@@ -392,7 +392,7 @@ Why open: a format becomes a standard only when anyone can read it, run it and f
 - **Agents improve the ontology.** "40 suppliers have a `sustainability_score` column that isn't in the ontology. Add it?" arrives as a PR.
 - **Time travel for free.** Git gives "what did our rules look like in Q2?" without building anything.
 - **Standards gravity.** Palantir Foundry proved the ontology-as-operating-layer idea is worth billions, but closed. In autumn 2026 NVIDIA (Auto Ontology), Databricks (Genie Ontology), Snowflake (Business Ontology) and Microsoft (Fabric IQ Ontology) all shipped agent ontologies; each either runs the queries itself or is locked to one platform. What stays distinctive here:
-  - **a keeper only**: it never runs a query, a function or a write, and holds no credential; agents do the work with their own logins;
+  - **a keeper**: it never runs a function or a write, and by default holds no credential and calls nothing; agents do the work with their own logins. A server whose owner switches on team tools (§17.4) also reads other MCPs for them, with keys it keeps locked;
   - **across warehouses and beyond them**: one ontology spans several warehouses and the non-warehouse MCPs a team already uses (ad platforms, a shop, a measurement tool);
   - **actions, guardrails and approvers**: what an agent may do, what must hold first and who signs, checked by `validate` before the agent acts;
   - **plain files in git**: a person reviews every change, and leaving costs nothing;
@@ -408,7 +408,7 @@ Tools we are deliberately not becoming: Neo4j (instance graph DB, heavy JVM), an
 |---|---|---|
 | **1 · Core** | 1–3 | File format, Rust compiler with validation, in-memory graph, CLI (`validate`, `serve`, `describe`), MCP server with `search / describe / neighbors / constraints_for / where_is / validate`. Supply-chain example. Read-only. |
 | **2 · Doors** | 4–8 | **Built:** web UI; DuckDB inside the binary (cargo feature `duckdb`, on by default) reading Parquet, CSV, `.duckdb` files, Postgres and S3/HTTP Parquet, with the ontology as SQL tables; `query(sql)` as MCP tool, CLI command, `/api/query` and a SQL box in the UI; `examples/supply-chain-parquet`; edit mode in the UI (`--allow-edit`, `--commit-edits`) and `propose_change` in MCP, both validated by the compiler before a file is written. **Open:** MySQL, `init --from <db>`, a `marketing-measurement` ontology in production use. |
-| **3 · Any MCP is a source** | 9–16 | Designed in §17: agents offer to save what they settle during their work (`propose_patch`), a `logic/` folder (derived fields, metrics, functions as recipes), `does` and `mutable: false` checked by `validate`, the table browser and `init --from`. Built: `propose_patch`, metrics and functions, MCP over HTTP with a login token. A hosted copy (GitHub App sync, SSO, roles, audit) is parked in BACKLOG.md. The ontology never executes and never holds credentials. |
+| **3 · Any MCP is a source** | 9–16 | Designed in §17: agents offer to save what they settle during their work (`propose_patch`), a `logic/` folder (derived fields, metrics, functions as recipes), `does` and `mutable: false` checked by `validate`, the table browser and `init --from`. Built: `propose_patch`, metrics and functions, MCP over HTTP with a login token. A hosted copy (GitHub App sync, SSO, roles, audit) is parked in BACKLOG.md. The ontology never executes, and holds no credential unless its owner switches on team tools (§17.4). |
 | **4 · Ecosystem** | ongoing | Open-source launch as Lorefile. **Built:** `npx`, Docker and `cargo install` ready for the first tag; Apache Ossie and OWL / SKOS / SHACL import and export with IRIs (§18). Kinds of entities (`extends`, `where`) for 0.2.0. History on by default, drafts and proposals as branches, agents reading `main` only, every page write named (work package 9). Ready for a large space (§23): linear validation and plane, no request waiting on another, answers sized for agents, the page in pages, Layers, format 3, sheets import and bundles, examples on request. **Open:** starter packs, Python/TS SDKs, LinkML, dbt/LookML import, GraphQL. |
 
 ---
@@ -468,7 +468,7 @@ Smaller observations: `sql:` and `required:` are accepted silently and do nothin
 
 ## 17. Phase 3 design: any MCP is a source, the ontology keeps what matters
 
-> Status: **design, written 2026-11-25, revised the same day after discussion, not built.** The first draft made the ontology server execute actions and hold credentials. That is withdrawn. The ontology is the keeper of information: what matters to this business, where it lives, what may and may not be done. Agents do the work through the MCPs they already have, and those tools authenticate every request themselves.
+> Status: **design, written 2026-11-25, revised the same day after discussion, not built.** The first draft made the ontology server execute actions and hold credentials. That is withdrawn. The ontology is the keeper of information: what matters to this business, where it lives, what may and may not be done. Agents do the work through the MCPs they already have, and those tools authenticate every request themselves. Since 0.4.39 one thing beside it, off by default: a server started with `--team-tools` holds keys for other MCPs and reads with them for the people its owner names (§17.4).
 
 ### 17.1 The principle: a Yellow Pages, not a switchboard
 
@@ -481,7 +481,7 @@ Smaller observations: `sql:` and `required:` are accepted silently and do nothin
 | Recording who stands behind each definition (proposed, accepted, checked) | Checking a definition against data itself: "checked" is a person's word |
 | Being the one copy agents read, so a definition is the same tomorrow as today | Being in the path of a write |
 
-This is the competitive position against Foundry: the same vocabulary (entities, links, functions, actions with criteria) without owning the data, the code or the credentials. Anyone whose agent runs in Claude, ChatGPT or Cursor with a data MCP installed can use it. There is nothing to host to get value; a hosted version, if one comes, would be about keeping the one copy safe, not about executing.
+This is the competitive position against Foundry: the same vocabulary (entities, links, functions, actions with criteria) without owning the data, the code or, unless you ask it to (§17.4), the credentials. Anyone whose agent runs in Claude, ChatGPT or Cursor with a data MCP installed can use it. There is nothing to host to get value; a hosted version, if one comes, would be about keeping the one copy safe, not about executing.
 
 ### 17.2 Any MCP is a source, and the first run writes the ontology
 
@@ -591,6 +591,24 @@ Two small additions make the common policies one line:
 
 **Execution as an option, not the core.** A team that wants the server to call the tool for them (one door, one audit line, credentials in one place) can have a thin runner later, off by default, for `runs: http` and `runs: mcp`. It is not needed for the product to work and it is not where enforcement comes from.
 
+**Built in 0.4.39, for reading: team tools** ([the spec](specs/2027-01-01-team-tools-open-source.md), its step 1). Not the runner above, which would do an action's function: the owner of a server started with `--team-tools` adds another MCP with a key, and people's AIs and app keys read with the tools the owner gave each of them.
+
+```
+ find_tool · read_with_tool                                  src/team_tools/
+   │  who is asking?   a connection's person · a token's person · an app key · the owner · what the app says
+   ▼
+ access.rs     the entry runs · the tool is on and unchanged · ticked for this caller · this AI app may ·
+               the key's mark is the entry's                       any "no": one line in the log, and the reason
+   ▼
+ mod.rs        "started" is in the log ──► keeper.rs opens the key, tied to the entry and its address
+   ▼
+ client.rs     one call, over outside.rs: a checked name, the address checked as the connection is made,
+   ▼           no redirect, 45 seconds, 2 MB                       never inside the bucket's save
+ mod.rs        the key is taken out of whatever came back ──► "ended" is in the log ──► the answer
+```
+
+Each tool's text is kept with a fingerprint when the owner switches it on, so one the service changes is off until somebody has looked. `places.rs` holds the four places an app can replace: the lists, the lock, the log and the limits. Changing things, and the yes it needs in production, are later steps with a spec of their own.
+
 ### 17.5 Enforcement: three layers, and which one is ours
 
 | Layer | Who enforces | What it stops | Whose job |
@@ -603,7 +621,7 @@ Someone with a local copy can still edit a guardrail and run their own agent aga
 
 ### 17.6 Hosted, later
 
-A hosted version may come later, and with no execution and no credentials it would sell only the kept copy: one safe copy of each space that agents read through one HTTPS URL, SSO and roles for who may edit and who may accept proposals, an audit log kept for SOC2 evidence, and GitHub sync so page edits and accepted proposals become commits. It would run the same binary, and nothing of a customer's data would pass through it. It is not being built now; the earlier design (the sync diagram, the open-versus-hosted table and the pricing tiers) is in [BACKLOG.md](BACKLOG.md) under "Hosted version, later".
+A hosted version may come later, and with no execution and no credentials it would sell only the kept copy: one safe copy of each space that agents read through one HTTPS URL, SSO and roles for who may edit and who may accept proposals, an audit log kept for SOC2 evidence, and GitHub sync so page edits and accepted proposals become commits. It would run the same binary, and nothing of a customer's data would pass through it, but for what an AI reads with team tools (§17.4), which it keeps nowhere. It is not being built now; the earlier design (the sync diagram, the open-versus-hosted table and the pricing tiers) is in [BACKLOG.md](BACKLOG.md) under "Hosted version, later".
 
 ### 17.8 Build order
 
@@ -621,7 +639,7 @@ The hosted control plane (GitHub App sync, SSO, roles, Slack and email) is parke
 
 1. **The name of the universal metric.** `success` is proposed so packs and prompts can ask for it in any space. Alternatives: `conversion`, `primary_outcome`.
 2. **Expression languages.** CEL for derived fields and guardrails (in), SQL for metrics. Python stays out of the open-source path.
-3. **Does the server ever call a tool?** No in the core. A thin optional runner later, off by default, for teams that want one audit line.
+3. **Does the server ever call a tool?** No in the core; since 0.4.39, to read only, on a server started with `--team-tools` (§17.4). A thin optional runner later, off by default, for teams that want one audit line.
 4. **How an agent identifies itself.** A name in the MCP command (`--agent growth_agent`) on stdio; over HTTP, a name given with the token. Needed for `may_be_called_by`.
 
 ---

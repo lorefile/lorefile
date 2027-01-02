@@ -249,12 +249,21 @@ impl Google {
         }
     }
 
-    fn ask(&self, url: &str, body: Option<(&[u8], &str)>, mut limit: Duration) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
+    fn ask(&self, url: &str, body: Option<(&[u8], &str)>, limit: Duration) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
+        self.ask_to(url, body, false, limit)
+    }
+
+    /// `ask`, or with no body and `delete` a DELETE.
+    fn ask_to(&self, url: &str, body: Option<(&[u8], &str)>, delete: bool, mut limit: Duration) -> Result<(u16, Option<u64>, Vec<u8>), Fail> {
         let mut again = false;
         loop {
             let pass = self.pass(limit)?;
             let signed = pass.map(|p| format!("Bearer {}", p));
             let sent = match body {
+                None if delete => {
+                    let r = self.agent.delete(url);
+                    signed.iter().fold(r, |r, s| r.header("Authorization", s)).config().timeout_global(Some(limit)).build().call()
+                }
                 None => {
                     let r = self.agent.get(url).header("Cache-Control", "no-store");
                     signed.iter().fold(r, |r, s| r.header("Authorization", s)).config().timeout_global(Some(limit)).build().call()
@@ -339,6 +348,26 @@ impl Bucket for Google {
         }
         let said: Json = serde_json::from_slice(&said).map_err(|e| Fail::Unreachable(format!("the bucket's list can't be read ({})", e)))?;
         Ok(said["items"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str()).filter_map(|n| n.strip_prefix(&self.folder)).map(str::to_string).collect())
+    }
+
+    #[cfg(feature = "team-tools")]
+    fn names(&self, folder: &str, after: &str, most: usize, limit: Duration) -> Result<Vec<String>, Fail> {
+        let from = if after.is_empty() { folder } else { after };
+        let (code, _, said) = self.ask(&format!("{}/storage/v1/b/{}/o?maxResults={}&fields=items(name)&prefix={}&startOffset={}", self.storage, self.bucket, most.clamp(1, 1000), self.name(folder), self.name(from)), None, limit)?;
+        if code != 200 {
+            return Err(self.failed(code, &said));
+        }
+        let said: Json = serde_json::from_slice(&said).map_err(|e| Fail::Unreachable(format!("the bucket's list can't be read ({})", e)))?;
+        Ok(said["items"].as_array().into_iter().flatten().filter_map(|i| i["name"].as_str()).filter_map(|n| n.strip_prefix(&self.folder)).filter(|n| n.starts_with(folder)).map(str::to_string).collect())
+    }
+
+    #[cfg(feature = "team-tools")]
+    fn delete(&self, name: &str, limit: Duration) -> Result<(), Fail> {
+        let (code, _, said) = self.ask_to(&format!("{}/storage/v1/b/{}/o/{}", self.storage, self.bucket, self.name(name)), None, true, limit)?;
+        match code {
+            200 | 204 | 404 => Ok(()),
+            _ => Err(self.failed(code, &said)),
+        }
     }
 
     fn signed_in(&self) -> &'static str {

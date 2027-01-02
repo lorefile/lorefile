@@ -1030,6 +1030,24 @@ svg.cx{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
   .pl-item .top{stroke-width:1.2}
 }
 @media (prefers-reduced-motion: reduce){.pl-item.tile:hover .lift,.pl-item.tile:focus-visible .lift{transform:none;filter:none}}
+/*tt<*/
+/* ==================== Tools: other MCPs, used through Lorefile (specs/2027-01-01-team-tools-open-source.md) ==================== */
+.tt-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp-1) var(--sp-3);padding:var(--sp-3) 0;border-bottom:var(--hair) solid var(--rule)}
+.tt-row > .tt-what{flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:var(--sp-1);overflow-wrap:anywhere}.tt-row > .tt-acts{display:flex;gap:var(--sp-2);align-items:center;flex-wrap:wrap}
+.tt-name{font:var(--fw-strong) var(--fs-read)/var(--lh-ui) var(--serif)}.tt-tool{font-family:var(--mono);font-weight:var(--fw-mid)}
+.tt-door{display:grid;grid-template-columns:90px minmax(0,1fr) auto;gap:var(--sp-1) var(--sp-4);align-items:baseline;padding:var(--sp-3) 0;border-bottom:var(--hair) solid var(--rule)}.tt-door > .mono{overflow-wrap:anywhere}.tt-door > .hint{grid-column:2/-1}h1 .tag{font-family:var(--sans)}
+.tt-grid{position:relative;overflow-x:auto;max-width:100%}.tt-grid table{width:auto;min-width:100%}.tt-grid th,.tt-grid td{vertical-align:middle;white-space:nowrap}.tt-grid td.tt-c,.tt-grid th.tt-c{text-align:center}.tt-grid th.tt-c{font-family:var(--mono);font-weight:var(--fw-mid)}
+.tt-grid tr > :first-child{white-space:normal;min-width:160px}.tt-grid tr.tt-edit{background:var(--accent-soft)}.tt-grid input[type=checkbox]{min-height:0;width:16px;height:16px;padding:0}.tt-grid tr.tt-gone{color:var(--ink-2)}
+.tt-form{display:flex;flex-direction:column;gap:var(--sp-4);max-width:var(--measure)}.tt-form fieldset{border:none;margin:0;padding:0;min-width:0;display:flex;flex-direction:column;gap:var(--sp-2)}.tt-form legend{padding:0;margin-bottom:var(--sp-1)}
+.tt-form .tt-in{display:flex;flex-wrap:wrap;gap:var(--sp-3)}.tt-form .tt-in > label{display:flex;flex-direction:column;gap:var(--sp-1);flex:1 1 200px;min-width:0}.tt-form .tt-in > label > :is(input,select){width:100%}.tt-form .chk{font-size:var(--fs-ui)}.tt-form .chk input{min-height:0}
+.tt-form .tt-named{display:inline-flex;align-items:center;gap:var(--sp-1);flex-wrap:wrap}.tt-form [hidden]{display:none}.tt-picks{display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-4)}
+.tt-said{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}
+.tt-log td{white-space:nowrap}.tt-log td.tt-long,.tt-asks td.tt-long{white-space:normal;min-width:180px;overflow-wrap:anywhere}.tt-asks td{vertical-align:top}.tt-asks td.tt-long{min-width:120px}
+.tt-err{color:var(--stop);margin:0}.tt-err:empty{display:none}
+@media (width < 720px){.tt-door{grid-template-columns:minmax(0,1fr)}.tt-door > *,.tt-door > .hint{grid-column:1}.tt-row > .tt-acts{flex:1 1 100%}:root .tt-grid input[type=checkbox]{min-height:0;width:20px;height:20px}
+  /* what a tool asks for: what is said of each argument goes under its name, where it is read */
+  .tt-asks thead{display:none}.tt-asks table,.tt-asks tbody{display:block}.tt-asks tr{display:flex;flex-wrap:wrap;gap:0 var(--sp-3);padding:var(--sp-3) 0;border-bottom:var(--hair) solid var(--rule)}.tt-asks tr > td,.tt-asks td.tt-long,.tt-grid.tt-asks tr > :first-child{display:block;min-width:0;padding:0;border:0;overflow-wrap:anywhere}.tt-asks td.tt-long:last-child{flex:1 1 100%}.tt-asks td:empty{display:none}}
+/*>tt*/
 </style>
 </head>
 <body>
@@ -2594,7 +2612,7 @@ function renderNav(){
   (O.build || []).forEach((b, i) => { if (build[i] && b && typeof b.todo === 'number') { build[i][4] = b.todo; if (b.step === 'People' && b.words) build[i][3] = b.words; if (b.step === 'Sources' && b.words) build[i][3] = (O.sources || []).length ? `${plural((O.sources || []).length, 'source')} · ${b.words}` : b.words; } });
   // Known questions (0.4.22) took the place of How to use it; an app that put its own link there keeps it, after it
   const qn = O.questions ? (O.questions.recheck || 0) + (O.questions.past || 0) : 0;
-  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['questions', 'Known questions', 'chat', 'what people ask, and who checked the answer', qn], ['usage', 'How to use it', 'chat', 'the app’s own link', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], ['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
+  const use = [['needs', 'Needs you', 'warn', 'what waits for a person', (NEEDS && NEEDS.total) || 0], ['questions', 'Known questions', 'chat', 'what people ask, and who checked the answer', qn], ['usage', 'How to use it', 'chat', 'the app’s own link', 0], ['agents', 'Agents', 'plug', 'MCP, proposals, activity', f.pending], /*tt<*/...(ttOwner() ? [['tools', 'Tools', 'globe', 'other MCPs, and who may use them', 0]] : []), /*>tt*/['areas', 'Review board', 'ok', 'area by area: what is accepted', 0], ['history', 'History', 'clock', 'what changed, who, when', 0], ['data', 'Data & SQL', 'sheet', 'one door across sources', 0], ['files', 'YAML files', 'document', 'every YAML, explained', 0], ['settings', 'Settings', 'gear', 'sharing, server, MCP', 0]];
   const row = (k, t, g, s, count, lead, active, done) => `<button type="button" class="step${active ? ' active' : ''}" ${active ? 'aria-current="page"' : ''} title="${esc(t + ': ' + s)}" aria-label="${esc(t + ': ' + s + (count ? ` (${count} to look at)` : ''))}" onclick="go('${k}')"><span class="lead">${lead ? `<span class="num">${lead}</span>` : ''}${icon(g, 'ng' + (lead ? ' folded-only' : ''))}</span><span class="t">${esc(t)}</span><span class="st">${count ? tag(String(count), 'warn') : (done ? `<span class="done">${icon('check', 'sm')}</span>` : '')}</span></button>`;
   let h = panelHead('nav', 'Contents') + '<div class="nav-scroll">';
   h += row('home', 'Home', 'home', 'how things are', 0, '', HOME_SCREENS.includes(route.screen), false);
@@ -2669,10 +2687,10 @@ if (!NATIVE_GROW) { new MutationObserver(growAll).observe(document.body, { child
 // ---------- screens ----------
 let RENDERED = '';
 async function render(){
-  const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
+  /*tt<*/ttVisit();/*>tt*/const v = $('view'), here = route.screen + '/' + route.arg, m = v.querySelector('.main');
   const same = here === RENDERED, top = same && m ? m.scrollTop : 0, wtop = same ? window.scrollY : 0;
   const idx = v.querySelector('.list .panel-scroll'), itop = idx && RENDERED.split('/')[0] === route.screen ? idx.scrollTop : 0;
-  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, setup: renderSetup, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, history: renderHistory, app: renderApp }[route.screen] || renderHome;
+  const fn = { home: renderHome, graph: renderGraph, list: renderListTab, people: renderPeople, sources: renderSources, entities: renderThings, links: renderLinks, rules: renderRules, actions: renderActions, agents: renderAgents, areas: renderBoard, review: renderReview, publish: renderPublish, needs: renderNeeds, flag: renderFlag, data: renderData, diagnostics: renderDiagnostics, 'new-space': renderNewSpace, setup: renderSetup, logic: renderLogic, words: renderWords, fieldset: renderFieldSet, usage: renderQuestions, questions: renderQuestions, files: renderFiles, settings: renderSettings, /*tt<*/tools: renderTools, /*>tt*/history: renderHistory, app: renderApp }[route.screen] || renderHome;
   await fn(v);
   structureBanner(v);
   RENDERED = here; applyPanels();
@@ -5792,7 +5810,7 @@ async function createSpace(){
   // an id still on somebody's list is not reused quietly (access per space): the form asks, then makes it
   if (r.ask === 'listed') { ns.asked = r; ns.name = name; render(); return; }
   if (!r.space) { toast(r); return; }
-  try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}`); } catch (e) {}
+  const ended = ((r.opened || {}).cleared || {}).keys_revoked; try { sessionStorage.setItem('lorefile-note', `✓ Created ${r.space.id} · ${historyWords(r.history)}${ended ? ` · ${plural(ended, 'customer key')} revoked` : ''}`); } catch (e) {}
   location.href = spaceUrl(r.space.id, '#home');
 }
 
@@ -5905,7 +5923,7 @@ function whoOpensHtml(first){
   const added = ns.open.map((p, i) => `<div class="row"><b>${esc(p.name)}</b><span>${esc(roleTitle(p.role))}</span><span class="push"></span><button type="button" class="small" onclick="ui.ns.open.splice(${i},1);${first ? 'renderNoSpace()' : 'render()'}">Take off</button></div>`).join('');
   const left = (t.others || []).filter(n => !ns.open.some(p => p.name === n));
   const add = left.length ? `<div class="row"><span>Add someone from the team</span><select id="ns-who" aria-label="Who">${left.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select><span>as</span>${roleSelect('ns-role', 'reader')}<button type="button" class="small" onclick="ui.ns.open.push({ name: $('ns-who').value, role: $('ns-role').value });${first ? 'renderNoSpace()' : 'render()'}">Add</button></div>` : '';
-  const asked = ns.asked ? `<div class="need-line" role="status"><b>${esc(ns.asked.error)}</b>${(ns.asked.listed || {}).names && ns.asked.listed.names.length ? `<div class="hint">${esc(ns.asked.listed.names.join(', '))}</div>` : ''}<div class="row"><button type="button" class="small" onclick="ui.ns.listed='clear';ui.ns.asked=null;createSpace()">Clear them</button><button type="button" class="small" onclick="ui.ns.listed='keep';ui.ns.asked=null;createSpace()">Keep them</button></div><div class="hint">Clear: the new space starts with only the people below. Keep: whoever still lists ${esc(ns.asked.id)} opens the new space as they did the old one.</div></div>` : '';
+  const asked = ns.asked ? `<div class="need-line" role="status"><b>${esc(ns.asked.error)}</b>${(ns.asked.listed || {}).names && ns.asked.listed.names.length ? `<div class="hint">${esc(ns.asked.listed.names.join(', '))}</div>` : ''}/*tt<*/${((ns.asked.listed || {}).mcp_names || []).length ? `<div class="hint">Whoever opens it may also use ${esc(ns.asked.listed.mcp_names.join(', '))}</div>` : ''}/*>tt*/<div class="row"><button type="button" class="small" onclick="ui.ns.listed='clear';ui.ns.asked=null;createSpace()">Clear them</button><button type="button" class="small" onclick="ui.ns.listed='keep';ui.ns.asked=null;createSpace()">Keep them</button></div><div class="hint">Clear: the new space starts with only the people below. Keep: whoever still lists ${esc(ns.asked.id)} opens the new space as they did the old one.</div></div>` : '';
   return `<label class="self-start pt-2">Who opens it</label><div class="col">${me}${every}${added}${add}<div class="hint">Anybody limited to some spaces opens it only if you add them here.</div>${asked}</div>`;
 }
 
@@ -7444,7 +7462,7 @@ const scopeWords = (scopes) => (scopes || []).includes('lorefile:propose') ? 're
 const levelWords = (l) => l === 'direct' ? 'direct (writes straight in when the server allows edits)' : l === 'propose' ? 'propose (may suggest)' : 'read (read only)';
 function tokensCard(){
   const list = ((NAMED_TOKENS && NAMED_TOKENS.tokens) || []).filter(t => !t.kind);
-  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span>${t.level === 'direct' && !t.spaces && !t.person ? '<span class="hint">acts as the workspace’s owner</span>' : ''}<span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.name)}</b>${t.person ? `<span class="hint">for ${esc(t.person)}</span>` : ''}<span>${levelWords(t.level)}</span>${t.level === 'direct' && !t.spaces && !t.person ? '<span class="hint">acts as the workspace’s owner</span>' : ''}<span class="hint">private ${t.private ? 'on' : 'off'}</span><span class="hint">${t.acts_as ? 'acts as ' + esc(t.acts_as) : 'no caller name'}</span>${t.tools ? `<span class="hint">tools: ${esc(t.tools)}</span>` : ''}<span>${spacesWords(t.spaces, t.gone)}</span><span class="hint">made ${esc(shortDate(t.created))}</span><span class="hint">${esc(usedWords(t.last_used))}</span>/*tt<*/${ttKeyWords(t)}/*>tt*/<span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Revoke</button></div>`).join('');
   const none = '<div class="hint">None. Make one in a terminal: <code>lorefile token add &lt;name&gt; --level read</code></div>';
   const why = NAMED_TOKENS && NAMED_TOKENS.error ? `<div class="hint">${esc(NAMED_TOKENS.error)}</div>` : '';
   const off = NAMED_TOKENS && NAMED_TOKENS.used === false ? '<div class="hint">Not used: with --no-auth every caller is the owner.</div>' : '';
@@ -7568,7 +7586,7 @@ function teamCard(){
   const ownerRow = own ? `<div class="row"><b>${esc(nameReady() ? ME() : 'You')}</b>${many ? '<span>every space · Owner</span>' : ''}<span class="hint">owner, with the login token</span></div>` : '';
   // which spaces each opens is the owner's to see; a person sees their own
   const opens = (p) => own ? (many || p.access && !p.access.every ? `<span>${esc(opensWords(p.access))}</span>` : '') : (p.name === TEAM.me && TEAM.mine ? `<span>${esc(opensWords(TEAM.mine))}</span>` : '');
-  const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b>${opens(p)}<span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `${many ? `<button class="small" onclick="teamChange(${jq(p.name)})">Change</button>` : ''}<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}</div>`).join('');
+  const rows = ownerRow + list.map(p => `<div class="row"><b>${esc(p.name)}</b>${opens(p)}<span class="hint">${own ? esc(hereWords(p.last_seen)) : p.name === TEAM.me ? 'you' : ''}</span><span class="push"></span>${own ? `${many ? `<button class="small" onclick="teamChange(${jq(p.name)})">Change</button>` : ''}<button class="small danger" onclick="removePerson(${jq(p.name)})">Remove</button>` : ''}/*tt<*/${ttReach(p.name)}/*>tt*/</div>`).join('');
   const link = LINK_SHOWN ? `<div class="need-line" role="status"><b>${esc(LINK_SHOWN.name)}’s sign-in link</b><div class="cmd"><code class="block">${esc(LINK_SHOWN.link)}</code><button class="small" onclick="copyText(LINK_SHOWN.link)">Copy</button></div><div class="hint">Shown once. Give it to ${esc(LINK_SHOWN.name)} and nobody else: whoever opens it is ${esc(LINK_SHOWN.name)} here.</div>${onThisComputer() ? `<div class="hint warnc">This link works on this computer only, as you opened the page at <code>${esc(location.host)}</code>. For another computer, put the address people reach this server by in its place.</div>` : ''}${LINK_SHOWN.drafts.length ? `<div class="hint warnc">There is a draft under this name already, in ${LINK_SHOWN.drafts.map(esc).join(', ')}: it is ${esc(LINK_SHOWN.name)}’s now. If it was somebody else’s, remove ${esc(LINK_SHOWN.name)} and add them under another name.</div>` : ''}</div>` : '';
   const add = own ? teamForm() + `<div class="hint">Each person signs in with a link of their own, so every change says who made it. Removing one ends their sign-in and their AI apps at once; their draft stays. A lost link can't be shown again: remove the person and add them again, and they connect their AI apps anew.</div>` : `<div class="hint">The owner of this server adds and removes people, and says who opens which space.</div>`;
   const review = TEAM.review_required ? `<div class="hint">This server requires a review: another person accepts every change before AI apps read it.</div>` : '';
@@ -7663,11 +7681,11 @@ async function removePerson(name){
 // "Connect my AI" (issue 108): a token for one of this person's own AI apps, shown once
 function myAiCard(){
   const list = (NAMED_TOKENS && NAMED_TOKENS.tokens) || [];
-  const rows = list.map(t => `<div class="row"><b>${esc(t.app || t.name)}</b><span class="hint">${t.level === 'read' ? 'reads' : 'reads and suggests'} · made ${esc(shortDate(t.created))} · ${esc(usedWords(t.last_used))}</span><span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Remove</button></div>`).join('');
+  const rows = list.map(t => `<div class="row"><b>${esc(t.app || t.name)}</b><span class="hint">${t.level === 'read' ? 'reads' : 'reads and suggests'} · made ${esc(shortDate(t.created))} · ${esc(usedWords(t.last_used))}</span>/*tt<*/${ttAiCtl(t)}/*>tt*/<span class="push"></span><button class="small danger" onclick="revokeToken(${jq(t.name)})">Remove</button></div>`).join('');
   const cmd = AI_SHOWN && `claude mcp add --transport http lorefile ${location.origin}/mcp --header "Authorization: Bearer ${AI_SHOWN.token}"`;
   const shown = AI_SHOWN ? `<div class="need-line" role="status"><b>${esc(ME())}’s ${esc(AI_SHOWN.app)}</b><div class="cmd"><code class="block">${esc(AI_SHOWN.token)}</code><button class="small" onclick="copyText(AI_SHOWN.token)">Copy</button></div><div class="hint">${(x => x.lead + (x.rest ? info('Shown once Paste it', x.rest) : ''))(splitLead(`Shown once. Paste it into the app’s MCP settings, as the bearer token for <code>${esc(location.origin)}/mcp</code>. For Claude Code:`))}</div><div class="cmd"><code class="block">${esc(cmd)}</code><button class="small" onclick="copyText(AI_SHOWN.cmd)">Copy</button></div></div>` : '';
   if (AI_SHOWN) AI_SHOWN.cmd = cmd;
-  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">${(x => x.lead + (x.rest ? info('It may suggest in', x.rest) : ''))(splitLead(`It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.${TEAM && TEAM.mine && !TEAM.mine.every ? ' It opens the spaces you open, as you do in each, and no others.' : ''}`))}</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">${(x => x.lead + (x.rest ? info('ChatGPT and Claude’s own', x.rest) : ''))(splitLead(`ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.`))}</div>`}</div>`;
+  return `<div class="card" id="my-ai"><b>Connect my AI</b>${rows}/*tt<*/${ttMine()}/*>tt*/${shown}<div class="row"><input id="ai-app" class="w-name" placeholder="e.g. Claude" aria-label="The app’s name" autocomplete="off" onkeydown="if(event.key==='Enter')connectAi()"><label class="chk"><input type="checkbox" id="ai-suggest" checked> it may suggest</label><button class="small" onclick="connectAi()">Make a token</button></div><div class="hint">${(x => x.lead + (x.rest ? info('It may suggest in', x.rest) : ''))(splitLead(`It may suggest, in your name. A person accepts. It never opens this page, and it reads no private definition.${TEAM && TEAM.mine && !TEAM.mine.every ? ' It opens the spaces you open, as you do in each, and no others.' : ''}`))}</div>${oauthOn() && connectorUrl() ? `<div class="hint">ChatGPT and Claude (claude.ai, Desktop, mobile) sign in instead: add a connector with <code>${esc(connectorUrl())}</code>, choose OAuth, and press Allow in this browser.</div>` : `<div class="hint">${(x => x.lead + (x.rest ? info('ChatGPT and Claude’s own', x.rest) : ''))(splitLead(`ChatGPT and Claude’s own apps (claude.ai, Desktop, mobile) take no token. They sign in over an HTTPS address, which this server hasn’t here: ask whoever runs it. Claude Code and most editors take the token.`))}</div>`}</div>`;
 }
 async function connectAi(){
   const app = (($('ai-app') || {}).value || '').trim(); if (!app) { note('Name the app, like Claude.', true); return; }
@@ -7681,7 +7699,7 @@ function spacesWords(list, gone){ return !list ? 'all spaces' : !list.length ? '
 function oauthCard(){
   if (!oauthOn()) return `<div class="card"><b>Connections</b><div class="hint">${esc(oauthOffWords())}</div></div>`;
   const list = OAUTH.connections || [];
-  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${c.person ? `<span class="hint">${PERSON() ? 'yours' : 'for ' + esc(c.person)}: ${OAUTH && OAUTH.branches ? `its saves go to ${PERSON() ? 'your' : esc(c.person) + '’s'} branch` : 'what it suggests waits for a person'}</span>` : writesCtl(c) + privateCtl(c) + (OAUTH && OAUTH.branches ? whoseCtl(c) : '')}${actsCtl(c)}<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
+  const rows = list.map(c => `<div class="row row"><b>${esc(c.name)}</b><span>${c.space ? `${esc(c.space)} only` : spacesWords(c.spaces)}</span><span>${scopeWords(c.scopes)}</span><span class="hint">approved ${esc(shortDate(c.approved))} with the ${esc(c.approved_with || '')}</span><span class="hint">${esc(usedWords(c.last_used))}</span><span class="hint mono" title="the address it was approved on">${esc(c.address)}</span>${c.person ? `<span class="hint">${PERSON() ? 'yours' : 'for ' + esc(c.person)}: ${OAUTH && OAUTH.branches ? `its saves go to ${PERSON() ? 'your' : esc(c.person) + '’s'} branch` : 'what it suggests waits for a person'}</span>` : writesCtl(c) + privateCtl(c) + (OAUTH && OAUTH.branches ? whoseCtl(c) : '')}${actsCtl(c)}/*tt<*/${ttConnCtl(c)}/*>tt*/<span class="push"></span><button class="small danger" onclick="disconnect(${jq(c.id)})">Disconnect</button></div>`).join('');
   const none = '<div class="hint">None yet. When ChatGPT or Claude connects and someone presses Allow, it shows up here.</div>';
   const all = list.length ? `<div class="row center"><button class="small danger" onclick="disconnect('all')">Disconnect all</button><span class="hint">Changing the login token also disconnects every one.</span></div>` : '<div class="hint">Changing the login token disconnects every connection.</div>';
   const callers = `<datalist id="oauth-callers">${CALLERS.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
@@ -7754,7 +7772,7 @@ async function renderSettings(v){
   await loadPeople();
   const g = await api(B + '/api/git');
   if (g.own) { try { const br = await api(B + '/api/git/branches'); if (br && br.on) g.branches = br.counts; } catch (e) {} }
-  await loadOAuth(); await loadTeam(); await loadSpacePeople(); await loadWorkspaceSpaces(); await loadHouseRules();
+  /*tt<*/if (AUTH && AUTH.team_tools) await ttLoad();/*>tt*/await loadOAuth(); await loadTeam(); await loadSpacePeople(); await loadWorkspaceSpaces(); await loadHouseRules();
   const previews = await previewsCard();
   await loadUsage();
   const vc = await storageCard() + historyCard(g);
@@ -8699,7 +8717,7 @@ async function loadNeeds(){
   g.total += g.hr;
   g.mcpc = ((MT && MT.changed) || []).length; g.mcpn = ((MT && MT.no_rule) || []).length;
   g.total += g.mcpc + g.mcpn;
-  NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
+/*tt<*/g.ends = await ttEnding(); g.total += g.ends.length;/*>tt*/  NEEDS = g; renderNeedsPill(); if (route.screen !== 'needs') renderNav();
 }
 function renderNeedsPill(){
   const b = $('h-needs'); if (!b) return; const n = NEEDS && NEEDS.total;
@@ -8849,7 +8867,8 @@ async function renderNeeds(v){
   }
   h += sec('Known questions that need a re-check', g.qre, (g.qreRows || []).map(r => `<div class="nt-look"><span><b>${esc(r.cause)}</b>: ${esc(plural(r.count, 'known question'))} ${r.count === 1 ? 'needs' : 'need'} a re-check<br><span class="hint">${(r.questions || []).slice(0, 3).map(q => esc(q.asks)).join(' · ')}</span></span><button type="button" class="small" onclick="go('questions',${jq(((r.questions || [])[0] || {}).name || '')})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
   h += sec('Known questions past their re-check date', g.qpast, (g.qpastRows || []).map(q => `<div class="nt-look"><span>${esc(q.asks)}<br><span class="hint">${esc(q.say || '')}</span></span><button type="button" class="small" onclick="go('questions',${jq(q.name)})">Show</button></div>`).join(''), link('questions', '', 'Known questions'));
-  // another MCP changed (0.4.37): judged against the newest tool list an AI sent; and its changing tools no action names
+/*tt<*/  h += ttEndingSec(sec, g.ends);
+/*>tt*/  // another MCP changed (0.4.37): judged against the newest tool list an AI sent; and its changing tools no action names
   h += mcpToolsSec();
   // what AIs read (0.4.23): still needed?
   h += unreadSec();
@@ -10415,7 +10434,7 @@ function stCard(c, own){
   const li = (xs) => xs.length ? `<ul>${xs.join('')}</ul>` : '';
   const moves = (c.moves || []).map(mv => `<li>${esc(mv.words)}${mv.merge ? ' (merge)' : ''}${own && !mv.merge ? ` <button type="button" class="lnk" onclick="stDo('undo',{move:${jq(mv.id)}})">Undo</button>` : ''}</li>`);
   const spaces = (c.spaces || []).map(s => `<li>New space ${esc(s.id)}${s.open.length ? ' · opens for ' + esc(s.open.map(o => o.name + ' (' + o.role + ')').join(', ')) : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{new_space:${jq(s.id)}})">Take it away</button>` : ''}</li>`);
-  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => { const pick = (c, label) => s.choice === c ? `<b>${esc(label)}</b>` : `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'${c}')">${esc(label)}</button>`; const now = s.choice ? (s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : 'waits for a choice'; return `<div>${esc(s.name)} is in both: ${esc(now)}${own ? ` · ${pick('keep', 'Keep ' + mg.into + '’s')} · ${pick('take', 'Take ' + mg.from + '’s')} · ${pick('both', 'Keep both…')}` : ''}</div>`; }).join('')} ${(mg.people_count || (mg.people || []).length) ? `<div>${esc((mg.people || []).length ? mg.people.join(', ') : plural(mg.people_count, 'person', 'people') + ' (who: its Owners see)')} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
+  const merges = (c.merges || []).map(mg => `<li>${esc(mg.from)} merged into ${esc(mg.into)}${mg.stays.length ? ' · stays in the archive: ' + esc(mg.stays.join(', ')) : ''}${(mg.same || []).map(s => { const pick = (c, label) => s.choice === c ? `<b>${esc(label)}</b>` : `<button type="button" class="lnk" onclick="stChoose(${jq(mg.from)},${jq(s.kind)},${jq(s.name)},'${c}')">${esc(label)}</button>`; const now = s.choice ? (s.choice === 'both' ? 'kept both, theirs as ' + s.rename : s.choice === 'take' ? 'takes ' + mg.from + '’s' : 'keeps ' + mg.into + '’s') : 'waits for a choice'; return `<div>${esc(s.name)} is in both: ${esc(now)}${own ? ` · ${pick('keep', 'Keep ' + mg.into + '’s')} · ${pick('take', 'Take ' + mg.from + '’s')} · ${pick('both', 'Keep both…')}` : ''}</div>`; }).join('')} ${(mg.people_count || (mg.people || []).length) ? `<div>${esc((mg.people || []).length ? mg.people.join(', ') : plural(mg.people_count, 'person', 'people') + ' (who: its Owners see)')} open ${esc(mg.from)}, not ${esc(mg.into)}: ${mg.add_people === true ? 'they get the same role there' : mg.add_people === false ? 'not added' : own ? `<button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:true})">Give them the same role</button> · <button type="button" class="lnk" onclick="stDo('people',{space:${jq(mg.from)},add:false})">Don’t</button>` : 'waits for an answer'}/*tt<*/${mg.tools ? ` <span class="warnc">${esc(mg.tools)}</span>` : ''}/*>tt*/</div>` : ''}${own ? ` <button type="button" class="lnk" onclick="stDo('undo',{merge:${jq(mg.from)}})">Undo the merge</button>` : ''}</li>`);
   const clashes = (c.clashes || []).map(x => `<li>${esc(x.name)} changed on main in ${esc(x.from)} and on your branch in ${esc(x.to)}<pre class="mono">main:\n${esc(x.main)}\nyours:\n${esc(x.mine)}</pre>${own ? `<button type="button" class="lnk" onclick="stDo('settle',{kind:${jq(x.kind)},name:${jq(x.name)},from:${jq(x.from)},take:'mine'})">Keep yours</button> · <button type="button" class="lnk" onclick="stDo('settle',{kind:${jq(x.kind)},name:${jq(x.name)},from:${jq(x.from)},take:'main'})">Take main’s</button>` : ''}</li>`);
   return `<div class="card st-card"><b>${esc(c.headline)}</b>${li(spaces)}${li(moves)}${c.stubs.length ? '<div class="hint">Left behind: ' + esc(c.stubs.join('; ')) + '</div>' : ''}${c.pointed.length ? '<div class="hint">Pointed at the new home: ' + esc(c.pointed.join('; ')) + '</div>' : ''}${(c.renames || []).map(r => `<div class="hint">${esc(r.space)} renamed “${esc(r.now)}”</div>`).join('')}${(c.cautions || []).map(x => `<div class="hint">${esc(x)}.</div>`).join('')}${li(merges)}${li(clashes)}${c.other_saves_words ? `<div class="hint">Other saves: ${esc(c.other_saves_words)}</div>` : ''}${(c.held || []).map(x => `<div class="banner warn">${esc(x.space)}’s policy holds “${esc(x.summary)}” (${esc(x.who || '')}): it would stop the publish half way.${own ? ` <button type="button" class="lnk" onclick="stDo('take_out',{space:${jq(x.space)},save:${jq(x.save)}})">Take it out</button>` : ''}</div>`).join('')}${c.after_words ? `<div class="hint">After this: ${esc(c.after_words)}</div>` : ''}${(c.problems || []).length ? `<div class="banner bad">${esc(c.problems.join(' · '))}</div>` : ''}<div class="hint">${esc(c.who_accepts)}. Publish goes in steps: new spaces go live, what moves is added at its new home, then taken out of its old one, then renames, then merged spaces are archived; nothing is ever in neither place.${own ? ` <button type="button" class="lnk" onclick="stDiscard()">Undo every change of structure…</button>` : ''}</div></div>`;
 }
@@ -10536,6 +10555,406 @@ function stSplit(){
   el.querySelector('#st-no').onclick = () => el.remove();
   el.querySelector('#st-go').onclick = () => { const names = [...el.querySelectorAll('input[data-k]:checked')].map(c => ({ kind: c.dataset.k, name: c.dataset.n })); const name = el.querySelector('#st-new').value.trim(); const description = el.querySelector('#st-about').value.trim(); const as_base = el.querySelector('#st-base').checked; el.remove(); if (name && names.length) stDo('split', { space: SPACE, name, names, description, as_base }); };
 }
+/*tt<*/
+// --- Tools (specs/2027-01-01-team-tools-open-source.md): other MCPs, used through Lorefile. The server cuts everything
+// between these marks out of the page unless it was started with --team-tools. What another service says about itself (a
+// tool's name, its words) is its own text: it goes in through esc() alone, in a box of its own.
+let TT = null, TT_LOG = null;
+// what is half-done (an unsaved tick, an open sheet, a secret just made) belongs to one visit of one page, and is gone
+// with it: another page starts with nothing but what it was opened with. Each action keeps the `ui` it began with: an
+// answer that comes after one has left is said in a note, and neither draws the page one is on now, where a form may be
+// half filled in, nor leads away from it
+let TT_UI = {}, TT_AT = '', TT_NEXT = null;
+const ttAt = (screen, arg) => `${SPACE} ${screen}/${arg || ''}`;
+function ttVisit(){
+  const at = ttAt(route.screen, route.arg), next = TT_NEXT && TT_NEXT.at === at ? TT_NEXT.ui : null; if (at === TT_AT && !next) return;
+  TT_UI = next || {}; TT_AT = at; TT_NEXT = null; TT_LOG = null;
+}
+function ttOpen(page, ui){ TT_NEXT = { at: ttAt('tools', page), ui: ui || {} }; go('tools', page); }
+const TT_API = '/api/team-tools';
+const ttOwner = () => !!AUTH && AUTH.team_tools === 'owner';
+const ttSec = (s) => s ? new Date(s * 1000).toISOString() : '';
+// the day of a moment where the reader is, as the times beside it are
+const ttLocal = (at) => { const d = new Date(at), z = (n) => String(n).padStart(2, '0'); return !at || isNaN(d) ? '' : `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`; };
+const ttDay = (s) => shortDate(ttLocal(ttSec(s)));
+const ttLong = (at) => esc(longDay(ttLocal(at)));
+const ttMark = (p) => p === true ? tag('Production', 'stop', 'caps small') : p === false ? tag('Not production', '', 'small') : tag('For neither yet', 'warn', 'small');
+const ttEntry = (name) => ((TT && TT.entries) || []).find(e => e.name === name);
+const ttKey = (name) => ((TT && TT.keys) || []).find(k => k.name === name);
+const ttIsKey = (k) => !k.person && !k.kind;
+const ttOn = (e) => (e.tools || []).filter(t => t.on && !t.changed);
+const ttHead = (o) => pageHead(Object.assign({ eyebrow: o.at ? `<span class="crumb">Use · <a onclick="go('tools')">Tools</a></span>` : crumb('Use') }, o));
+async function ttLoad(){ try { TT = await api(TT_API); } catch (e) { TT = { error: 'The server did not answer.' }; } }
+// one thing at a time: the button waits and says so, and is itself again if it fails. Where it went wrong is said in the
+// form it was asked in (`out`), else in a note
+async function ttDo(b, path, body, said, out){
+  const was = b && b.textContent, at = b && b.dataset.f, el = out && $(out);
+  if (el) el.textContent = '';
+  if (b) { b.disabled = true; b.textContent = 'One moment…'; }
+  const ui = TT_UI; let r = null; try { r = await post(TT_API + path, body || {}); } catch (e) { r = null; }
+  if (!r) r = { error: 'The server did not answer.' };
+  r.left = ui !== TT_UI; if (b) { b.disabled = false; b.textContent = was; }
+  if (r.error) { if (r.left) note(r.error, true); else if (!r.ask) { if (el) { el.textContent = r.error; el.scrollIntoView({ block: 'nearest' }); } else note(r.error, true); } return r; }
+  if (r.all) TT = r.all;
+  if (said) note(said);
+  if (said !== undefined && !r.left) { ttDraw(); const f = at && document.querySelector(`[data-f="${CSS.escape(at)}"]`); if (f) f.focus({ preventScroll: true }); }
+  return r;
+}
+async function renderTools(v){
+  const ui = TT_UI;
+  if (!ttOwner()) {
+    await ttLoad(); if (ui !== TT_UI) return;
+    v.innerHTML = main(ttHead({ title: 'Tools', desc: `The ${TT.app ? 'workspace' : 'server'}’s owner adds other MCPs here, and says who may use what.` }) + `<div class="card">${ttMine() || '<div class="hint">You may use none of them yet. Ask the server’s owner.</div>'}</div>`);
+    return;
+  }
+  if (!TT || TT.error) v.innerHTML = main(loadingHtml('Reading the tools…'));
+  await ttLoad(); if (ui !== TT_UI) return;
+  ttDraw();
+  if (!route.arg || route.arg.startsWith('key:')) await ttLog();
+}
+// `ui`: only while that visit is the one
+function ttDraw(ui){
+  if (ui && ui !== TT_UI) return;
+  const v = $('view'), a = route.arg || ''; if (route.screen !== 'tools' || !v) return;
+  const m = v.querySelector('.main'), top = m ? m.scrollTop : 0;
+  const body = !TT || TT.error ? ttHead({ title: 'Tools' }) + `<div class="failed">The tools couldn’t be read: ${esc((TT && TT.error) || '')} <button type="button" class="small" onclick="render()">Try again</button></div>`
+    : a === '+mcp' ? ttAddPage() : a === '+key' ? ttKeyForm() : a.startsWith('key:') ? ttKeySheet(a.slice(4)) : a ? ttEntryPage(a) : ttList();
+  v.innerHTML = main(body);
+  const m2 = v.querySelector('.main'); if (m2 && top) m2.scrollTop = top;
+  ttDrawLog(); if (a === '+mcp') ttHow();
+}
+// --- the list ---
+function ttList(){
+  const all = TT.entries || [], keys = (TT.keys || []).filter(ttIsKey), full = all.length >= TT.most;
+  const lock = TT.lock || {};
+  const beside = lock.from === 'beside' ? `<div class="rv-note"><div>For a shared server, keep the lock’s key outside this folder.${info('the lock’s key', 'The keys you type here are locked, and the lock’s own key is in the same folder, in <code>.lorefile/lock.key</code>. Whoever gets the whole folder, or a backup of it, has both. Start the server with <code>LOREFILE_LOCK_KEY_FILE</code> (a file) or <code>LOREFILE_LOCK_KEY</code> to keep it somewhere else.')}</div></div>`
+    : lock.why ? `<div class="banner bad">${esc(lock.why)}</div>` : '';
+  const stopped = TT.stopped ? `<div class="banner bad"><div class="row"><span>All of them are stopped. Nobody can use a tool.</span><span class="push"></span><button type="button" class="small" data-f="stop" onclick="ttDo(this,'/stop',{stopped:false},'They are on again')">Start them again</button></div></div>` : '';
+  const head = ttHead({ title: 'Tools', desc: 'Other MCPs your team uses, through Lorefile. Reading only. You add a service’s MCP once, with one key. The people and app keys you pick use it through the Lorefile connection they already have. Each call is checked, then written in the log, and only then made.',
+    tools: full ? `<span class="hint">${TT.most} MCPs at most</span>` : `<button type="button" class="primary small" onclick="ttOpen('+mcp')">Add an MCP</button>`, menu: [all.length && !TT.stopped ? ['Stop all of them', 'ttStopAll()'] : null] });
+  const row = (e) => {
+    const on = ttOn(e).length, no = e.no_key ? `<span class="tt-err">${esc(e.no_key)}.</span>` : '', changed = (e.tools || []).filter(t => t.changed).length;
+    const state = e.broken ? `<span class="warnc">${esc(e.broken)}</span>` : [`${plural(on, 'tool')} on · reading only`, e.stopped ? 'stopped' : '', !(e.may || []).length ? 'nobody may use it yet' : ''].filter(Boolean).join(' · ');
+    const look = [no || (e.trouble ? `<span class="tt-err">${esc(e.trouble.what)}. First seen ${esc(ttDay(e.trouble.at))}.</span>` : ''), changed ? `<span class="warnc">${plural(changed, 'tool')} changed, so ${changed === 1 ? 'it is' : 'they are'} off until you look.</span>` : ''].join('');
+    return `<div class="tt-row"><span class="tt-what"><span class="row"><button type="button" class="lnk tt-name" onclick="go('tools',${jq(e.name)})">${esc(e.name)}</button>${ttMark(e.production)}</span>${look}</span><span class="hint">${state}</span></div>`;
+  };
+  const list = all.length ? all.map(row).join('') : `<div class="empty-st"><p class="serif">No MCP yet.</p><p>An MCP is a service’s address for AI apps. Add one with a login that can only read.</p></div>`;
+  const keyRow = (k) => `<div class="tt-row"><span class="tt-what"><span class="row"><button type="button" class="lnk tt-name" onclick="go('tools',${jq('key:' + k.name)})">${esc(k.name)}</button>${ttMark(k.production)}</span>${k.for ? `<span class="hint">${esc(k.for)}</span>` : ''}</span><span class="hint">${ttKeyState(k)}</span></div>`;
+  const keysHtml = keys.map(keyRow).join('') || '<div class="hint">None yet. An app key is a program’s own sign-in, like the orders app in QA.</div>';
+  return head + stopped + beside + `<section class="hub-sec">${secHead('MCPs', all.length)}${list}</section><section class="hub-sec">${secHead('App keys', keys.length, `<button type="button" class="lnk" onclick="ttOpen('+key')">Make an app key</button>`)}${keysHtml}</section>${ttLogSec()}${all.some(e => e.production) ? '<div class="hint">For production, run Lorefile on another computer than the one your AI has a shell on.</div>' : ''}`;
+}
+// an app key in a few words: when it ends, when it was used, and what it may use
+function ttKeyState(k){
+  const ends = k.production === undefined || k.production === null ? 'say what it is for first' : k.ended ? '<span class="tt-err">ended</span>' : ttEnds(k);
+  const may = (k.reaches || []).map(r => r.mcp).join(', ');
+  return [ends, esc(usedWords(k.last_used)), may ? 'may use ' + esc(may) : 'may use nothing here'].join(' · ');
+}
+const ttEnds = (k) => !k.ends ? 'never ends' : k.ends_in_days < 14 ? `<span class="warnc">ends ${k.ends_in_days < 1 ? 'today' : 'in ' + plural(k.ends_in_days, 'day')}</span>` : 'ends ' + ttLong(k.ends);
+function ttStopAll(){ if (confirm('Stop all of them?\n\nNobody can use a tool until you start them again. Nothing is removed.')) ttDo(null, '/stop', { stopped: true }, 'All of them are stopped'); }
+// --- add one ---
+function ttAddPage(){
+  const f = TT_UI.add || {};
+  return ttHead({ at: 1, title: 'Add an MCP', desc: 'It is asked for its list of tools. Every tool starts off.' }) + `<form class="tt-form" id="tt-add" autocomplete="off" onsubmit="event.preventDefault();ttAdd(this)">
+<div class="tt-in"><label><span class="label">Name${info('the name', 'A short name your team will know. QA and production are two MCPs here, each with a name of its own: acme-mongodb-qa and acme-mongodb-prod. If one of a space’s sources names this MCP already (its <code>server:</code>), use that name here too.')}</span><input name="name" required maxlength="40" placeholder="acme-mongodb-qa" autocapitalize="none" spellcheck="false" value="${esc(f.name || '')}"></label><label><span class="label">Address${info('the address', `The address of its MCP. It starts with https:// and holds no key.${(TT.allowed || []).length ? ' This server may also call ' + TT.allowed.map(a => `<code>${esc(a)}</code>`).join(', ') + '.' : ' One on your own network is allowed where the server starts: <code>--team-tools-allow http://qa-read:3000</code>.'}`)}</span><input name="address" required placeholder="https://mcp.example.com/mcp" inputmode="url" autocapitalize="none" spellcheck="false" value="${esc(f.address || '')}" oninput="ttElsewhere()"></label></div>
+<fieldset><legend class="label">Used in</legend><label class="chk"><input type="radio" name="production" value="no"> Not production</label><label class="chk"><input type="radio" name="production" value="yes"> Production</label></fieldset>
+<fieldset><legend class="label">How it signs in</legend><label class="chk"><input type="radio" name="how" value="key" checked onchange="ttHow()"> A key</label><label class="chk"><input type="radio" name="how" value="client" onchange="ttHow()"> A client ID and secret</label><label class="chk"><input type="radio" name="how" value="none" onchange="ttHow()"> Nothing</label></fieldset>
+<div class="tt-in" data-for="client" hidden><label><span class="label">Client ID</span><input name="client_id" autocapitalize="none" spellcheck="false"></label></div>
+${ttKeyFields('The key')}
+<div class="tt-in" data-for="key"><label><span class="label">Header, if it names one${info('the header', 'Most services need none: leave it empty. Some name one of their own, like <code>X-API-Key</code>.')}</span><input name="header" aria-label="Header, if it names one" autocapitalize="none" spellcheck="false"></label></div>
+<div class="tt-in" id="tt-where" hidden><label><span class="label">It doesn’t say where it signs in. Its sign-in address</span><input name="sign_in" placeholder="https://login.example.com" inputmode="url" autocapitalize="none" spellcheck="false"></label></div>
+<label class="chk"><input type="checkbox" name="login_reads"> <span>I made this login so that it can only read, at the service itself.</span></label><div class="hint">That is what makes this safe: then the service refuses a change, whatever a tool says it does. Lorefile can’t see it.</div>
+<div id="tt-ask" class="banner" hidden></div><p class="tt-err" id="tt-add-err" role="alert"></p>
+<div class="row" id="tt-add-go"><button type="submit" class="primary">Save</button><button type="button" onclick="go('tools')">Cancel</button></div></form>`;
+}
+// a key, typed here or named: the server has it under LOREFILE_MCP_<NAME>, with the address it may go to
+const ttKeyFields = (label) => `<fieldset data-for="key client" class="tt-kf"><legend class="label"><span class="tt-kl">${label}</span></legend><label class="chk"><input type="radio" name="from" value="typed" checked onchange="ttFrom(this.form)"> Type it here</label>${TT.typed_only ? '' : '<label class="chk"><input type="radio" name="from" value="given" onchange="ttFrom(this.form)"> The server already has it</label>'}
+<div class="tt-in" data-from="typed"><label><input type="password" name="key" aria-label="${label}" placeholder="${label}" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true"></label></div>
+<div data-from="given" hidden><label class="tt-named"><span>named</span><code>LOREFILE_MCP_</code><input name="given" class="w-short mono" placeholder="ACME_QA" aria-label="The end of its name, after LOREFILE_MCP_" autocapitalize="characters" spellcheck="false"></label><div class="hint">Start the server with that name and with <code>LOREFILE_MCP_…_ADDRESS</code>, the address it may go to. It goes nowhere else.</div></div></fieldset>`;
+function ttFrom(f){ const on = f.elements.from ? f.elements.from.value : 'typed'; f.querySelectorAll('[data-from]').forEach(x => { x.hidden = x.dataset.from !== on; }); }
+function ttHow(){
+  const f = $('tt-add'); if (!f) return; const how = f.elements.how.value;
+  f.querySelectorAll('[data-for]').forEach(x => { x.hidden = !x.dataset.for.split(' ').includes(how); });
+  const kl = how === 'client' ? 'The client secret' : 'The key', box = f.elements.key; f.querySelector('.tt-kl').textContent = kl; if (box) { box.setAttribute('aria-label', kl); box.placeholder = kl; } ttFrom(f); ttAsk('');
+  if (how !== 'client') $('tt-where').hidden = true;
+}
+// another address: where it signs in is asked anew
+function ttElsewhere(){ const w = $('tt-where'); if (w) { w.hidden = true; w.querySelector('input').value = ''; } ttAsk(''); }
+function ttAsk(words, yes, go){
+  const el = $('tt-ask'), save = $('tt-add-go'); if (!el) return;
+  el.hidden = !words; if (save) save.hidden = !!words; if (!words) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div tabindex="-1" id="tt-ask-words">${words}</div><div class="row mt-1"><button type="button" class="primary small" id="tt-ask-yes">${esc(yes)}</button><button type="button" class="small" onclick="ttAsk('')">Cancel</button></div>`;
+  $('tt-ask-yes').onclick = (ev) => go(ev.target); $('tt-ask-words').focus();
+}
+const ttFormKey = (e) => e.from.value === 'given' ? { given: e.given.value.trim() } : { key: e.key.value };
+async function ttAdd(f){
+  const e = f.elements, how = e.how.value, b = f.querySelector('button[type=submit]'), err = $('tt-add-err'), stop = (words, el) => { err.textContent = words; if (el) el.focus(); };
+  err.textContent = '';
+  if (!e.production.value) return stop('Choose whether this is production, or not.', e.production[0]);
+  if (how !== 'none' && e.from.value === 'typed' && !e.key.value.trim()) return stop(how === 'key' ? 'Type the key.' : 'Type the client secret.', e.key);
+  if (how !== 'none' && e.from.value === 'given' && !e.given.value.trim()) return stop('Type the end of its name, after LOREFILE_MCP_.', e.given);
+  if (how === 'client' && !e.client_id.value.trim()) return stop('Type the client ID.', e.client_id);
+  if (!e.login_reads.checked) return stop('Tick that this login can only read. Make it so at the service itself first.', e.login_reads);
+  const body = { name: e.name.value.trim(), address: e.address.value.trim(), production: e.production.value === 'yes', how, login_reads: true, sign_in: e.sign_in.value.trim() };
+  if (how !== 'none') Object.assign(body, ttFormKey(e)); if (how === 'key') body.header = e.header.value.trim(); if (how === 'client') body.client_id = e.client_id.value.trim();
+  if (how !== 'client') return ttAddNow(b, body);
+  // where a client ID and secret would go is shown before anything is sent there
+  const typed = !$('tt-where').hidden; if (typed && !body.sign_in) return stop('Type its sign-in address.', e.sign_in);
+  const r = await ttDo(b, '/signs-in', { address: body.address, sign_in: body.sign_in }, undefined, 'tt-add-err'); if (r.error || r.left) return;
+  if (!r.signs_in) { $('tt-where').hidden = false; e.sign_in.focus(); return; }
+  body.sign_in_at = r.signs_in.at;
+  ttAsk(`Your client ID and secret will go to <b class="mono">${esc(r.signs_in.at)}</b>. ${r.signs_in.stated ? `${esc(body.name)} says it signs in there. Is that the service’s own address?` : `${esc(body.name)} doesn’t say this itself. Is it the address in its guide?`}`, 'Send it there', (b2) => ttAddNow(b2, body));
+}
+async function ttAddNow(b, body){
+  const r = await ttDo(b, '', body, undefined, 'tt-add-err');
+  if (r.ask && !r.left) return ttAsk(esc(r.error), 'It is a different key', (b2) => ttAddNow(b2, Object.assign({}, body, { different_key: true })));
+  if (r.error) return;
+  note(r.left ? `${body.name} is saved. Every tool is off: open it, and switch on what you need.` : 'Saved. Every tool is off: switch on what you need.'); if (!r.left) ttOpen(body.name);
+}
+// --- one entry ---
+function ttEntryPage(name){
+  const e = ttEntry(name); if (!e) return ttHead({ at: 1, title: esc(name) }) + `<div class="empty-st"><p>There is no MCP of this name here.</p><button type="button" class="small" onclick="go('tools')">Every MCP</button></div>`;
+  const n = jq(e.name), p = '/entries/' + encodeURIComponent(e.name) + '/';
+  const menu = [e.broken ? null : e.stopped ? ['Start it again', `ttDo(null,${jq(p + 'stop')},{stopped:false},'It is on again')`] : ['Stop it', `ttStop(${n})`], e.broken ? null : [e.production ? 'Mark it as not production' : 'Mark it as production', `ttMarkIt(${n})`], ['Remove it', `ttRemove(${n})`]];
+  const head = ttHead({ at: 1, title: `${esc(e.name)} ${ttMark(e.production)}`, tools: e.broken ? '' : `<button type="button" class="small" data-f="look" onclick="ttLook(this,${n})">Look at its tools now</button>`, menu });
+  if (e.broken) return head + `<div class="banner bad">${esc(e.broken)}</div>`;
+  const notes = (e.stopped ? `<div class="banner bad">It is stopped. Nobody can use its tools.</div>` : '') + (e.no_key ? `<div class="banner bad"><b>${esc(e.no_key)}.</b> Until then nobody can use its tools.</div>` : e.trouble ? `<div class="banner bad"><b>${esc(e.trouble.what)}.</b> First seen ${esc(ttDay(e.trouble.at))}.${e.sign_in_moved ? ` <button type="button" class="small" onclick="ttMoved(this,${n})">Look at the new address</button>` : ''}</div>` : '');
+  const key = e.how === 'none' ? 'no key' : e.key && e.key.given ? `the server has its key, as <code>${esc(e.key.given)}</code>` : e.key ? `${e.how === 'client' ? 'secret' : 'key'} saved ${esc(ttDay(e.key.at))} by ${esc(e.key.by)}` : 'no key';
+  const door = `<section class="hub-sec">${secHead('Where it is')}<div class="tt-door"><span class="caps">Reading</span><span class="mono">${esc(e.address)}</span><span>${e.how === 'none' ? '' : `<button type="button" class="small" data-f="key" aria-expanded="${!!TT_UI.rekey}" onclick="TT_UI.rekey=!TT_UI.rekey;ttDraw();var i=document.querySelector('#tt-rekey input:not([type=radio])');if(i)i.focus()">Replace ${e.how === 'client' ? 'the secret' : 'the key'}</button>`}</span><span class="hint">${key}${e.sign_in ? ` · signs in at ${esc(e.sign_in)}` : ''} · looked at its tools ${esc(e.looked_at ? localWhen(ttSec(e.looked_at)) : 'never')}</span></div>${TT_UI.rekey ? `<form class="tt-form card" id="tt-rekey" autocomplete="off" onsubmit="event.preventDefault();ttRekey(this,${n})">${e.how === 'client' ? `<div class="tt-in"><label><span class="label">Client ID</span><input name="client_id" value="${esc(e.client_id || '')}" autocapitalize="none" spellcheck="false"></label></div>` : ''}${ttKeyFields('The new one, for a login that can only read')}<p class="tt-err" id="tt-rekey-err" role="alert"></p><div class="row"><button type="submit" class="primary small">Save</button><button type="button" class="small" onclick="TT_UI.rekey=false;ttDraw()">Cancel</button></div></form>` : ''}</section>`;
+  return head + notes + door + ttTools(e) + ttMay(e);
+}
+const ttFar = tag('takes an address', 'warn', 'small');
+function ttTools(e){
+  const n = jq(e.name), all = e.tools || [], changed = all.filter(t => t.changed), rest = all.filter(t => !t.changed), on = rest.filter(t => t.on), off = rest.filter(t => !t.on && t.says !== 'changes'), no = rest.filter(t => !t.on && t.says === 'changes');
+  const see = (t) => TT_UI.see && TT_UI.see.tool === t.name && (!t.on || t.changed) ? ttSee(e, t) : '';
+  const row = (t) => `<div class="tt-row"><span class="tt-what"><span><span class="tt-tool">${esc(t.shown)}</span> <span class="hint">${t.says === 'reads' ? 'says it only reads' : t.owner_checked ? 'you checked: it only reads' : 'doesn’t say if it only reads'}</span>${t.address ? ' ' + ttFar : ''}</span>${t.words ? `<span class="hint">${esc(t.words)}</span>` : ''}</span><span class="tt-acts">${t.on ? tag('on', 'ok') + `<button type="button" class="small" data-f="${esc('t/' + t.name)}" aria-label="Switch off ${esc(t.shown)}" onclick="ttOff(this,${n},${jq(t.name)})">Switch off</button>` : tag('off') + `<button type="button" class="small" data-f="${esc('t/' + t.name)}" aria-label="Switch on ${esc(t.shown)}" onclick="ttShow(this,${n},${jq(t.name)})">Switch on…</button>`}</span></div>${see(t)}`;
+  const was = (t) => `<div class="tt-row"><span class="tt-what"><span><span class="tt-tool">${esc(t.shown)}</span> ${t.changed.gone ? `went away ${esc(ttDay(t.changed.at))}, so it’s off for everybody.` : `changed ${esc(ttDay(t.changed.at))}, so it’s off for everybody until you look.`}</span>${t.changed.says === 'changes' ? '<span class="tt-err">It says it changes things now, so it can’t be switched on.</span>' : ''}</span><span class="tt-acts">${t.changed.gone || t.changed.says === 'changes' ? '' : `<button type="button" class="small" data-f="${esc('t/' + t.name)}" onclick="ttShow(this,${n},${jq(t.name)})">Look at it…</button>`}<button type="button" class="small" onclick="ttOff(this,${n},${jq(t.name)})">${t.changed.gone ? 'Take it off the list' : 'Leave it off'}</button></span></div>${see(t)}`;
+  const fold = no.length ? `<details class="lf-narrow"><summary>${plural(no.length, 'tool that changes things', 'tools that change things')}: not in this version</summary>${no.map(t => `<div class="tt-row"><span class="tt-what"><span class="tt-tool">${esc(t.shown)}</span>${t.words ? `<span class="hint">${esc(t.words)}</span>` : ''}</span></div>`).join('')}</details>` : '';
+  return `<section class="hub-sec">${secHead('Tools', null, `<span class="hint">${plural(on.length, 'tool')} on · reading only</span>`)}${changed.map(was).join('')}${on.map(row).join('')}${off.map(row).join('')}${all.length ? '' : '<div class="hint">It lists no tools.</div>'}${fold}${e.more ? '<div class="hint">It has more tools than are kept here. Only the first ones are listed.</div>' : ''}</section>`;
+}
+// a tool in full, as the service gives it now: the owner reads it, then switches on exactly that
+function ttSee(e, t){
+  const s = TT_UI.see, x = s.shown, w = s.was, names = s.gets || [];
+  const box = (label, text) => `<span class="label">${label}</span><code class="block tt-said">${esc(text || 'nothing')}</code>`;
+  const asks = (label, text) => `<span class="label">${label}</span>${ttAsks(text)}`;
+  const both = (label, a, b, as) => w && a !== b ? as(label + ', before', a) + as(label + ', now', b) : as(label, b);
+  const gets = names.length ? `<div><b>${esc(names.length > 2 ? `${names[0]} and ${names.length - 1} others` : names.join(' and '))}</b> ${names.length === 1 ? 'gets' : 'get'} this tool too.</div>` : '<div class="hint">Nobody gets it by this. Give it to somebody under Who may use what.</div>';
+  const far = x.address ? `<div class="banner" id="tt-far"><span><b>This tool takes an address, so it can reach other places than this MCP</b> (<span class="mono">${esc(x.address)}</span>), whatever it says about only reading. Read doesn’t give it to anybody: only a tick by hand does. Leave it off unless somebody needs it.</span></div>` : '';
+  return `<div class="card" id="tt-see" role="group" aria-label="${esc(t.shown)}, in full" tabindex="-1">${far}${both('What it says it does', w && w.words, x.words, box)}${both('What it asks for', w && w.args, x.args, asks)}<div class="hint">AI apps follow these words. Anything odd? Leave it off.</div>${gets}${!x.says ? `<div class="hint">It doesn’t say if it only reads. Look in the service’s guide.</div><label class="chk"><input type="checkbox" id="tt-checked"> I checked: it only reads</label>` : ''}<p class="tt-err" id="tt-see-err" role="alert"></p><div class="row"><button type="button" class="primary small" onclick="ttSwitchOn(this)">Switch it on</button><button type="button" class="small" onclick="TT_UI.see=null;ttDraw()">Cancel</button></div></div>`;
+}
+// what a tool asks for, a line for each argument and for each one inside it: its name, its kind, whether it has to be given,
+// and what is said of it. Words that stand anywhere else in it get a line too, as the AI reads them. All of it, as the
+// service sends it, is behind a click, and open only when it can't be read as a list
+const TT_KINDS = { string: 'text', integer: 'a whole number', number: 'a number', boolean: 'yes or no', object: 'parts', array: 'a list', null: 'nothing' };
+const ttIs = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+function ttKind(p){
+  if (!ttIs(p)) return 'anything';
+  const some = p.anyOf || p.oneOf, each = (l) => [...new Set(l)].join(' or ');
+  if (Array.isArray(p.enum)) return 'one of: ' + p.enum.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(', ');
+  if (Array.isArray(some)) return each(some.map(ttKind));
+  if (Array.isArray(p.type)) return each(p.type.map(t => TT_KINDS[t] || 'anything'));
+  return p.type === 'array' && ttIs(p.items) ? 'a list, each ' + ttKind(p.items) : TT_KINDS[p.type] || 'anything';
+}
+function ttAsks(text){
+  let s = null; try { s = JSON.parse(text); } catch (e) { s = null; }
+  const rows = [], told = new Set(), clear = (t) => esc(String(t).replace(/[\u0000-\u001f]/g, c => /\s/.test(c) ? ' ' : `[U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}]`));
+  const look = (p, at, deep) => {
+    if (!ttIs(p) || deep > 6) return;
+    for (const [name, one] of Object.entries(ttIs(p.properties) ? p.properties : {})) {
+      const says = ttIs(one) && typeof one.description === 'string' ? one.description : ''; told.add(says); told.add(name);
+      if (ttIs(one) && Array.isArray(one.enum)) one.enum.forEach(x => told.add(x));
+      rows.push(`<tr><td class="mono">${clear(at + name)}</td><td class="tt-long">${clear(ttKind(one))}</td><td>${Array.isArray(p.required) && p.required.includes(name) ? 'needed' : ''}</td><td class="tt-long">${clear(says)}</td></tr>`);
+      look(one, at + name + '.', deep + 1);
+    }
+    look(p.items, at, deep + 1); [p.anyOf, p.oneOf, p.allOf].forEach(l => Array.isArray(l) && l.forEach(x => look(x, at, deep + 1)));
+  };
+  look(s, '', 0);
+  // words no line shows yet: of more than one word, or longer than a name. Each once, with what it stands in
+  const words = (t) => /\s/.test(t.trim()) || t.length > 40, also = (at, t) => { if (!told.has(t) && words(t)) { told.add(t); rows.push(`<tr><td class="mono">${clear(at.join('.'))}</td><td>also says</td><td></td><td class="tt-long">${clear(t)}</td></tr>`); } };
+  (function seek(v, key, at, named){ if (typeof v === 'string') { if (key !== '$schema') also(at, v); } else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => { also(at, k); seek(x, k, named ? at.concat(k) : at, !named && k === 'properties'); }); })(s, '', [], false);
+  const more = !ttIs(s), list = rows.length ? `<div class="tt-grid tt-asks"><table><thead><tr><th scope="col">Name</th><th scope="col">Kind</th><th scope="col"><span class="sr">Needed or not</span></th><th scope="col">What it says of it</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>` : more ? '' : '<div>Nothing.</div>';
+  return `${list}<details class="lf-narrow tt-whole" ${more ? 'open' : ''}><summary>All of it, as the service sends it</summary><code class="block tt-said">${esc(text || 'nothing')}</code></details>`;
+}
+async function ttShow(b, mcp, tool){
+  const r = await ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/show', { tool }); if (r.error || r.left) return;
+  if (r.tool.says === 'changes') { note(`${tool} says it changes things. This version only reads.`, true); render(); return; }
+  TT_UI.see = { mcp, tool, shown: r.tool, was: r.was, gets: r.gets }; ttDraw(); const el = $('tt-see'); if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); }
+}
+async function ttSwitchOn(b){
+  const ui = TT_UI, s = ui.see, c = $('tt-checked');
+  if (c && !c.checked) { $('tt-see-err').textContent = 'Tick that you checked it, or leave it off.'; c.focus(); return; }
+  const r = await ttDo(b, '/entries/' + encodeURIComponent(s.mcp) + '/on', { tool: s.tool, print: s.shown.print, checked: !!c }, undefined, 'tt-see-err'); if (r.error) return;
+  ui.see = null; note(`${s.shown.name} is on`); if (r.left) return; ttDraw(); const f = document.querySelector(`[data-f="${CSS.escape('t/' + s.tool)}"]`); if (f) f.focus({ preventScroll: true });
+}
+const ttOff = (b, mcp, tool) => ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/off', { tool }, `${tool} is off, for everybody`);
+async function ttLook(b, mcp){ const ui = TT_UI, r = await ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/look', {}, 'Looked at its tools just now'); if (r.error && !r.left) { await ttLoad(); ttDraw(ui); } }
+function ttStop(mcp){ if (confirm(`Stop ${mcp}?\n\nNobody can use its tools until you start it again. Nothing is removed.`)) ttDo(null, '/entries/' + encodeURIComponent(mcp) + '/stop', { stopped: true }, `${mcp} is stopped`); }
+async function ttRemove(mcp){
+  if (!confirm(`Remove ${mcp}?\n\nIts key is deleted here, and everybody stops using it at once.\n\nAlso switch this key off at the other service.`)) return;
+  const r = await ttDo(null, '/entries/' + encodeURIComponent(mcp) + '/remove', {}); if (r.error) return; note(`${mcp} is removed. Also switch its key off at the other service.`); if (!r.left) go('tools');
+}
+async function ttMarkIt(mcp, different){
+  const e = ttEntry(mcp), to = !e.production, keys = (e.may || []).filter(m => m.key).length;
+  if (!different && !confirm(`Mark ${mcp} as ${to ? 'production' : 'not production'}?\n\n${keys ? `${plural(keys, 'app key')} ${keys === 1 ? 'loses' : 'lose'} it: an app key is for production, or not. ` : ''}People keep what they have.`)) return;
+  const r = await ttDo(null, '/entries/' + encodeURIComponent(mcp) + '/mark', { production: to, different_key: different || undefined }, different || !keys ? 'Saved' : 'Saved. Give the right app keys access again.');
+  if (r.ask && !r.left && confirm(r.error)) ttMarkIt(mcp, true);
+}
+async function ttRekey(f, mcp){
+  const ui = TT_UI, e = f.elements, body = ttFormKey(e); if (e.client_id) body.client_id = e.client_id.value.trim();
+  const send = async (b, more) => {
+    const r = await ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/key', Object.assign({}, body, more), undefined, 'tt-rekey-err');
+    if (r.ask) { if (!r.left && confirm(r.error)) send(b, { different_key: true }); return; }
+    if (r.error) return; ui.rekey = false; note('Saved. The new one works.'); ttDraw(ui);
+  };
+  send(f.querySelector('button[type=submit]'));
+}
+// it signs in somewhere else now: the owner reads where, before anything is sent there
+async function ttMoved(b, mcp){
+  const at = '/entries/' + encodeURIComponent(mcp) + '/', r = await ttDo(b, at + 'signs-in', {}); if (r.error || r.left) return;
+  if (!r.now) { note('It doesn’t say where it signs in just now. Try again later.', true); return; }
+  if (confirm(`${mcp} signs in somewhere else now.\n\nBefore: ${r.was}\nNow: ${r.now}\n\nYour client ID and secret go there if you say OK. Do it only if the service told you it moved.`)) ttDo(b, at + 'sign-in', { sign_in_at: r.now }, 'Saved. It signs in at the new address.');
+}
+// --- who may use what: a line for each person, group and app key, a tick for each tool ---
+const ttTo = (m) => m.owner ? { owner: true } : m.person ? { person: m.person, gone: m.gone ? '1' : undefined } : m.key ? { key: m.key, gone: m.gone ? '1' : undefined } : { space: m.space, role: m.role, gone: m.gone ? '1' : undefined };
+const ttId = (m) => m.owner ? 'owner' : m.person ? 'p:' + m.person : m.key ? 'k:' + m.key : 's:' + m.space + ':' + m.role;
+const ttTicks = (gives, t) => gives === 'read' ? t.reads && !t.address : Array.isArray(gives) && gives.includes(t.name);
+const ttQuick = (gives) => gives === 'read' ? 'read' : gives.length ? 'picked' : 'none';
+const ttPick = (on, attr) => `<select ${attr} aria-label="What they may use"><option value="read" ${on === 'read' ? 'selected' : ''}>Read</option><option value="picked" ${on === 'picked' ? 'selected' : ''}>Picked by hand</option><option value="none" ${on === 'none' ? 'selected' : ''}>Nothing</option></select>`;
+function ttMay(e){
+  const on = ttOn(e), lines = (e.may || []).slice().sort((a, b) => Number(!!a.key) - Number(!!b.key) || Number(!!b.space) - Number(!!a.space));
+  const row = (m) => {
+    const id = ttId(m), d = (TT_UI.edit || {})[id], gives = d ? d.gives : m.gives, lost = Array.isArray(m.gives) ? m.gives.filter(x => !on.some(t => t.name === x)) : [];
+    const who = m.key ? `<span class="hint">key ·</span> ${m.elsewhere ? esc(m.name) : `<button type="button" class="lnk" onclick="go('tools',${jq('key:' + m.name)})">${esc(m.name)}</button>`}` : esc(cap(m.name));
+    const cells = on.map(t => `<td class="tt-c"><input type="checkbox" aria-label="${esc(m.name + ': ' + t.shown)}" ${ttTicks(gives, t) ? 'checked' : ''} ${m.gone ? 'disabled' : ''} onchange="ttTick(${jq(e.name)},${jq(id)},${jq(t.name)},this.checked)"></td>`).join('');
+    const acts = d ? `<button type="button" class="primary small" data-f="${esc('m/' + id)}" onclick="ttGive(this,${jq(e.name)},${jq(id)})">Save</button> <button type="button" class="small" onclick="delete TT_UI.edit[${jq(id)}];ttDraw()">Undo</button>` : `<button type="button" class="small danger" aria-label="Take ${esc(e.name)} away from ${esc(m.name)}" onclick="ttTake(this,${jq(e.name)},${jq(id)})">Take away</button>`;
+    return `<tr class="${d ? 'tt-edit' : m.gone ? 'tt-gone' : ''}"><td>${who}${lost.length ? `<div class="hint">also picked, not on now: ${esc(lost.join(', '))}</div>` : ''}</td><td>${m.gone ? 'gives nobody anything' : ttPick(ttQuick(gives), `onchange="ttQuickTo(${jq(e.name)},${jq(id)},this.value)"`)}</td>${cells}<td>${acts}</td></tr>`;
+  };
+  const head = `<thead><tr><th scope="col">Who</th><th scope="col">May use</th>${on.map(t => `<th scope="col" class="tt-c">${esc(t.shown)}</th>`).join('')}<th><span class="sr">What you can do</span></th></tr></thead>`;
+  const grid = lines.length ? `<div class="tt-grid"><table>${head}<tbody>${lines.map(row).join('')}</tbody></table></div>` : '<div class="hint">Nobody, you included. Add somebody.</div>';
+  return `<section class="hub-sec">${secHead('Who may use what', null, `<button type="button" class="lnk" data-f="give" onclick="TT_UI.give=!TT_UI.give;TT_UI.who='';ttDraw();var s=$('tt-who');if(s)s.focus()">${TT_UI.give ? 'Close' : 'Add'}</button>`)}${TT_UI.give ? ttGiveForm(e, on) : ''}${grid}<div class="hint">Only the tools you switched on are shown. Everybody else: nothing.${info('who may use what', 'Somebody’s own line counts, and then a group’s doesn’t. Of two groups, only the tools that both tick. Read follows along: a reading tool you switch on later is theirs too, but never one that takes an address. A list picked by hand never grows. Each person also switches it on for each of their own AI apps.')} A tick is for a tool, not for what is inside it: <code>find</code> reads whatever this login can see.</div><div class="hint">Write and All come in a later version: this one only reads.</div></section>`;
+}
+const ttLineOf = (mcp, id) => ((ttEntry(mcp) || {}).may || []).find(m => ttId(m) === id);
+function ttDraft(mcp, id){ const m = ttLineOf(mcp, id); TT_UI.edit = TT_UI.edit || {}; return TT_UI.edit[id] || (TT_UI.edit[id] = { gives: m.gives }); }
+function ttSame(a, b){ return a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every(x => b.includes(x))); }
+function ttDrafted(mcp, id, d){ if (ttSame(d.gives, ttLineOf(mcp, id).gives)) delete TT_UI.edit[id]; ttDraw(); const f = document.querySelector(`[data-f="${CSS.escape('m/' + id)}"]`); if (f) f.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+function ttQuickTo(mcp, id, v){ const d = ttDraft(mcp, id), on = ttOn(ttEntry(mcp)); d.gives = v === 'read' ? 'read' : v === 'none' ? [] : on.filter(t => ttTicks(d.gives, t)).map(t => t.name); if (v === 'picked' && !d.gives.length) d.gives = on.filter(t => !t.address).map(t => t.name); ttDrafted(mcp, id, d); }
+function ttTick(mcp, id, tool, yes){ const d = ttDraft(mcp, id), on = ttOn(ttEntry(mcp)); const now = on.filter(t => t.name === tool ? yes : ttTicks(d.gives, t)).map(t => t.name); d.gives = now; ttDrafted(mcp, id, d); }
+async function ttGive(b, mcp, id){ const ui = TT_UI, m = ttLineOf(mcp, id), d = (ui.edit || {})[id]; if (!m || !d) return; const r = await ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/give', { to: ttTo(m), gives: d.gives }); if (r.error) return; delete ui.edit[id]; note(`Saved for ${m.name}`); ttDraw(ui); }
+async function ttTake(b, mcp, id){ const m = ttLineOf(mcp, id); if (!confirm(`Take ${mcp} away from ${m.name}?\n\nIt counts from their next call.`)) return; await ttDo(b, '/entries/' + encodeURIComponent(mcp) + '/take', { to: ttTo(m) }, `${cap(m.name)} can’t use ${mcp} now`); }
+// add a line: who, then Read or the tools by hand
+function ttGiveForm(e, on){
+  const has = new Set((e.may || []).map(ttId)), people = (TT.people || []).concat(TT.app_people || []).filter(p => !has.has('p:' + p.id)), keys = (TT.keys || []).filter(ttIsKey).concat(TT.app_keys || []).filter(k => !has.has('k:' + k.id)), w = TT_UI.who || '';
+  const fits = keys.filter(k => k.production === e.production && !k.ended), other = keys.filter(k => k.production !== e.production);
+  const opt = (v, t, no) => `<option value="${esc(v)}" ${v === w ? 'selected' : ''} ${no ? 'disabled' : ''}>${esc(t)}</option>`;
+  const who = `<select id="tt-who" name="who" onchange="TT_UI.who=this.value;ttDraw();$('tt-who').focus()"><option value="">Pick who…</option>${has.has('owner') || TT.app ? '' : opt('owner', 'You, the owner')}${people.length ? `<optgroup label="People">${people.map(p => opt('p:' + p.id, p.name)).join('')}</optgroup>` : ''}${(TT.spaces || []).length ? `<optgroup label="A group">${opt('group', 'Everybody who opens a space…')}</optgroup>` : ''}${fits.length || other.length ? `<optgroup label="App keys">${fits.map(k => opt('k:' + k.id, k.name)).join('')}${other.map(k => opt('k:' + k.id, `${k.name}: ${k.production === undefined || k.production === null ? 'say first what it is for' : k.production ? 'for production' : 'not for production'}`, true)).join('')}</optgroup>` : ''}</select>`;
+  const group = w === 'group' ? `<label><span class="label">Space</span><select name="space">${(TT.spaces || []).map(s => `<option>${esc(s)}</option>`).join('')}</select></label><label><span class="label">Lowest role</span><select name="role">${ROLES.map(r => `<option value="${r}" ${r === 'editor' ? 'selected' : ''}>${roleTitle(r)}${r === 'owner' ? '' : ' or above'}</option>`).join('')}</select></label>` : '';
+  const warn = w === 'group' ? '<div class="hint">From then on only you, the server’s owner, can raise somebody to that role in that space.</div>' : w === 'owner' ? '<div class="hint">You: whoever holds the server’s login, through the AI apps you allowed. If your team shares that login, add yourselves as people instead, or the log can’t say who it was.</div>' : '';
+  return `<form class="tt-form card" id="tt-give" onsubmit="event.preventDefault();ttGiveNew(this,${jq(e.name)})"><div class="tt-in"><label><span class="label">Who</span>${who}</label>${group}</div>${warn}${ttUseFields(on, 'use', e.name)}<p class="tt-err" id="tt-give-err" role="alert"></p><div class="row"><button type="submit" class="primary small">Add</button><button type="button" class="small" onclick="TT_UI.give=false;ttDraw()">Cancel</button></div></form>`;
+}
+// Read, or tools ticked by hand
+const ttUseFields = (on, name, mcp, none) => `<fieldset data-use="${esc(mcp)}"><legend class="label">May use</legend>${none ? `<label class="chk"><input type="radio" name="${esc(name)}" value="none" checked onchange="ttUse(this)"> Nothing</label>` : ''}<label class="chk"><input type="radio" name="${esc(name)}" value="read" ${none ? '' : 'checked'} onchange="ttUse(this)"> Read: every tool that only reads, and those you switch on later${on.some(t => t.address) ? ' (not one that takes an address)' : ''}</label><label class="chk"><input type="radio" name="${esc(name)}" value="picked" ${on.length ? '' : 'disabled'} onchange="ttUse(this)"> Picked by hand</label><div class="tt-picks indent" data-picks hidden>${on.map(t => `<label class="chk"><input type="checkbox" value="${esc(t.name)}"> <span class="mono">${esc(t.shown)}</span>${t.address ? ' ' + ttFar : ''}</label>`).join('')}</div>${on.length ? '' : '<div class="hint">No tool is on here yet.</div>'}</fieldset>`;
+function ttUse(r){ const s = r.closest('[data-use]'); s.querySelector('[data-picks]').hidden = r.value !== 'picked'; }
+const ttUsed = (s) => { const v = (s.querySelector('input[type=radio]:checked') || {}).value; return v === 'picked' ? [...s.querySelectorAll('[data-picks] input:checked')].map(c => c.value) : v === 'read' ? 'read' : null; };
+async function ttGiveNew(f, mcp){
+  const ui = TT_UI, w = f.elements.who.value, err = $('tt-give-err'), gives = ttUsed(f.querySelector('[data-use]')); err.textContent = '';
+  if (!w) { err.textContent = 'Pick who.'; f.elements.who.focus(); return; }
+  const to = w === 'owner' ? { owner: true } : w === 'group' ? { space: f.elements.space.value, role: f.elements.role.value } : w[0] === 'p' ? { person: w.slice(2) } : { key: w.slice(2) };
+  const r = await ttDo(f.querySelector('button[type=submit]'), '/entries/' + encodeURIComponent(mcp) + '/give', { to, gives }, undefined, 'tt-give-err'); if (r.error) return;
+  ui.give = false; ui.who = ''; note('Saved. It counts from their next call.'); ttDraw(ui);
+}
+// --- app keys ---
+const TT_ENDS = [['30d', 'in 30 days'], ['90d', 'in 90 days'], ['1y', 'in a year'], ['never', 'never']];
+const ttEndsPick = (on) => `<select name="ends">${TT_ENDS.map(([v, t]) => `<option value="${v}" ${v === on ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+const ttHolderPick = (on) => `<select name="holder"><option value="">You, the owner</option>${(TT.people || []).map(p => `<option ${p.name === on ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>`;
+const ttWhatFor = (k) => `<div class="tt-in"><label><span class="label">For</span><input name="about" maxlength="100" placeholder="The orders app, in QA" value="${esc((k && k.for) || '')}"></label></div><fieldset><legend class="label">Used in${info('production, or not', 'It stays so for good. A key made for QA can’t be given production, and one made for production can’t be given QA: a program that holds both could copy real customers’ data into QA with nobody watching.')}</legend><label class="chk"><input type="radio" name="production" value="no" onchange="ttKeyUses()"> Not production</label><label class="chk"><input type="radio" name="production" value="yes" onchange="ttKeyUses()"> Production</label></fieldset><div class="tt-in"><label><span class="label">Holder${info('the holder', 'The person who looks after it.')}</span>${ttHolderPick(k && k.holder)}</label><label><span class="label">Ends</span>${ttEndsPick('90d')}</label></div>`;
+function ttKeyForm(){
+  const here = SPACE || (TT.spaces || [])[0];
+  return ttHead({ at: 1, title: 'New app key', desc: 'A program’s own sign-in, like the orders app in QA.' }) + `<form class="tt-form" id="tt-key" autocomplete="off" onsubmit="event.preventDefault();ttMakeKey(this)"><div class="tt-in"><label><span class="label">Name</span><input name="name" required maxlength="40" placeholder="orders-app-qa" autocapitalize="none" spellcheck="false"></label></div>${ttWhatFor()}
+<fieldset id="tt-uses"><legend class="label">May use</legend><div class="hint">Pick first where it is used.</div></fieldset>
+<fieldset><legend class="label">Definitions${info('definitions', 'What it may do with the business’s own definitions in Lorefile.')}</legend><div class="tt-in"><label><span class="sr">What it may do</span><select name="level"><option value="read">Read</option><option value="propose">Read, and suggest changes</option></select></label></div><div class="tt-picks">${(TT.spaces || []).map(s => `<label class="chk"><input type="checkbox" name="space" value="${esc(s)}" ${s === here ? 'checked' : ''}> ${esc(s)}</label>`).join('')}</div></fieldset>
+<p class="tt-err" id="tt-key-err" role="alert"></p><div class="row"><button type="submit" class="primary">Make the key</button><button type="button" onclick="go('tools')">Cancel</button></div></form>`;
+}
+// the entries a key may reach follow its mark; the others say why not
+function ttKeyUses(){
+  const f = $('tt-key'), el = $('tt-uses'); if (!f || !el) return; const p = f.elements.production.value === 'yes';
+  const all = (TT.entries || []).filter(e => !e.broken);
+  el.innerHTML = `<legend class="label">May use</legend>${all.length ? '' : '<div class="hint">No MCP yet.</div>'}${all.map(e => `<div class="card"><div class="row"><b>${esc(e.name)}</b>${ttMark(e.production)}</div>${e.production === p ? ttUseFields(ttOn(e), 'use-' + e.name, e.name, true) : `<div class="hint">not for a key used ${p ? 'in' : 'outside'} production</div>`}</div>`).join('')}`;
+}
+// a secret is shown once, on the page it was made on: one who has left it makes another
+const ttUnseen = (name) => note(`The new secret of ${name} was made after you left its page, so you haven’t seen it. Open ${name} under Tools, and replace its secret to get one.`, true);
+async function ttMakeKey(f){
+  const e = f.elements, err = $('tt-key-err'), use = {}; err.textContent = '';
+  if (!e.production.value) { err.textContent = 'Say whether this key is for production, or not. It stays so for good.'; e.production[0].focus(); return; }
+  f.querySelectorAll('[data-use]').forEach(s => { const g = ttUsed(s); if (g !== null) use[s.dataset.use] = g; });
+  const spaces = [...f.querySelectorAll('input[name=space]:checked')].map(c => c.value);
+  if (!spaces.length) { err.textContent = 'Pick the spaces whose definitions it reads.'; return; }
+  const r = await ttDo(f.querySelector('button[type=submit]'), '/keys', { name: e.name.value.trim(), for: e.about.value.trim(), production: e.production.value === 'yes', holder: e.holder.value, ends: e.ends.value, level: e.level.value, spaces, use }, undefined, 'tt-key-err'); if (r.error) return;
+  if (r.left) return ttUnseen(r.made.name);
+  note('Made. Copy it now: it is shown once.'); ttOpen('key:' + r.made.name, { made: r.made });
+}
+function ttKeySheet(name){
+  const k = ttKey(name), n = jq(name); if (!k || !ttIsKey(k)) return ttHead({ at: 1, title: esc(name) }) + `<div class="empty-st"><p>There is no app key of this name here.</p><button type="button" class="small" onclick="go('tools')">Every app key</button></div>`;
+  const made = TT_UI.made && TT_UI.made.name === name ? TT_UI.made : null, said = k.production !== undefined && k.production !== null;
+  // this line is pasted into a shell: a name with anything in it but letters, digits and _ - . isn't put there
+  const first = (k.reaches || [])[0] || {}, plain = (n) => /^[\w.-]+$/.test(n || ''), mcp = plain(first.mcp) ? first.mcp : 'THE_MCP', tool = (first.tools || []).find(plain) || 'THE_TOOL';
+  const curl = `curl ${TT.app ? '"$LOREFILE_MCP"' : location.origin + '/mcp'} -H "Authorization: Bearer $LOREFILE_KEY" -H "Content-Type: application/json" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_with_tool",\n       "arguments":{"mcp":"${mcp}","tool":"${tool}","args":{}}}}'`;
+  const shown = made ? `<div class="need-line" role="status"><b>${esc(name)}</b><div class="cmd"><code class="block">${esc(made.token)}</code><button type="button" class="small" onclick="copyText(TT_UI.made.token)">Copy</button></div><div class="hint">Shown once. Keep it where the program’s other secrets are.${made.replaced ? ` The old one stops ${made.old_stops === 'now' ? 'now' : 'by itself in 7 days'}.${made.older_stopped ? ' The one from before that stopped now.' : ''}` : ''}</div><div class="cmd"><code class="block">${esc(curl)}</code></div>${TT.app ? '<div class="hint">LOREFILE_MCP is the address this workspace’s AI apps connect to.</div>' : ''}</div>` : '';
+  const head = ttHead({ at: 1, title: `${esc(name)} ${ttMark(k.production)}`, desc: k.for ? esc(k.for) : '', tools: said ? `<button type="button" class="small" onclick="TT_UI.rep=!TT_UI.rep;ttDraw()">Replace…</button>` : '', menu: [['Revoke it', `ttRevoke(${n})`]] });
+  if (!said) return head + shown + `<div class="banner">You made this key before team tools. It gets nothing here until you say what it is for.</div><form class="tt-form card" id="tt-say" onsubmit="event.preventDefault();ttSay(this,${n})">${ttWhatFor(k)}<p class="tt-err" id="tt-say-err" role="alert"></p><div class="row"><button type="submit" class="primary small">Save</button></div></form>`;
+  const rep = TT_UI.rep ? `<form class="tt-form card" id="tt-rep" onsubmit="event.preventDefault();ttReplace(this,${n})"><b>Replace its secret</b>${k.old_until ? `<div class="banner">It was replaced before, and the secret from before that still works until ${ttLong(k.old_until)}. Replace it again now, and that one stops at once, with any program that still uses it.</div>` : ''}<label class="chk"><input type="radio" name="when" value="later" checked> The old one stops in 7 days, so nothing breaks</label><label class="chk"><input type="radio" name="when" value="now"> The old one stops at once: it leaked</label><div class="tt-in"><label><span class="label">Ends</span><select name="ends">${k.ended ? '' : `<option value="">as now: ${k.ends ? ttLong(k.ends) : 'never'}</option>`}${TT_ENDS.map(([v, t]) => `<option value="${v}" ${k.ended && v === '90d' ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div><p class="tt-err" id="tt-rep-err" role="alert"></p><div class="row"><button type="submit" class="primary small">Make the new secret</button><button type="button" class="small" onclick="TT_UI.rep=false;ttDraw()">Cancel</button></div></form>` : '';
+  const facts = `<div class="hub-meta"><span>${k.ended ? '<span class="tt-err">ended: replace it to go on</span>' : ttEnds(k)}</span><span>held by ${esc(k.holder || 'you, the owner')}</span><span>${esc(usedWords(k.last_used))}</span><span id="tt-key-count"></span>${k.old_until ? `<span>the old secret stops ${ttLong(k.old_until)}</span>` : ''}</div>`;
+  const may = (k.reaches || []).map(r => `<div class="tt-row"><span class="tt-what"><button type="button" class="lnk" onclick="go('tools',${jq(r.mcp)})">${esc(r.mcp)}</button></span><span class="mono small">${esc(r.tools.join(', ') || 'none of its tools is on now')}</span></div>`).join('') || '<div class="hint">Nothing yet. Open an MCP and add this key under Who may use what.</div>';
+  const set = `<form class="tt-form" onsubmit="event.preventDefault();ttSet(this,${n})"><div class="tt-in"><label><span class="label">Calls a minute, at most</span><input name="calls" type="number" min="1" max="6000" value="${esc(k.calls || TT.calls)}"></label><label><span class="label">Holder</span>${ttHolderPick(k.holder)}</label></div><p class="tt-err" id="tt-set-err" role="alert"></p><div class="row"><button type="submit" class="small">Save</button></div></form>`;
+  return head + shown + rep + facts + `<section class="hub-sec">${secHead('May use', null, '<span class="hint">only what its own lines say, never a group’s</span>')}${may}</section><section class="hub-sec">${secHead('Definitions')}<div>${esc(k.level === 'read' ? 'Reads' : k.level === 'propose' ? 'Reads and suggests' : 'Reads and writes')} in ${spacesWords(k.spaces, k.gone)}.</div></section><section class="hub-sec">${secHead('Limits and holder')}${set}</section>${ttLogSec()}`;
+}
+async function ttSay(f, name){ const ui = TT_UI, e = f.elements; if (!e.production.value) { $('tt-say-err').textContent = 'Say whether this key is for production, or not. It stays so for good.'; return; } const r = await ttDo(f.querySelector('button[type=submit]'), '/keys/' + encodeURIComponent(name) + '/mark', { for: e.about.value.trim(), production: e.production.value === 'yes', holder: e.holder.value, ends: e.ends.value }, undefined, 'tt-say-err'); if (!r.error) { note('Saved. Now give it what it may use.'); ttDraw(ui); } }
+async function ttReplace(f, name){ const e = f.elements, r = await ttDo(f.querySelector('button[type=submit]'), '/keys/' + encodeURIComponent(name) + '/replace', { now: e.when.value === 'now', ends: e.ends.value }, undefined, 'tt-rep-err'); if (r.error) return; if (r.left) return ttUnseen(name); note('Copy the new secret now: it is shown once'); ttOpen('key:' + name, { made: r.made }); }
+async function ttSet(f, name){ const e = f.elements, k = ttKey(name), body = {}; const calls = Number(e.calls.value); if (calls !== (k.calls || TT.calls)) body.calls = calls; if (e.holder.value !== (k.holder || '')) body.holder = e.holder.value; if (!Object.keys(body).length) { note('Nothing changed'); return; } await ttDo(f.querySelector('button[type=submit]'), '/keys/' + encodeURIComponent(name) + '/set', body, 'Saved', 'tt-set-err'); }
+async function ttRevoke(name){ if (!confirm(`Revoke ${name}? The program that uses it gets a 401 on its next call.`)) return; const ui = TT_UI, r = await post('/api/tokens/' + encodeURIComponent(name) + '/revoke', {}); if (r.error) { note(r.error, true); return; } NAMED_TOKENS = r; note(`Revoked ${name}`); if (ui === TT_UI) go('tools'); }
+// --- the log: who, what, when and how it ended. Never what was asked for, or what came back ---
+const ttLogWho = () => route.arg && route.arg.startsWith('key:') ? (ttKey(route.arg.slice(4)) || {}).id : '';
+const ttLogSec = () => `<section class="hub-sec" id="tt-log">${secHead('What happened', null, `<span class="hint">kept ${TT.log_days} days</span>`)}<div id="tt-log-rows"><div class="hint">Reading the log…</div></div></section>`;
+async function ttLog(more){
+  const who = ttLogWho(), ui = TT_UI; if (who === undefined) return;
+  const below = more && TT_LOG && TT_LOG.lines.length ? TT_LOG.lines[TT_LOG.lines.length - 1].at : '';
+  let r = null; try { r = await api(TT_API + '/log?' + new URLSearchParams(Object.assign({}, below ? { below } : {}, who ? { who: 'key ' + who } : {}))); } catch (e) { r = null; }
+  if (ui !== TT_UI) return;
+  if (!r || r.error) r = { lines: [], error: (r && r.error) || 'The server did not answer.' };
+  if (more && TT_LOG) r.lines = TT_LOG.lines.concat(r.lines);
+  TT_LOG = r; ttDrawLog();
+}
+function ttDrawLog(){
+  const el = $('tt-log-rows'), r = TT_LOG; if (!el || !r) return;
+  const c = $('tt-key-count'); if (c && r.called !== undefined) c.textContent = `${plural(r.called, 'call')} went out, ${grouped(r.refused)} refused${r.looked ? `, among the last ${grouped(r.looked)} lines of the log` : ''}`;
+  if (r.error) { el.innerHTML = `<div class="failed">The log couldn’t be read: ${esc(r.error)}</div>`; return; }
+  const time = (l) => `<td title="${esc(new Date(l.at).toLocaleString())}">${esc(localWhen(new Date(l.at).toISOString()))}</td>`;
+  const row = (l) => l.did ? `<tr>${time(l)}<td colspan="5" class="tt-long">${esc(l.who === 'the owner' ? 'The owner' : l.who)} ${esc(l.did)}</td></tr>`
+    : `<tr>${time(l)}<td>${l.kind === 'key' ? 'key · ' : ''}${esc(l.who)}${l.app && l.kind !== 'key' ? ' · ' + esc(l.app) : ''}</td><td>${esc(l.mcp || '–')}</td><td class="mono">${esc(l.tool || '–')}</td><td class="tt-long">${l.ended === 'went through' ? 'went through' : `<span class="${l.ended === 'started' ? 'warnc' : 'tt-err'}">${esc(l.ended)}${l.why ? ': ' + esc(l.why) : ''}</span>`}${(l.args || []).length ? `<div class="hint">with ${esc(l.args.join(', '))}</div>` : ''}</td><td>${!l.ms || l.ended === 'refused' ? '' : l.ms < 100 ? l.ms + ' ms' : (l.ms / 1000).toFixed(1) + ' s'}</td></tr>`;
+  el.innerHTML = r.lines.length ? `<div class="tt-grid tt-log"><table><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">MCP</th><th scope="col">Tool</th><th scope="col">How it ended</th><th scope="col">Took</th></tr></thead><tbody>${r.lines.map(row).join('')}</tbody></table></div>${r.more ? `<button type="button" class="small" onclick="ttLog(true)">Older</button>` : ''}` : `<div class="hint">${r.looked ? 'Nothing lately.' : 'Nothing yet.'}</div>`;
+  if (r.looked) el.innerHTML += `<div class="hint">Only the last ${grouped(r.looked)} lines of the whole log are looked through, so there may be older ones. Tools has every line.</div>`;
+}
+// --- the same facts elsewhere: a person's sheet, a key's sheet, one's own AI apps, and Needs you ---
+const ttReachWords = (list) => (list || []).map(r => `${esc(r.mcp)}${r.production ? ' (production)' : ''}: <span class="mono small">${esc(r.tools.join(', ') || 'none on now')}</span>${r.through === 'group' ? ' <span class="hint">through a group</span>' : ''}`);
+// Settings › Team: what somebody may use, for the owner
+function ttReach(name){ const p = ttOwner() && TT && ((TT.people || []).find(x => x.name === name)); return p && (p.reaches || []).length ? `<details class="team-log w-full"><summary>may use ${esc(p.reaches.map(r => r.mcp).join(', '))}</summary>${ttReachWords(p.reaches).map(x => `<div>${x}</div>`).join('')}</details>` : ''; }
+// Settings › Connections: a named token that is an app key, and the way to its page
+function ttKeyWords(t){ return !ttOwner() || !ttIsKey(t) ? '' : `<span class="hint">${t.production === true ? 'app key, production' : t.production === false ? 'app key, not production' : 'not an app key yet'}${t.ended ? ', ended' : t.ends ? ', ends ' + ttLong(t.ends) : ''} · <a onclick="go('tools',${jq('key:' + t.name)})">Tools</a></span>`; }
+// what the one who reads this may use
+const ttMyReach = () => !TT || TT.error ? [] : ttOwner() ? TT.owner_reaches || [] : TT.mine || [];
+function ttMine(){ const all = ttReachWords(ttMyReach()); return all.length ? `<div class="hint"><b class="ink">The team’s other tools you may use</b>, each AI app once you switch it on for it:${all.map(x => `<div>${x}</div>`).join('')}</div>` : ''; }
+// Off, or Read: every AI app of one's own starts Off, and nobody switches it on for another
+function ttSwitch(on, mine, js){
+  if (!mine) return on ? `<span class="hint">uses the team’s other tools <button type="button" class="lnk" onclick="${js("'off'")}">Switch off</button></span>` : '';
+  if (!on && !ttMyReach().length) return '';
+  return `<label class="hint">the team’s other tools <select onchange="${js('this.value')}"><option value="off" ${on ? '' : 'selected'}>Off</option><option value="read" ${on ? 'selected' : ''}>Read</option></select></label>`;
+}
+const ttAiCtl = (t) => AUTH && AUTH.team_tools ? ttSwitch(t.team_tools === 'read', !!PERSON(), (v) => `ttSetToken(${jq(t.name)},${v})`) : '';
+const ttConnCtl = (c) => AUTH && AUTH.team_tools ? ttSwitch(c.team_tools === 'read', PERSON() ? true : !c.person, (v) => `ttSetConn(${jq(c.id)},${v})`) : '';
+async function ttSetToken(name, v){ const ui = TT_UI, r = await post('/api/tokens/' + encodeURIComponent(name) + '/team_tools', { team_tools: v }); if (r.error) note(r.error, true); else { NAMED_TOKENS = r; note(ttSwitched(v)); } if (ui === TT_UI) render(); }
+async function ttSetConn(id, v){ const ui = TT_UI, r = await post('/api/oauth/connections/' + encodeURIComponent(id) + '/team_tools', { team_tools: v }); if (r.error) note(r.error, true); else { OAUTH = r; note(ttSwitched(v)); } if (ui === TT_UI) render(); }
+const ttSwitched = (v) => v === 'read' ? 'It may read with the team’s other tools now. Open a new chat there.' : 'It can’t use the team’s other tools now';
+async function ttEnding(){ if (!ttOwner()) return []; try { return (await api(TT_API + '/ending')).keys || []; } catch (e) { return []; } }
+const ttEndingSec = (sec, keys) => sec('App keys about to end', (keys || []).length, (keys || []).map(k => `<div class="nt-look"><span><b>${esc(k.name)}</b> ${k.ended ? 'has ended' : k.days < 1 ? 'ends today' : 'ends in ' + plural(k.days, 'day')}${k.holder ? `, held by ${esc(k.holder)}` : ''}${k.for ? `<br><span class="hint">${esc(k.for)}</span>` : ''}</span><button type="button" class="small" onclick="ttOpen(${jq('key:' + k.name)},{rep:true})">Replace</button></div>`).join(''), `<button type="button" class="lnk" onclick="go('tools')">Tools</button>`);
+/*>tt*/
 </script>
 </body>
 </html>

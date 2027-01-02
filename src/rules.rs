@@ -2259,6 +2259,23 @@ fn shown_label(ont: &Ontology, rec: &Record, t: &TypeDef, key: &str) -> String {
     label_of(&shown[0], t)
 }
 
+/// What a row of `base` is that isn't of its kind `t`, by what the kind picks its rows by: "a Sale whose kind is
+/// wholesale". A personal or restricted value is masked, and a private field is not named: the row may be one its
+/// reader sees nothing else of.
+fn not_the_kind(ont: &Ontology, t: &TypeDef, base: &str, rec: Record) -> String {
+    let set = crate::private::PrivateSet::of(ont);
+    let mut hidden = crate::private::hidden_columns(ont, &set, &t.name);
+    hidden.extend(crate::private::hidden_columns(ont, &set, base));
+    let (private, shown): (Vec<&String>, Vec<&String>) = t.where_all.keys().partition(|f| hidden.iter().any(|h| h.eq_ignore_ascii_case(f)));
+    let mut rows = vec![rec];
+    crate::data::mask_rows(ont, base, &mut rows);
+    crate::data::mask_rows(ont, &t.name, &mut rows);
+    let what: Vec<String> = shown.iter().map(|f| format!("{} is {}", f, rows[0].get(*f).map(|v| v.as_str().map(|x| x.to_string()).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "empty".into()))).collect();
+    let whose = if what.is_empty() { " that isn't one".to_string() } else { format!(" whose {}", what.join(" and ")) };
+    let also = if private.is_empty() { String::new() } else { format!(" ({} is picked by a private field)", crate::ontology::a_an(&t.name)) };
+    format!("{}{}{}", crate::ontology::a_an(base), whose, also)
+}
+
 /// Turn raw inputs (key strings or inline records) into records.
 /// The `where` kinds below `declared` that a record matches, deepest first (siblings both, when their `where`s overlap).
 fn where_kinds_matching(ont: &Ontology, declared: &str, rec: &Record) -> Vec<String> {
@@ -2385,8 +2402,7 @@ fn resolve_inputs(ont: &Ontology, data: &DataLayer, action: &ActionDef, raw: &In
                         // consumer super: a row of the parent that is not this kind
                         let base = t.rows_of.clone().unwrap_or_default();
                         let rec = data.find(&base, &key)?.unwrap_or_default();
-                        let what: Vec<String> = t.where_all.keys().map(|f| format!("{} is {}", f, rec.get(f).map(|v| v.as_str().map(|x| x.to_string()).unwrap_or_else(|| v.to_string())).unwrap_or_else(|| "empty".into()))).collect();
-                        return Err(anyhow!("`{}` needs a {}; {} is a {} whose {}", input, t.name, key, base, what.join(" and ")));
+                        return Err(anyhow!("`{}` needs {}; {} is {}", input, crate::ontology::a_an(&t.name), key, not_the_kind(ont, t, &base, rec)));
                     }
                     None => {
                         let kp = t.key_property().unwrap_or_else(|| "id".into());

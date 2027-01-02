@@ -89,7 +89,7 @@ pub(super) fn hidden_on_page(req: &Asked, ctx: &Ctx, r: &Reach) -> Vec<String> {
 
 /// The spaces the workspace's list says are on somebody's branch (a list that can't be read is answered 503
 /// elsewhere, before anything is shown).
-fn on_branch(ctx: &Ctx) -> Vec<String> {
+pub(super) fn on_branch(ctx: &Ctx) -> Vec<String> {
     crate::space_list::read(&ctx.root).map(|l| l.spaces.iter().filter(|(_, e)| e.state == crate::space_list::State::Branch).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
 }
 
@@ -169,8 +169,11 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
     if *method == Method::Get && path == "/api/structure" {
         let Some(by) = name else { return json_response(200, &json!({ "on": on, "mine": null })) };
         let draft = draft_key(req, &by);
-        let mine = structure::load(&recs, &draft).ok().flatten().map(|(r, _)| structure::card::card(&ws, &r, structure::publish::may_accept(&r, owner, &role_in), true, ctx.require_review, &sees_people));
-        let asked: Vec<Json> = structure::all(&recs).into_iter().filter(|(r, _)| r.draft != draft && r.asked.is_some() && structure::publish::may_accept(r, owner, &role_in)).map(|(r, _)| structure::card::card(&ws, &r, true, false, ctx.require_review, &sees_people)).collect();
+        let mut mine = structure::load(&recs, &draft).ok().flatten().map(|(r, _)| structure::card::card(&ws, &r, structure::publish::may_accept(&r, owner, &role_in), true, ctx.require_review, &sees_people));
+        let mut asked: Vec<Json> = structure::all(&recs).into_iter().filter(|(r, _)| r.draft != draft && r.asked.is_some() && structure::publish::may_accept(r, owner, &role_in)).map(|(r, _)| structure::card::card(&ws, &r, true, false, ctx.require_review, &sees_people)).collect();
+        if owner {
+            mine.iter_mut().chain(asked.iter_mut()).for_each(|c| team_tools_routes::told_of_a_merge(reg, ctx, c));
+        }
         let publishing = structure::publish::current(&ws).ok().flatten().map(|(p, _)| p).filter(|p| sees(p, &draft)).map(|p| structure::card::publishing_json(&p));
         let suggested: Vec<Json> = suggestions(ctx).into_iter().filter(|s| may_see(s, &by, reach.may_make_space(), &role_in)).map(|s| s.json()).collect();
         let mut spaces: Vec<Json> = Vec::new();
@@ -243,9 +246,9 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
         }
     }
     let done: Result<String, String> = match path {
-        "/api/structure/space" => opens(ctx, body).and_then(|o| super::bases_named(reg, &reach, body).map(|b| (o, b))).and_then(|(o, b)| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space(), str_field(body, "from"), &b)).map(|s| {
-            cleared(req, ctx, &ws, &s.id, body);
-            format!("Made {} on your branch: you, the workspace's owner and whoever could accept your branch see it; it goes live at Publish", s.id)
+        "/api/structure/space" => opens(ctx, body).and_then(|o| super::bases_named(reg, &reach, body).map(|b| (o, b))).and_then(|(o, b)| structure::shape::make_space(&ws, &who, str_field(body, "name"), o, reach.may_make_space(), str_field(body, "from"), &b)).and_then(|s| {
+            let keys = cleared(req, reg, ctx, &ws, &who, &s.id, body)?;
+            Ok(format!("Made {} on your branch: you, the workspace's owner and whoever could accept your branch see it; it goes live at Publish{}", s.id, keys))
         }),
         // what a move would do, nothing written (the page's preview sheet)
         "/api/structure/preview" => {
@@ -256,9 +259,9 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
             extra = json!({ "move": d.id, "moved": d.moved.len(), "pointed": d.pointed.len(), "stubs": d.moved.iter().filter(|m| m.stub).count() });
             d.said
         }),
-        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space(), Some(str_field(body, "description")), body.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false))).map(|(s, d)| {
-            cleared(req, ctx, &ws, &s.id, body);
-            format!("Split {}: {} is new on your branch. {}", space, s.id, d.said)
+        "/api/structure/split" => opens(ctx, body).and_then(|o| structure::shape::split(&ws, &who, &space, str_field(body, "name"), o, &names(body), reach.may_make_space(), Some(str_field(body, "description")), body.get("as_base").and_then(|v| v.as_bool()).unwrap_or(false))).and_then(|(s, d)| {
+            let keys = cleared(req, reg, ctx, &ws, &who, &s.id, body)?;
+            Ok(format!("Split {}: {} is new on your branch. {}{}", space, s.id, d.said, keys))
         }),
         "/api/structure/merge" => structure::shape::merge(&ws, &who, &space, str_field(body, "into")),
         "/api/structure/choose" => structure::shape::choose(&ws, &who, &space, str_field(body, "kind"), str_field(body, "name"), str_field(body, "choice"), body.get("rename").and_then(|r| r.as_str())),
@@ -348,6 +351,8 @@ pub(super) fn api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method
                         // another branch's publish, which this caller may not see: no names, no branch, no steps
                         // (security re-check, N2)
                         Err("Another publish is in progress in this workspace: try again shortly.".to_string())
+                    } else if let Some(no) = r.merges.iter().any(|m| m.add_people != Some(false)).then(|| team_tools_routes::merge_waits(ctx)).flatten() {
+                        Err(no)
                     } else {
                         let look = structure::card::said_at_publish(&ws, &whose);
                         structure::publish::start(&ws, &whose, &by, &cfg_for, &may_publish).map(|p| format!("Published {}'s branch in {} steps: every agent reads it now{}", p.person, p.steps.len(), look))
@@ -487,12 +492,24 @@ fn own_structure(req: &Asked, ctx: &Ctx, r: &structure::Record, draft: &str) -> 
 }
 
 /// A new space's id, cleared from the lists that still named it when its maker said so (`listed: clear`), as New
-/// space does (`open_new_space`): one save of the workspace's own files.
-fn cleared(req: &Asked, ctx: &Ctx, ws: &Ws, id: &str, body: &Json) {
-    if str_field(body, "listed") == "clear" {
-        let _ = ws.save(|| {
-            clear_listed(req, ctx, id, body);
-            Ok(())
-        });
+/// space does (`open_new_space`): one save of the workspace's own files. The customer keys it revoked, as the end of the
+/// answer's sentence. When somebody would still be on a list, the space is taken off the branch again.
+fn cleared(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, ws: &Ws, who: &Who, id: &str, body: &Json) -> Result<String, String> {
+    if str_field(body, "listed") != "clear" {
+        return Ok(String::new());
     }
+    let mut did = json!(null);
+    let saved = ws.save(|| {
+        did = clear_listed(req, reg, ctx, id, body)?;
+        Ok(())
+    });
+    if let Err(why) = saved {
+        let _ = structure::shape::drop_space(ws, who, id);
+        return Err(why);
+    }
+    Ok(match did["keys_revoked"].as_u64() {
+        None => String::new(),
+        Some(1) => ". It revoked the customer key that read the old one".into(),
+        Some(n) => format!(". It revoked the {} customer keys that read the old one", n),
+    })
 }

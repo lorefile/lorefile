@@ -895,7 +895,7 @@ pub fn plane(inp: &Input, ghost_of: &mut dyn FnMut(&Proposal) -> Json) -> Json {
         if let Some(p) = &t.parent {
             j["extends"] = json!(p);
             if t.is_where_kind() {
-                j["where"] = json!(Ontology::where_words(&t.where_all));
+                j["where"] = json!(ont.where_said(t));
             }
         }
         if !kinds.is_empty() {
