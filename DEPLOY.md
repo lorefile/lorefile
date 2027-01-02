@@ -15,7 +15,7 @@ Two kinds of MCP servers sit next to an agent:
                  ┌─────────────────────────┐
    "What is a   │  Ontology MCP            │   knows the MEANING: types, rules, actions,
     supplier,   │  (this project)          │   who approves, and WHERE each table lives.
-    what rules  │                          │   Never holds warehouse credentials in files.
+    what rules  │                          │   By default holds no key and calls nothing.
     apply?"     └─────────────────────────┘
   Agent ──┤
    "Give me     ┌─────────────────────────┐
@@ -25,7 +25,7 @@ Two kinds of MCP servers sit next to an agent:
                 └─────────────────────────┘
 ```
 
-The ontology MCP tells the agent *what things mean and which table to look in*. The data MCP, with the user's own service account or OAuth login, *fetches the rows*. Permissions stay where they already are: in the warehouse or the ad platform. The ontology never widens them.
+The ontology MCP tells the agent *what things mean and which table to look in*. The data MCP, with the user's own service account or OAuth login, *fetches the rows*. Permissions stay where they already are: in the warehouse or the ad platform. The ontology never widens them. The one exception is yours to make: with `--team-tools` (§2) the owner lends a login to the people and apps they choose, and each of those sees what that login sees.
 
 DuckDB inside the binary is a convenience for the cases where you want the ontology server itself to read rows, so `validate` can check a rule against a real record without a second MCP. It is a connector, not a database. CSV, Parquet, S3 and Postgres work today; it is optional and can be compiled out.
 
@@ -69,7 +69,7 @@ claude mcp add --transport http lorefile http://127.0.0.1:7070/mcp --header "Aut
 
 A server that clones its spaces at every boot needs both set: a login kept in the repository is not used (0.4.8), and one made at the start goes with the clone. Without `LOREFILE_TOKEN` or `LOREFILE_AGENT_TOKEN` the container makes the missing one on its first start, saves it in the volume (`/spaces/.lorefile/auth.toml`) and prints it in `docker logs`. `--no-auth` is refused on `--host 0.0.0.0` unless `--i-know` is added, for the case where a proxy in front already signs people in. With no login the server answers only to `localhost`, `127.0.0.1` and `[::1]` as the `Host` (so a web page elsewhere cannot reach it by DNS rebinding): add `--allow-host <name>` for each name the proxy sends, e.g. `--no-auth --i-know --allow-host lorefile.internal.example`. `docker run -p 7070:7070` opened at `http://127.0.0.1:7070` needs no flag.
 
-Data files a source reads (csv, parquet, duckdb) must be inside the space's folder; a `path` outside it, or a link out of it, is not read. If the container keeps them elsewhere, mount that folder and name it: `--data-dir /data` (repeatable).
+Data files a source reads (csv, parquet, duckdb) must be inside the space's folder; a `path` outside it, or a link out of it, is not read, and neither is one whose name, or a folder's it is in, starts with a dot, nor a `.yaml` or `.yml` file. If the container keeps them elsewhere, mount that folder and name it: `--data-dir /data` (repeatable).
 
 Runs anywhere a container runs: Cloud Run, Fly.io, ECS, Kubernetes, a $5 VPS (Fly.io config and commands are in §3). State is files, so it restarts in a second; run one replica per spaces folder. The folder comes from a volume, a `git clone` at boot, or a Google Cloud Storage bucket (`--bucket`, below); the trade-offs and the recommended pattern are in [PRODUCTION.md](PRODUCTION.md). Warehouse credentials come from environment variables or your secret manager, never from the folder.
 
@@ -78,7 +78,38 @@ For a real cloud deployment:
 - **HTTPS in front.** The tokens travel in a header, and the page's sign-in in a cookie, so anything past `127.0.0.1` goes over HTTPS: Caddy, or the platform's own proxy (Fly, Cloud Run and Render give you one).
 - **MCP over HTTP.** Built: `POST /mcp` speaks MCP's Streamable HTTP transport behind the agent token, so Claude Code, and any agent that can send a header, reaches the container. It refuses the login token, which is for people on the page. `initialize` starts a session (`Mcp-Session-Id`) for every caller; `GET /mcp` with `Accept: text/event-stream` and that id opens the session's notification stream (`notifications/resources/list_changed` once a request for that space has read the changed files, since nothing watches them; a `:` keep-alive comment every 15 seconds; at most 32 streams, 4 for one named token or OAuth connection; each closed after 24 hours). A proxy in front must not buffer it: nginx needs `proxy_buffering off;` (the stream also sends `X-Accel-Buffering: no`) and a `proxy_read_timeout` above 15 seconds. Sessions are kept in memory, so run one replica per spaces folder, as above.
 - **ChatGPT and Claude connectors.** They connect from their vendor's cloud and sign in with OAuth, which Lorefile now runs itself. Behind the platform's HTTPS it is on with no flag: give them `https://<your address>/mcp` and choose OAuth. Add `--public-url https://<your address>` to answer sign-ins on that one name only. Behind your own nginx, pass the name and HTTPS (`proxy_set_header Host $host; proxy_set_header X-Forwarded-Proto $scheme;`) or use `--public-url`. The login token must be 32 characters or more (`openssl rand -hex 32` makes 64), or OAuth stays off. Details in [PRODUCTION.md](PRODUCTION.md#connectors-with-oauth). ChatGPT plain chats add a server on the web (chatgpt.com/plugins › + › *Add custom MCP server*); as of November 2026 the desktop app's MCP settings are for Codex only. Checks with Claude's connector are still to do (§8).
-- **Events for your own systems** (0.4.5, experimental). `--events-log /spaces/.lorefile/events.jsonl` (or any path outside the folder) appends one JSON line per proposal, accept, check, save, outside edit and named token in use, for a log shipper to collect; the file Lorefile makes is readable by this user only, and a log that can't be opened stops the start. Events leave private definitions out unless you add `--events-private`. A webhook needs an image built with the feature (`cargo build --release --features webhook`, or `--features webhook` added to the Dockerfile's build): then `--events-webhook-file /run/secrets/lorefile-hook-url --events-secret-file /run/secrets/lorefile-hook` POSTs each event, signed over its timestamp, delivery id and body (`X-Lorefile-Signature: sha256=…`, beside `X-Lorefile-Timestamp` and `X-Lorefile-Delivery`), from a thread of its own, with no retries. Prefer `--events-webhook-file` to `--events-webhook <url>` when the address holds a secret (a Slack-style hook): a command line shows in `ps` and in the container's spec. Both files must not be writable by anyone but their owner (`chmod 600`). The receiver should refuse a timestamp more than five minutes old and a delivery id it has already seen. The default image calls nothing on the network.
+- **Events for your own systems** (0.4.5, experimental). `--events-log /spaces/.lorefile/events.jsonl` (or any path outside the folder) appends one JSON line per proposal, accept, check, save, outside edit and named token in use, for a log shipper to collect; the file Lorefile makes is readable by this user only, and a log that can't be opened stops the start. Events leave private definitions out unless you add `--events-private`. A webhook needs an image built with the feature (`cargo build --release --features webhook`, or `--features webhook` added to the Dockerfile's build): then `--events-webhook-file /run/secrets/lorefile-hook-url --events-secret-file /run/secrets/lorefile-hook` POSTs each event, signed over its timestamp, delivery id and body (`X-Lorefile-Signature: sha256=…`, beside `X-Lorefile-Timestamp` and `X-Lorefile-Delivery`), from a thread of its own, with no retries. Prefer `--events-webhook-file` to `--events-webhook <url>` when the address holds a secret (a Slack-style hook): a command line shows in `ps` and in the container's spec. Both files must not be writable by anyone but their owner (`chmod 600`). The receiver should refuse a timestamp more than five minutes old and a delivery id it has already seen. The default image sends no event anywhere, and by default calls nothing on the network.
+- **Your other systems through this server** (0.4.39, experimental): `--team-tools` lets the owner add other MCPs with a key, and say which of their tools each person and each app key may use ([README](README.md#team-tools-your-other-systems-through-lorefile)). On a server the keys belong beside your other secrets, and the lock's key outside the volume:
+
+  ```yaml
+  services:
+    lorefile:
+      image: ghcr.io/lorefile/lorefile
+      command: >
+        serve --dir /spaces --port 7070 --host 0.0.0.0 --team-tools
+        --team-tools-allow http://qa-read:3000
+      ports: ["127.0.0.1:7070:7070"]
+      volumes: ["spaces:/spaces"]
+      environment: { LOREFILE_LOCK_KEY_FILE: /run/secrets/lorefile_lock }
+      secrets: [lorefile_lock]
+
+    qa-read:                                     # MongoDB's own open-source MCP server, with a login that only reads
+      image: mongodb/mongodb-mcp-server
+      environment:
+        MDB_MCP_TRANSPORT: http
+        MDB_MCP_HTTP_HOST: 0.0.0.0
+        MDB_MCP_DANGEROUS_HOST_BINDING: "true"   # safe here: no `ports:`, and the header below
+        MDB_MCP_HTTP_HEADERS: '{"x-lf-key":"${QA_READ_WORD}"}'         # openssl rand -hex 32
+        MDB_MCP_READ_ONLY: "true"
+        MDB_MCP_CONNECTION_STRING: "${QA_READER}"
+
+  volumes: { spaces: {} }
+  secrets: { lorefile_lock: { file: ./lorefile_lock.txt } }        # openssl rand -base64 32 > lorefile_lock.txt
+  ```
+
+  Then add it on the page, under Tools: the address `http://qa-read:3000/mcp` (without `/mcp` nothing answers), and the same word as its key, in the header `x-lf-key`. Lorefile calls it only because `--team-tools-allow` names it.
+
+  MongoDB's server has no sign-in of its own, and doesn't start on `0.0.0.0` unless `MDB_MCP_DANGEROUS_HOST_BINDING` is set as well, since on most computers that would open a database to the whole network. Here it doesn't: it has no `ports:`, so nothing outside this private network reaches it, and it refuses whoever comes without the header. Never set it together with `ports:`. On Linux, let the container's user read the lock's key, and nobody else: `sudo chown 10001 lorefile_lock.txt && sudo chmod 400 lorefile_lock.txt`. Status: run as it stands here on 1 Jan 2027, also after a restart, with MongoDB's own server (3.6.0) in front of a made-up database, and an image built from the source. In the cloud, give Lorefile an address of its own to call from if the other service lets in known addresses only.
 - **A host with no disk that lasts** (0.4.10, experimental): keep the space in a Google Cloud Storage bucket. On Cloud Run the service's own account signs in, so there is no key file anywhere: give that account the role Storage Object User on the bucket, put the two tokens in Secret Manager, and deploy the image:
 
   ```bash
@@ -175,10 +206,10 @@ Agents can read everything through MCP. Writing through MCP is `propose_change`:
 
 ## 6. Warehouse permissions, concretely
 
-- **Credentials never live in the folder.** A `source:` file names an environment variable, nothing more. The repository is safe to share.
+- **Credentials never live in a space's files.** A `source:` file names an environment variable, nothing more. The repository is safe to share. `.lorefile/`, which git leaves out, holds the server's own sign-in and, with team tools on, the keys you typed, locked.
 - **Read-only and fenced.** When the binary reads through DuckDB it reads local files only (csv, parquet, `.duckdb`), refuses anything but a single `SELECT`, and after building the views it locks DuckDB to the folders those views read from: no other file on the machine, no extension install, no network. Warehouse and S3 sources are declared, never read here. Use a read-only service account for the connectors agents use anyway.
-- **Row-level security stays in the warehouse.** If BigQuery hides EU rows from a user, the ontology MCP does not un-hide them, because it never fetched them; the user's own BigQuery MCP did, under the user's own login.
-- **A hosted version**, if one comes, would give each tenant its own isolated process and an audit log of every change, and would hold no warehouse credentials either.
+- **Row-level security stays in the warehouse.** If BigQuery hides EU rows from a user, the ontology MCP does not un-hide them, because it never fetched them; the user's own BigQuery MCP did, under the user's own login. An MCP added as a team tool is read with the one login its owner gave it: everybody given a tool there sees what that login sees.
+- **A hosted version**, if one comes, would give each tenant its own isolated process and an audit log of every change, and would hold no warehouse credentials either, but for those its owner adds as team tools.
 
 ---
 
@@ -216,6 +247,7 @@ Meta Ads, Google Ads, Shopify, Stripe, HubSpot and similar MCP servers return da
 | OAuth behind Caddy, and behind nginx with the two `proxy_set_header` lines | Untested |
 | OAuth on Fly.io (`https://<app>.fly.dev/mcp`) | Untested |
 | Login: a login token for the page and the API (`LOREFILE_TOKEN`), an agent token for MCP (`LOREFILE_AGENT_TOKEN`), each made on the first run when not set | Built, tested; accounts and SSO are backlog |
+| Team tools: other MCPs through this server (`--team-tools`) | Built, for reading; tested end to end with stand-in servers, no network. Tried by hand on 1 Jan 2027 with MongoDB's own MCP server 3.6.0 on one computer, with made-up data: two app keys, QA and production, each read its own and nothing of the other. Other services, and people's AI apps in ChatGPT and Claude, not yet |
 | `GET /healthz` for load balancers, no token needed | Built |
 | `init --from <database>` | Not built (Phase 3) |
 

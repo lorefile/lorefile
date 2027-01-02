@@ -450,7 +450,7 @@ fn cli_main(py: Python<'_>, args: Vec<OsString>) -> i32 {
 /// The features this native file was built with, as the crate's feature names.
 fn features() -> Vec<&'static str> {
     let mut on = vec!["cli"];
-    for (name, yes) in [("duckdb", cfg!(feature = "duckdb")), ("rdf", cfg!(feature = "rdf")), ("xlsx", cfg!(feature = "xlsx")), ("git-builtin", cfg!(feature = "git-builtin")), ("bucket", cfg!(feature = "bucket"))] {
+    for (name, yes) in [("duckdb", cfg!(feature = "duckdb")), ("rdf", cfg!(feature = "rdf")), ("xlsx", cfg!(feature = "xlsx")), ("git-builtin", cfg!(feature = "git-builtin")), ("bucket", cfg!(feature = "bucket")), ("team-tools", cfg!(feature = "team-tools"))] {
         if yes {
             on.push(name);
         }

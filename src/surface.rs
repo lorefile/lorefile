@@ -1513,6 +1513,22 @@ pub fn api_lost(baseline: &[String], now: &[String]) -> Vec<String> {
 mod api_tests {
     use super::*;
 
+    /// The Python and Node packages carry the program too: what it can do by default, `npx lorefile` and `pip install
+    /// lorefile` can. (Their own lists of features are easily forgotten when the program gets a new one.)
+    #[test]
+    fn the_python_and_node_packages_have_the_programs_own_features() {
+        let defaults = |at: &str| -> Vec<String> {
+            let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(at)).unwrap();
+            let line = text.lines().find(|l| l.starts_with("default = [")).unwrap_or_else(|| panic!("{}: no default features", at));
+            line.split('"').skip(1).step_by(2).map(str::to_string).filter(|f| f != "cli").collect()
+        };
+        let ours = defaults("Cargo.toml");
+        assert!(ours.contains(&"team-tools".to_string()), "{:?}", ours);
+        for package in ["bindings/python/Cargo.toml", "bindings/node/Cargo.toml"] {
+            assert_eq!(defaults(package), ours, "{}", package);
+        }
+    }
+
     /// The combined 0.4.2 (eng S7.5): lanes A and C wrote the experimental mark two ways. Only
     /// `\[experimental\]` marks an item, so a doc in `src/api.rs` that starts with the unescaped
     /// form would make an experimental item stable without a word: none does, and the guard's
@@ -1683,7 +1699,7 @@ mod api_tests {
         }
         // std's own names, written without `std::` (`Arc`, `Fn`, `Send` and `Sync` are a callback's, #74;
         // `FnOnce` a store's lock release, #72)
-        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "Arc", "Fn", "FnOnce", "Send", "Sync", "serde_json::Value"];
+        let builtin = ["String", "Vec", "Option", "Result", "bool", "u16", "u32", "u64", "i64", "usize", "str", "Self", "AsRef", "Into", "IntoIterator", "Iterator", "Arc", "Fn", "FnOnce", "Send", "Sync", "serde_json::Value"];
         let leaks: BTreeSet<String> = names.0.into_iter().filter(|n| !own.contains(n) && !builtin.contains(&n.as_str()) && !n.starts_with("std::")).collect();
         assert!(leaks.is_empty(), "a public signature or field in src/api.rs names a type that is not the library's own, std's or serde_json::Value: {:?}", leaks);
         // the list says it too: no `crate::` anywhere

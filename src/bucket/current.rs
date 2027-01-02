@@ -64,6 +64,11 @@ pub(super) const SPACES: &str = "spaces.json";
 /// saves of it clash, and the second request is answered again with the first one's lines in.
 pub(super) const TEAM_LOG: &str = "team-log.jsonl";
 
+/// The team's other tools (`team_tools::files`), `.lorefile/team-tools.json`: the entries, their locked keys and who may use
+/// them. Kept by a plain name with the lists of who may come in, so a Lorefile from before it leaves it alone; a save of it
+/// stands in another one's way, so the second request is answered again. The lock's own key (`lock.key`) is never kept here.
+pub(super) const TEAM_TOOLS: &str = "team-tools.json";
+
 /// The workspace's own files of any other kind: `.lorefile/workspace-<what>.json` in the workspace's folder, such as a
 /// list of archived spaces or a publish across spaces that is under way. Saved once for the workspace, with the lists
 /// of who may come in; a save of one stands in another server's way, so the second request is answered again.
@@ -75,7 +80,7 @@ pub(super) fn workspace_file(at: &str) -> bool {
 /// Whether `at` is a file of the workspace, not of the first space itself: the lists of who may come in, when each
 /// person and token was last here, the list of spaces, and the workspace's other files.
 pub(super) fn of_workspace(at: &str) -> bool {
-    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || at == TEAM_LOG || workspace_file(at)
+    ACCESS.contains(&at) || is_seen(at).is_some() || at == SPACES || at == TEAM_LOG || at == TEAM_TOOLS || workspace_file(at)
 }
 const PIECE: &str = "settled-";
 
@@ -148,8 +153,8 @@ fn listed(file: &mut Json) -> Option<&mut Vec<Json>> {
 }
 
 fn number(entry: &Json) -> String {
-    // a token's name can be given again; what it is made of can't
-    let own = entry.get("id").or(entry.get("hash")).and_then(Json::as_str).unwrap_or_default();
+    // a token's name can be given again; what it is made of can't (its first secret, when that was replaced)
+    let own = entry.get("id").or(entry.get("first")).or(entry.get("hash")).and_then(Json::as_str).unwrap_or_default();
     print(own.as_bytes())[..16].to_string()
 }
 
@@ -381,7 +386,7 @@ pub(super) fn place(dir: &Path, lists: Option<&Path>, at: &str) -> Result<Option
         let Some(root) = lists else { return Ok(None) };
         let found = match at {
             _ if at == "sign-out" || at == SPACES || workspace_file(at) => crate::spaces::own_path(root, at),
-            _ if ACCESS.contains(&at) => crate::signin::place(root, at, true).to_write(),
+            _ if ACCESS.contains(&at) || at == TEAM_TOOLS => crate::signin::place(root, at, true).to_write(),
             _ if at == TEAM_LOG => crate::signin::place(root, "team.json", true).to_write().map(|p| p.with_file_name(TEAM_LOG)),
             _ => crate::signin::place(root, is_seen(at).unwrap_or(at), true).to_write().map(|p| p.with_file_name(at)),
         };
@@ -425,6 +430,7 @@ pub(super) fn here(dir: &Path, lists: Option<&Path>) -> Result<Here, String> {
         out.extend(SEEN.iter().map(|(name, of)| (name.to_string(), crate::signin::now(root, of).with_file_name(name))));
         out.insert(SPACES.into(), theirs.join(SPACES));
         out.insert(TEAM_LOG.into(), crate::signin::now(root, "team.json").with_file_name(TEAM_LOG));
+        out.insert(TEAM_TOOLS.into(), crate::signin::now(root, TEAM_TOOLS));
         let more = std::fs::read_dir(&theirs).into_iter().flatten().flatten();
         out.extend(more.filter_map(|e| e.file_name().to_str().filter(|n| workspace_file(n)).map(|n| (n.to_string(), e.path()))));
     }

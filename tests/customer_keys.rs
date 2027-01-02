@@ -831,6 +831,63 @@ fn a_key_making_key_whose_spaces_were_taken_off_says_no_space() {
     assert_eq!(find("key_maker_revoked", "narrow").map(|e| e["spaces"].clone()), Some(json!([])));
 }
 
+/// A customer's space is deleted, and a new one takes its name with "Clear them": the key that read it alone is revoked,
+/// which the page says before and after, and every other named token goes on working. Before 0.4.39 the key was left with
+/// no space, which Lorefile doesn't write, so `tokens.json` counted as damaged and no named token worked.
+#[test]
+fn a_customer_key_whose_space_is_cleared_is_revoked_and_the_others_go_on() {
+    let f = acme("cleared");
+    let t = Tokens::open(&f.0).unwrap();
+    let helper = t.add("helper", &TokenSpec::read()).unwrap();
+    let both = t.add("both", &TokenSpec::read().spaces(["customer-globex", "customer-northwind"])).unwrap();
+    let globex = t.add("globex", &TokenSpec::customer("customer-globex")).unwrap();
+    let northwind = t.add("northwind", &TokenSpec::customer("customer-northwind")).unwrap();
+    fs::remove_dir_all(f.0.join("customer-globex")).unwrap();
+    let server = Server::start(&f.0, &ServeOptions::new().login_token(LOGIN).agent_token(AGENT).allow_edit(true)).unwrap();
+    let (addr, cookie) = (server.addr(), owner_cookie(&server));
+    let make = |more: Json| {
+        let mut body = json!({ "name": "customer-globex", "by": "Dana" });
+        for (k, v) in more.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        on_page(addr, &cookie, "POST", "/s/customer-northwind/api/spaces", Some(body), &[])
+    };
+    let asked = make(json!({}));
+    assert_eq!((asked.status, asked.json()["ask"].as_str()), (409, Some("listed")), "{}", asked.body);
+    assert!(asked.json()["error"].as_str().unwrap().ends_with("Clearing them revokes the customer key globex, which reads customer-globex only."), "{}", asked.body);
+    let made = make(json!({ "listed": "clear" }));
+    assert_eq!(made.status, 200, "{}", made.body);
+    assert_eq!((&made.json()["opened"]["cleared"]["keys_revoked"], &made.json()["opened"]["cleared"]["key_names"]), (&json!(1), &json!(["globex"])), "{}", made.body);
+    // the key is gone, and so is its access to the new space; every other one works
+    assert_eq!(mcp(addr, &globex, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).status, 401);
+    for key in [&helper, &both, &northwind] {
+        let r = mcp(addr, key, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }));
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    assert_eq!(token_names(&f), ["helper", "both", "northwind"]);
+    let log = fs::read_to_string(f.0.join(".lorefile/team-log.jsonl")).unwrap_or_default();
+    assert!(log.contains("revoked the customer key globex of customer-globex"), "{}", log);
+    server.stop().unwrap();
+    // a folder an older Lorefile left with such a key: it reads nothing, and turns nobody else off
+    let at = f.0.join(".lorefile/tokens.json");
+    let mut file: Json = serde_json::from_str(&fs::read_to_string(&at).unwrap()).unwrap();
+    for t in file["tokens"].as_array_mut().unwrap().iter_mut().filter(|t| t["name"] == "northwind") {
+        t["spaces"] = json!([]);
+    }
+    fs::write(&at, file.to_string()).unwrap();
+    let server = start(&f);
+    assert_eq!(mcp(server.addr(), &northwind, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).status, 401);
+    assert_eq!(mcp(server.addr(), &helper, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).status, 200);
+    server.stop().unwrap();
+    // a key with more than Lorefile gives one still turns them all off: somebody changed the file
+    for t in file["tokens"].as_array_mut().unwrap().iter_mut().filter(|t| t["name"] == "northwind") {
+        t["private"] = json!(true);
+    }
+    fs::write(&at, file.to_string()).unwrap();
+    let server = start(&f);
+    assert_eq!(mcp(server.addr(), &helper, json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })).status, 401);
+}
+
 /// A server with no login (`--no-auth`), where everybody who reaches it is the owner, makes no key over HTTP (the 0.4.30
 /// security review): neither a key-making key nor the owner's customer key, which would go on working once the server
 /// has a login. A revoke still works, and so does a key-making key's own `POST /api/keys`.

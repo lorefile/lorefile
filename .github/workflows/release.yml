@@ -233,6 +233,9 @@ jobs:
         run: |
           "out/lorefile$EXE" --version
           "out/lorefile$EXE" validate --no-examples --dir examples/supply-chain >/dev/null
+          # rows from a csv by name and by pattern, on this system's own paths
+          [ "$RUNNER_OS" = Windows ] && py=python || py=python3
+          "$py" scripts/smoke_rows.py "out/lorefile$EXE"
 
       - name: package
         shell: bash

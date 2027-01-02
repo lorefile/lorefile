@@ -51,7 +51,7 @@ pub fn type_row(ont: &Ontology, t: &TypeDef) -> Json {
         "source_connection": t.source.as_ref().map(|s| s.connection.clone()),
         "source_table": t.source.as_ref().map(|s| s.table.clone()),
         "owner": t.owner, "tags": t.tags, "iri": ont.iri_type(&t.name),
-        "extends": t.parent, "kinds": ont.kinds_of(&t.name), "where": t.is_where_kind().then(|| crate::ontology::Ontology::where_words(&t.where_all)),
+        "extends": t.parent, "kinds": ont.kinds_of(&t.name), "where": t.is_where_kind().then(|| ont.where_said(t)),
     })
 }
 

@@ -3,9 +3,9 @@
 #
 # The Dockerfile copies only Cargo.toml, Cargo.lock, build.rs, examples.lock
 # (the list of large examples, compiled in by src/examples.rs), src/,
-# examples/, packs/, LICENSE and NOTICE. Everything below is something it does not need. Do not add
-# examples/ or packs/ here: build.rs compiles them into the binary as the
-# shipped read-only spaces, README.md files and data/ folders included.
+# examples/, packs/, templates/, LICENSE and NOTICE. Everything below is something it does not need. Do not add
+# examples/, packs/ or templates/ here: build.rs compiles them into the binary as the
+# shipped read-only spaces and the starts of a new one, README.md files and data/ folders included.
 
 # Rust build output: gigabytes, and the image builds its own.
 target/
@@ -34,7 +34,7 @@ design/
 specs/
 
 # Top-level Markdown docs (README.md, DEPLOY.md, ...). This pattern matches the
-# top level only, so examples/*/README.md and packs/*/README.md still go in.
+# top level only, so examples/*/README.md, packs/*/README.md and templates/README.md still go in.
 *.md
 
 # Deploy config for the hosts themselves. (The Dockerfile stays in: some

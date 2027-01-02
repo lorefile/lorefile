@@ -471,6 +471,13 @@ pub struct Property {
     pub review_by: Option<String>,
 }
 
+impl Property {
+    /// Only some people may see its values: `sensitivity: personal` or `restricted`.
+    pub(crate) fn masked(&self) -> bool {
+        self.sensitivity.as_deref().map(str::trim).is_some_and(|s| s.eq_ignore_ascii_case("personal") || s.eq_ignore_ascii_case("restricted"))
+    }
+}
+
 fn default_string() -> String {
     "string".to_string()
 }
@@ -670,6 +677,22 @@ impl TypeSource {
     pub fn path_of(col: &str) -> Option<(&str, &str)> {
         col.split_once('.').filter(|(c, p)| !c.is_empty() && !p.is_empty())
     }
+}
+
+/// What holds a field's value a second time, where it is read from inside a JSON column (`email: metadata.contact.email`):
+/// that column as the rows carry it, and each of these fields read from it whole or from a part the value is in
+/// (`contact: metadata.contact`). Who may not see the field may not see those.
+pub(crate) fn json_around<'a>(columns: &IndexMap<String, String>, fields: impl Iterator<Item = &'a String> + Clone, field: &str) -> Vec<String> {
+    let Some(col) = columns.get(field) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (i, _) in col.match_indices('.') {
+        let part = &col[..i];
+        if !fields.clone().any(|f| f.eq_ignore_ascii_case(part)) {
+            out.push(part.to_string());
+        }
+        out.extend(fields.clone().filter(|f| columns.get(*f).unwrap_or(f).eq_ignore_ascii_case(part)).cloned());
+    }
+    out
 }
 
 /// Another binding of an entity's rows (format 4): a copy elsewhere (`authority: copy`, how far
@@ -881,14 +904,13 @@ impl TypeDef {
     pub fn masked_fields(&self) -> Vec<String> {
         self.properties
             .iter()
-            .filter(|(_, p)| matches!(p.normalize().sensitivity.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(), Some("personal") | Some("restricted")))
+            .filter(|(_, p)| matches!(p, PropertySpec::Full(p) if p.masked()))
             .map(|(n, _)| n.clone())
             .collect()
     }
-    /// Its inline rows as an export writes them: a personal or restricted field's value left out
-    /// (null), so an export never carries one (format 4).
-    pub fn instances_for_export(&self) -> Vec<IndexMap<String, Yaml>> {
-        let masked = self.masked_fields();
+    /// Its inline rows as an export writes them: the value of each field in `masked` (`data::masked_in`: a personal or
+    /// restricted one, a kind's mark on it too) left out (null), so an export never carries one (format 4).
+    pub(crate) fn instances_for_export(&self, masked: &[String]) -> Vec<IndexMap<String, Yaml>> {
         self.instances
             .iter()
             .map(|row| row.iter().map(|(k, v)| (k.clone(), if masked.iter().any(|f| f.eq_ignore_ascii_case(k)) && !v.is_null() { Yaml::Null } else { v.clone() })).collect())
@@ -897,6 +919,10 @@ impl TypeDef {
     /// `rows: kinds`: its rows are its kinds'.
     pub fn rows_are_kinds(&self) -> bool {
         self.rows.as_deref().map(|r| r.trim().eq_ignore_ascii_case(ROWS_WORDS[0])).unwrap_or(false)
+    }
+    /// Its `where:` as an export writes it: none when its reader may not see all of it (`private::public_view`).
+    pub fn where_written(&self) -> Option<&IndexMap<String, OneOrMany<Yaml>>> {
+        self.where_.as_ref().filter(|w| !w.contains_key(crate::private::PLACEHOLDER))
     }
     /// A `where` kind: its rows are its parent's that match.
     pub fn is_where_kind(&self) -> bool {

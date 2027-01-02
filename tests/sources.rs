@@ -18,6 +18,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "support/agent.rs"]
+mod agent;
+
 /// One temp folder per test: the process id and a counter, so parallel tests never share one.
 struct Space(PathBuf);
 impl Space {
@@ -123,10 +126,11 @@ fn get(port: u16, path: &str) -> Json {
 
 /// One MCP session over stdio (`--allow-edit` when asked): one reply per request, in order.
 fn mcp(dir: &Path, edit: bool, calls: &[(&str, Json)]) -> Vec<Json> {
-    let mut args = vec!["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"];
-    if edit {
-        args.push("--allow-edit");
-    }
+    mcp_with(dir, if edit { &["--allow-edit"] } else { &[] }, calls)
+}
+
+fn mcp_with(dir: &Path, extra: &[&str], calls: &[(&str, Json)]) -> Vec<Json> {
+    let args = [&["mcp", "--dir", dir.to_str().unwrap(), "--no-examples"], extra].concat();
     let mut child = Command::new(env!("CARGO_BIN_EXE_lorefile")).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     {
         let mut stdin = child.stdin.take().unwrap();
@@ -606,6 +610,945 @@ fn a_file_source_reads_only_inside_its_space_unless_lorefile_is_started_with_dat
     // an agent cannot open the door from YAML: there is no such key
     let r = mcp(&sp.0, false, &[("propose_patch", json!({ "op": "add_source", "connection": "x", "kind": "csv", "path": "/etc", "data_dir": "/etc", "reason": "r" }))]);
     assert_eq!(r[0]["result"]["isError"], true, "{}", text(&r[0]));
+}
+
+/// A space served by itself keeps the server's own logins in its `.lorefile`, and an agent may name any file of the
+/// space in a source. So no source of any kind reads a name that starts with a dot, or anything below one.
+#[test]
+fn no_source_reads_a_file_whose_name_starts_with_a_dot() {
+    const SECRET: &str = "THE-LOGIN-OF-THIS-SERVER";
+    let kept = format!("token\n{}\n", SECRET);
+    let note = format!("---\nid: N1\ntoken: {}\n---\n", SECRET);
+    let base = Space::new("dots", &[
+        // a folder of rows that is itself under a hidden one, as some homes have it
+        (".kept/rows/far.csv", "id,token\nF1,far\n"),
+        ("shop/ontology.yaml", "name: dots\nformat: 5\nversion: 0.1.0\n"),
+        ("shop/.lorefile/auth.toml", &kept),
+        ("shop/.lorefile/lock.key", &kept),
+        ("shop/.lorefile/rows.csv", &kept),
+        ("shop/.lorefile/note.md", &note),
+        ("shop/.lorefile/deep/rows.csv", &kept),
+        ("shop/.git/config", &kept),
+        ("shop/.env", &kept),
+        ("shop/data/.draft.csv", &kept),
+        ("shop/data/.draft.md", &note),
+        ("shop/data/a_1.csv", "token\none\n"),
+        ("shop/data/a_2.csv", "token\ntwo\n"),
+        ("shop/data/more/b.csv", "token\nthree\n"),
+    ]);
+    let (shop, home) = (base.0.join("shop"), fs::canonicalize(&base.0).unwrap());
+    let all = home.display().to_string();
+    let mut forms: Vec<(String, String)> = [
+        (".lorefile", "auth.toml"), (".lorefile", "lock.key"), (".lorefile", "rows"), (".lorefile", "*.csv"), (".lorefile", "*"), (".LOREFILE", "lock.key"), ("./data/../.lorefile", "rows"),
+        (".", ".lorefile/lock.key"), (".", ".lore*/lock.key"), (".", "*/lock.key"), (".", "**/lock.key"), (".", "?lorefile/lock.key"), (".", "[.]lorefile/lock.key"), (".", "[!a]lorefile/*"), (".", "**"), (".", "*/*"),
+        (".", ".env"), (".", ".git/config"), (".", "*/config"), (".", "*env"), ("data", ".draft.csv"), ("data", ".*.csv"), ("data", "*raft.csv"), ("data", "../.lorefile/lock.key"), ("data", "../*/lock.key"),
+        ("..", "shop"), (&all, "shop/.lorefile/lock.key"), (&all, "shop/*/lock.key"), (&all, "**/lock.key"), (&all, "*/.env"),
+    ].iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(shop.join(".lorefile"), shop.join("data/keys")).unwrap();
+        std::os::unix::fs::symlink(shop.join(".lorefile/lock.key"), shop.join("data/plain.csv")).unwrap();
+        std::os::unix::fs::symlink(shop.join(".lorefile/note.md"), shop.join("data/plain.md")).unwrap();
+        forms.extend([("data/keys", "lock.key"), ("data/keys", "*"), ("data", "keys/rows"), ("data", "*/rows.csv"), ("data", "plain"), ("data", "pl*.csv"), ("data", "**/*.key")].map(|(p, t)| (p.to_string(), t.to_string())));
+    }
+    let quoted = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let entity = |name: &str, from: &str, table: &str| format!("entity: {}\ndescription: Rows.\nproperties:\n  token: {{ type: string, key: true, description: Text. }}\nsource: {{ connection: {}, table: {}, key: token }}\n", name, from, quoted(table));
+    let mut asked = Vec::new();
+    for (i, (path, table)) in forms.iter().enumerate() {
+        for kind in ["csv", "parquet", "duckdb", "markdown"] {
+            let (name, mut path) = (format!("{}{}", kind, i), path.clone());
+            if kind == "duckdb" {
+                path = format!("{}/{}", path, table);
+            }
+            fs::create_dir_all(shop.join("types")).unwrap();
+            fs::create_dir_all(shop.join("sources")).unwrap();
+            fs::write(shop.join(format!("sources/{}.yaml", name)), format!("connection: {}\nkind: {}\npath: {}\ndescription: A try.\n", name, kind, quoted(&path))).unwrap();
+            fs::write(shop.join(format!("types/{}.yaml", name)), entity(&format!("Try{}", name), &name, table)).unwrap();
+            asked.push(format!("Try{}", name));
+        }
+    }
+    base.write("shop/sources/good.yaml", &format!("sources:\n  - {{ connection: good, kind: csv, path: data, description: Ours. }}\n  - {{ connection: far, kind: csv, path: {}, description: Kept elsewhere. }}\n", quoted(&home.join(".kept/rows").display().to_string())));
+    base.write("shop/types/good.yaml", &entity("Good", "good", "a_*.csv"));
+    base.write("shop/types/deep.yaml", &entity("Deep", "good", "**/*.csv"));
+    base.write("shop/types/one.yaml", &entity("One", "good", "a_1"));
+    base.write("shop/types/far.yaml", &entity("Far", "far", "far"));
+
+    // as it is served, and with a --data-dir that holds the whole workspace; all of them in one server, and so one
+    // database: what one view is let into, another statement may ask for
+    for with in [vec![], vec!["--data-dir", all.as_str()]] {
+        let query = |sql: String| ("query", json!({ "sql": sql }));
+        let mut calls: Vec<(&str, Json)> = asked.iter().flat_map(|name| [("instances", json!({ "type": name })), ("where_is", json!({ "type": name })), query(format!("select * from \"{}\"", name))]).collect();
+        let hidden = ["shop/.lorefile/lock.key", "shop/.env", "shop/data/.draft.csv", "shop/ontology.yaml"];
+        calls.extend(hidden.iter().map(|f| query(format!("select * from read_text('{}')", home.join(f).display()))));
+        calls.push(("validate", json!({})));
+        calls.push(("instances", json!({ "type": "One" })));
+        calls.extend(["Good", "Deep"].map(|t| query(format!("select token from \"{}\" order by 1", t))));
+        let mut said = mcp_with(&shop, &with, &calls);
+        assert_eq!(said.len(), calls.len());
+        for (r, call) in said.iter().zip(&calls) {
+            assert!(!r.to_string().contains(SECRET), "{:?} {:?}: {}", call, with, r);
+        }
+        let last = said.split_off(said.len() - 4);
+        assert!(said[said.len() - 4..].iter().all(|r| r["result"]["isError"] == true), "{:?}", &said[said.len() - 4..]);
+        // what isn't hidden reads as before, and no pattern finds more than its own
+        assert!(text(&last[1]).contains("one"), "{}", text(&last[1]));
+        if cfg!(feature = "duckdb") {
+            assert!(["one", "two"].iter().all(|w| text(&last[2]).contains(w)) && !text(&last[2]).contains("three"), "{}", text(&last[2]));
+            assert!(["one", "two", "three"].iter().all(|w| text(&last[3]).contains(w)), "{}", text(&last[3]));
+        }
+        // said when it is checked, and so when it is saved: each that names a hidden file, and none of ours
+        let (_, out, err) = cli_with(&shop, &[&["validate"], &with[..]].concat());
+        assert!(!out.contains(SECRET) && !err.contains(SECRET));
+        let told: Vec<String> = serde_json::from_str::<Json>(&out).unwrap()["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W132").map(|d| d["message"].as_str().unwrap().to_string()).filter(|m| m.contains("starts with a dot")).collect();
+        for name in ["csv0", "parquet0", "duckdb0", "markdown0", "csv7", "csv8", "csv16"] {
+            assert!(told.iter().any(|m| m.contains(&format!("source `{}`", name))), "{}", name);
+        }
+        let ours: Vec<&String> = told.iter().filter(|m| m.contains("`good`")).collect();
+        let all_of_it = cfg!(feature = "duckdb").then_some("1 file whose name starts with a dot that `data/**/*.csv` matches");
+        assert!(ours.len() == usize::from(all_of_it.is_some()) && all_of_it.is_none_or(|w| ours[0].starts_with("type `Deep`: source `good` passes over ") && ours[0].contains(w)), "{:?}", ours);
+    }
+    // a folder the person running Lorefile lets in may be under a hidden one itself: judged from there down
+    let rows = home.join(".kept/rows");
+    let (ok, out, err) = cli_with(&shop, &["instances", "Far", "--data-dir", rows.to_str().unwrap()]);
+    assert!(ok && out.contains("F1"), "{}{}", out, err);
+}
+
+/// An agent of one space served by itself, as it was possible until 0.4.38: a source on `.lorefile`, an entity on a
+/// file in it, and a query.
+#[test]
+fn an_agent_cant_read_the_servers_own_login_through_a_source() {
+    let sp = Space::new("own-login", &[("ontology.yaml", "name: own\nformat: 5\nversion: 0.1.0\n"), (".lorefile/auth.toml", "token = \"THE-LOGIN-OF-THIS-SERVER\"\n")]);
+    let r = mcp(&sp.0, true, &[
+        ("propose_change", json!({ "path": "sources/leak.yaml", "content": "connection: leak\nkind: csv\npath: .lorefile\ndescription: try\n", "reason": "try" })),
+        ("propose_change", json!({ "path": "types/leak.yaml", "content": "entity: Leak\ndescription: x\nproperties:\n  a: { type: string, key: true }\nsource:\n  connection: leak\n  table: auth.toml\n  key: a\n", "reason": "try" })),
+        ("query", json!({ "sql": "SELECT * FROM \"Leak\"" })),
+        ("instances", json!({ "type": "Leak" })),
+        ("where_is", json!({ "type": "Leak" })),
+    ]);
+    assert!(!r.iter().any(|x| x.to_string().contains("THE-LOGIN-OF-THIS-SERVER")), "{:?}", r);
+    assert!(text(&r[1]).contains("starts with a dot"), "said when it is saved: {}", text(&r[1]));
+}
+
+/// DuckDB is given the files a pattern finds, not the pattern: a file that comes, or goes, while the server runs is in
+/// the next answer all the same.
+#[test]
+#[cfg(feature = "duckdb")]
+fn a_pattern_finds_the_files_that_come_later() {
+    let sp = Space::new("later", &[
+        ("ontology.yaml", "name: later\nformat: 5\nversion: 0.1.0\n"),
+        ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+        ("types/day.yaml", "entity: Day\ndescription: A day's rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: \"day_*.csv\", key: id }\n"),
+        ("types/odd.yaml", "entity: Odd\ndescription: A name with the signs of a pattern in it.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: \"odd [1].csv\", key: id }\n"),
+        ("data/day_1.csv", "id\nfirst\n"),
+        ("data/odd [1].csv", "id\nown\n"),
+        ("data/odd 1.csv", "id\nanother\n"),
+    ]);
+    let mut a = agent::Agent::start(&sp.0);
+    let mut ids = |entity: &str| {
+        let r = a.rpc("tools/call", json!({ "name": "query", "arguments": { "sql": format!("select id from \"{}\" order by 1", entity) } }));
+        let rows = parsed(&r)["rows"].as_array().cloned().unwrap_or_else(|| panic!("{}", r));
+        rows.iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(ids("Day"), ["first"]);
+    assert_eq!(ids("Odd"), ["own"], "the file of that very name");
+    sp.write("data/day_2.csv", "id\nsecond\n");
+    assert_eq!(ids("Day"), ["first", "second"]);
+    fs::remove_file(sp.0.join("data/day_1.csv")).unwrap();
+    assert_eq!(ids("Day"), ["second"]);
+    // (a file that is read already is read anew each time)
+    sp.write("data/day_2.csv", "id\nsecond\nthird\n");
+    assert_eq!(ids("Day"), ["second", "third"]);
+    // one that is half written when it is first seen (cut inside a letter) leaves the entity without rows, and they
+    // are back once it is whole, though no name has changed since
+    fs::write(sp.0.join("data/day_1.csv"), b"id\nfirst\ncaf\xc3").unwrap();
+    let r = a.rpc("tools/call", json!({ "name": "query", "arguments": { "sql": "select id from \"Day\"" } }));
+    assert_eq!(r["result"]["isError"], true, "{}", r);
+    sp.write("data/day_1.csv", "id\nfirst\ncafé\n");
+    let mut ids = |entity: &str| parsed(&a.rpc("tools/call", json!({ "name": "query", "arguments": { "sql": format!("select id from \"{}\" order by 1", entity) } })))["rows"].clone();
+    assert_eq!(ids("Day"), json!([{ "id": "café" }, { "id": "first" }, { "id": "second" }, { "id": "third" }]));
+}
+
+/// A field marked personal or private stays so when its column comes to the file while the server runs: for an entity,
+/// its kinds, whose rows are its own, and a link's own table, by `query` and by `instances`, and nothing starts again.
+#[test]
+#[cfg(feature = "duckdb")]
+fn a_marked_field_is_never_shown_when_its_column_comes_to_the_file_later() {
+    for mark in ["sensitivity: personal", "private: true"] {
+        let sp = Space::new("marked", &[
+            ("ontology.yaml", "name: marked\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  email: {{ type: string, {}, description: Where to write. }}\nsource: {{ connection: files, table: clients, key: id, columns: {{ email: EMAIL_ADDR }} }}\n", mark)),
+            ("types/pro.yaml", &format!("entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: {{ plan: pro }}\nproperties:\n  phone: {{ type: string, {}, description: Where to call. }}\n", mark)),
+            ("types/basic.yaml", "entity: Basic\ndescription: On the small plan.\nextends: Client\nwhere: { plan: basic }\n"),
+            ("relationships/knows.yaml", &format!("relationship: knows\nfrom: Client\nto: Client\ncardinality: many-to-many\ndescription: Who knows whom.\nproperties:\n  note: {{ type: string, {}, description: How. }}\nsource: {{ connection: files, table: knows, from_key: a, to_key: b, columns: {{ note: NOTE }} }}\n", mark)),
+            ("data/clients.csv", "id,plan\nacme,pro\nglobex,basic\n"),
+            ("data/knows.csv", "a,b\nacme,globex\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let mut all = |when: &str| {
+            for (name, view) in [("Client", "Client"), ("Pro", "Pro"), ("Basic", "Basic"), ("Client.knows", "knows")] {
+                for (tool, args) in [("query", json!({ "sql": format!("select * from {}", view) })), ("instances", json!({ "type": name }))] {
+                    let r = a.rpc("tools/call", json!({ "name": tool, "arguments": args }));
+                    let rows = parsed(&r)["rows"].clone();
+                    assert!(rows.as_array().is_some_and(|x| !x.is_empty()), "{} {} {} {}: {}", mark, when, tool, name, r);
+                    for value in ["priya@acme.example", "sam@globex.example", "555-0100", "555-0199", "from school"] {
+                        assert!(!rows.to_string().contains(value), "{} {} {} {}: {}", mark, when, tool, name, rows);
+                    }
+                    assert_eq!(rows.to_string().contains("•••"), when == "after" && !mark.starts_with("private"), "{} {} {} {}: {}", mark, when, tool, name, rows);
+                }
+            }
+            // the text of the views, which SQL can read, names no private column either
+            let r = a.rpc("tools/call", json!({ "name": "query", "arguments": { "sql": "select sql from duckdb_views() where not internal" } }));
+            let seen = ["email", "EMAIL_ADDR", "phone", "note", "NOTE"].iter().any(|n| parsed(&r)["rows"].to_string().contains(n));
+            assert!(!seen || !mark.starts_with("private"), "{}: {}", when, r);
+        };
+        all("before");
+        sp.write("data/clients.csv", "id,plan,EMAIL_ADDR,phone\nacme,pro,priya@acme.example,555-0100\nglobex,basic,sam@globex.example,555-0199\n");
+        sp.write("data/knows.csv", "a,b,NOTE\nacme,globex,from school\n");
+        all("after");
+    }
+}
+
+/// The rows of `query` and of `instances`, for each of these entities and links.
+#[cfg(feature = "duckdb")]
+fn both_ways(a: &mut agent::Agent, names: &[(&str, &str)]) -> Vec<(String, Json)> {
+    let mut out = Vec::new();
+    for (name, view) in names {
+        for (tool, args) in [("query", json!({ "sql": format!("select * from {}", view) })), ("instances", json!({ "type": name }))] {
+            let r = a.rpc("tools/call", json!({ "name": tool, "arguments": args }));
+            let rows = parsed(&r)["rows"].clone();
+            assert!(rows.as_array().is_some_and(|x| !x.is_empty()), "{} {}: {}", tool, name, r);
+            out.push((format!("{} {}", tool, name), rows));
+        }
+    }
+    out
+}
+
+/// A check shows the row it was asked about, also to a customer's key, which can't list rows: never this value.
+#[cfg(feature = "duckdb")]
+fn shows_its_row_without(a: &mut agent::Agent, mark: &str, value: &str) {
+    let r = a.rpc("tools/call", json!({ "name": "validate", "arguments": { "action": "call", "inputs": { "client": "acme" } } }));
+    let mut said = parsed(&r);
+    // (its notes say which kind it was checked as, in the words of that kind's own `where:`, unless the field is private)
+    if !mark.starts_with("private") {
+        said["notes"] = Json::Null;
+    }
+    assert!(said["inputs"][0]["record"]["plan"] == "pro" && !said.to_string().contains(value), "{}: {}", mark, r);
+}
+
+/// A kind, or an entity that includes a field set, marks a field it has from there: the mark holds, in its rows and in
+/// its parent's, whose rows its are among. Another kind, which doesn't mark it, shows it.
+#[test]
+#[cfg(feature = "duckdb")]
+fn a_mark_on_a_field_from_a_parent_or_a_field_set_holds() {
+    for mark in ["sensitivity: personal", "sensitivity: restricted", "private: true"] {
+        let sp = Space::new("again", &[
+            ("ontology.yaml", "name: again\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", "entity: Client\ndescription: Who buys.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  email: { type: string, description: Where to write. }\nsource: { connection: files, table: clients, key: id }\n"),
+            ("types/pro.yaml", &format!("entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: {{ plan: pro }}\nproperties:\n  email: {{ type: string, {}, description: Where to write to them. }}\n", mark)),
+            ("types/basic.yaml", "entity: Basic\ndescription: On the small plan.\nextends: Client\nwhere: { plan: basic }\n"),
+            // (it picks by the very field it marks)
+            ("types/acme.yaml", &format!("entity: Acme\ndescription: The one.\nextends: Client\nwhere: {{ email: priya@acme.example }}\nproperties:\n  email: {{ type: string, {}, description: Theirs. }}\n", mark)),
+            ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+            ("fields/contact.yaml", "field_set: contact\ndescription: How to reach somebody.\nproperties:\n  email: { type: string, description: Where to write. }\n"),
+            ("types/lead.yaml", &format!("entity: Lead\ndescription: Who may buy.\nincludes: [contact]\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  email: {{ type: string, {}, description: Where to write to them. }}\nsource: {{ connection: files, table: leads, key: id }}\n", mark)),
+            ("data/clients.csv", "id,plan,email\nacme,pro,priya@acme.example\nglobex,basic,sam@globex.example\n"),
+            ("data/leads.csv", "id,email\ninitech,priya@acme.example\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        for (what, rows) in both_ways(&mut a, &[("Pro", "Pro"), ("Acme", "Acme"), ("Client", "Client"), ("Lead", "Lead")]) {
+            assert!(!rows.to_string().contains("priya@acme.example"), "{} {}: {}", mark, what, rows);
+            assert_eq!(rows.to_string().contains("•••"), !mark.starts_with("private"), "{} {}: {}", mark, what, rows);
+        }
+        for (what, rows) in both_ways(&mut a, &[("Basic", "Basic")]) {
+            assert!(rows.to_string().contains("sam@globex.example"), "{} {}: {}", mark, what, rows);
+        }
+        shows_its_row_without(&mut a, mark, "priya@acme.example");
+    }
+}
+
+/// A kind that is itself private marks its parent's field: the mark holds in the parent's rows for who may not see that
+/// kind too, in every answer and in an export of rows written in the file, and no answer names the kind.
+#[test]
+fn a_mark_on_a_private_kind_holds_in_its_parents_rows() {
+    for mark in ["sensitivity: personal", "sensitivity: restricted", "private: true"] {
+        let client = "properties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  email: { type: string, description: Where to write. }\n";
+        let narwhal = |name: &str, of: &str| format!("entity: {}\ndescription: The quiet ones.\nextends: {}\nwhere: {{ plan: pro }}\nproperties:\n  email: {{ type: string, {}, description: Theirs. }}\n", name, of, mark);
+        let sp = Space::new("quiet", &[
+            ("ontology.yaml", "name: quiet\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\n{}source: {{ connection: files, table: clients, key: id }}\n", client)),
+            ("types/basic.yaml", "entity: Basic\ndescription: On the small plan.\nextends: Client\nwhere: { plan: basic }\n"),
+            ("types/person.yaml", &format!("entity: Person\ndescription: Somebody.\n{}instances:\n  - {{ id: p1, plan: pro, email: priya@acme.example }}\n", client)),
+            ("private/narwhal.yaml", &narwhal("Narwhal", "Client")),
+            ("private/narwhals.yaml", &narwhal("Narwhals", "Person")),
+            ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+            ("data/clients.csv", "id,plan,email\nacme,pro,priya@acme.example\nglobex,basic,sam@globex.example\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let mut asks = vec![("instances", json!({ "type": "Client" })), ("instances", json!({ "type": "Person" })), ("validate", json!({ "action": "call", "inputs": { "client": "acme" } }))];
+        if cfg!(feature = "duckdb") {
+            asks.extend([("query", json!({ "sql": "select * from Client" })), ("query", json!({ "sql": "select * from Person" })), ("query", json!({ "sql": "select email from Client where email like 'priya%'" }))]);
+        }
+        for (tool, args) in asks {
+            let t = a.call(tool, args.clone()).0;
+            assert!(!t.contains("priya@acme.example") && !t.to_lowercase().contains("narwhal"), "{} {} {}: {}", mark, tool, args, t);
+            assert!(t.contains("acme") || t.contains("p1") || args.to_string().contains("like") || t.contains("email"), "{} {} {}: {}", mark, tool, args, t);
+        }
+        // (another kind's own rows aren't that kind's: it shows them, as the parent of an open one's would)
+        assert!(a.call("instances", json!({ "type": "Basic" })).0.contains("sam@globex.example"), "{}", mark);
+        for format in ["--ossie", "--rdf"].into_iter().take(if cfg!(feature = "rdf") { 2 } else { 1 }) {
+            let (ok, out, err) = run(&["export", format, "--no-examples", "--dir", sp.0.to_str().unwrap()]);
+            assert!(ok && out.contains("p1") && !out.contains("priya@acme.example") && !out.to_lowercase().contains("narwhal"), "{} {}: {}{}", mark, format, out, err);
+        }
+    }
+}
+
+/// A file that is away for one question, as while a job deletes it and writes it anew, takes its rows with it only so
+/// long: `query`, `instances` and a check have them again once it is back, its own and those of another entity whose
+/// file was away when the first one's changed.
+#[test]
+#[cfg(feature = "duckdb")]
+fn rows_come_back_with_their_file_while_the_server_runs() {
+    for kind in ["csv", "parquet"] {
+        let sp = Space::new("away", &[
+            ("ontology.yaml", "name: away\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", &format!("connection: files\nkind: {}\npath: data\ndescription: Ours.\n", kind)),
+            ("types/client.yaml", "entity: Client\ndescription: Who buys.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\nsource: { connection: files, table: clients, key: id }\n"),
+            ("types/order.yaml", "entity: Order\ndescription: What they bought.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: orders, key: id }\n"),
+            ("types/day.yaml", &format!("entity: Day\ndescription: A day's rows.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\nsource: {{ connection: files, table: \"day_*.{}\", key: id }}\n", kind)),
+            ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+            ("data/readme.txt", ""),
+        ]);
+        let file = |name: &str| sp.0.join(format!("data/{}.{}", name, kind));
+        let put = |name: &str| {
+            let rows = if name == "clients" { "SELECT 'acme' AS id, 'priya@acme.example' AS email" } else { "SELECT 'n1' AS id" };
+            duckdb::Connection::open_in_memory().unwrap().execute_batch(&format!("COPY ({}) TO '{}' (FORMAT {}{})", rows, file(name).display(), kind, if kind == "csv" { ", HEADER" } else { "" })).unwrap();
+        };
+        ["clients", "orders", "day_1"].into_iter().for_each(put);
+        let mut a = agent::Agent::start(&sp.0);
+        let mut rows = |when: &str, there: &[&str]| {
+            for (name, view) in [("Client", "Client"), ("Order", "\"Order\""), ("Day", "Day")] {
+                let q = a.call("query", json!({ "sql": format!("select count(*) n from {}", view) })).0;
+                let i = a.call("instances", json!({ "type": name })).0;
+                let (q, i) = (q.contains("\"n\": 1"), i.contains("acme") || i.contains("n1"));
+                // (a pattern of csv files is read by `query` alone)
+                let want = there.contains(&name);
+                assert_eq!((q, i || (name == "Day" && kind == "csv" && want)), (want, want), "{} {} {}", kind, when, name);
+            }
+            let v = a.call("validate", json!({ "action": "call", "inputs": { "client": "acme" } })).0;
+            assert_eq!(v.contains("\"resolved\": true"), there.contains(&"Client"), "{} {}: {}", kind, when, v);
+            assert!(!v.contains("priya@acme.example"), "{} {}: {}", kind, when, v);
+        };
+        let all = ["Client", "Order", "Day"];
+        rows("at first", &all);
+        fs::remove_file(file("clients")).unwrap();
+        rows("one away", &["Order", "Day"]);
+        put("clients");
+        rows("back", &all);
+        for name in ["clients", "orders"] {
+            fs::remove_file(file(name)).unwrap();
+        }
+        rows("two away", &["Day"]);
+        put("clients");
+        rows("one of them back", &["Client", "Day"]);
+        put("orders");
+        rows("both back", &all);
+        fs::rename(sp.0.join("data"), sp.0.join("elsewhere")).unwrap();
+        rows("the folder away", &[]);
+        fs::rename(sp.0.join("elsewhere"), sp.0.join("data")).unwrap();
+        rows("the folder back", &all);
+    }
+}
+
+/// A kind may pick its rows by a private field: that it does is said, and neither the field nor the value, in any answer
+/// to who may not see it, in an export, in a check's notes, or in the error of a `where:` that doesn't fit. Its rows are
+/// picked as before, and who may see it reads it as it is written.
+#[test]
+fn what_a_kind_picks_by_is_not_said_where_the_field_is_private() {
+    const SAID: &str = "a private field has a certain value";
+    let email = |mark: &str| format!("  email: {{ type: string{}, description: Where to write. }}\n", mark);
+    let client = |mark: &str, source: &str| format!("description: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n{}source: {{ {} }}\n", email(mark), source);
+    // marked on the parent's own field, or by the kind
+    for (on_client, on_acme) in [(", private: true", ""), ("", ", private: true")] {
+        let sp = Space::new("picked", &[
+            ("ontology.yaml", "name: picked\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("sources/wh.yaml", "connection: wh\nkind: bigquery\ndescription: The warehouse.\n"),
+            ("types/client.yaml", &format!("entity: Client\n{}", client(on_client, "connection: files, table: clients, key: id"))),
+            ("types/acme.yaml", &format!("entity: Acme\ndescription: The one.\nextends: Client\nwhere: {{ email: priya@acme.example }}\nproperties:\n{}", email(on_acme))),
+            // (another kind of the same rows, picked by an open field too: its two conditions are told apart)
+            ("types/big.yaml", &format!("entity: Big\ndescription: The large ones.\nextends: Client\nwhere: {{ plan: pro, email: [priya@acme.example, lee@acme.example] }}\nproperties:\n{}", email(on_acme))),
+            // (rows an agent fetches itself)
+            ("types/far.yaml", &format!("entity: Far\n{}", client(on_client, "connection: wh, table: crm.clients, key: id"))),
+            ("types/farther.yaml", &format!("entity: Farther\ndescription: One of them.\nextends: Far\nwhere: {{ email: priya@acme.example }}\nproperties:\n{}", email(on_acme))),
+            // (rows written in the file, which an agent's view holds without the private value)
+            ("types/person.yaml", &format!("entity: Person\ndescription: Somebody.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n{}instances:\n  - {{ id: p1, email: priya@acme.example }}\n  - {{ id: p2, email: sam@globex.example }}\n", email(on_client))),
+            ("types/owner.yaml", &format!("entity: Owner\ndescription: Who owns it.\nextends: Person\nwhere: {{ email: priya@acme.example }}\nproperties:\n{}", email(on_acme))),
+            // (an entity whose `email` is open: a private field's name alone hides nothing here)
+            ("types/note.yaml", "entity: Note\ndescription: A note.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, description: Who wrote it. }\n"),
+            ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+            ("actions/greet.yaml", "action: greet\ndescription: Greet them.\ninputs: { client: Big }\n"),
+            ("data/clients.csv", "id,plan,email\nacme,pro,priya@acme.example\nglobex,basic,sam@globex.example\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let closed = |what: &str, text: &str| assert!(!["priya@", "lee@", "sam@"].iter().any(|v| text.contains(v)), "{}: {}", what, text);
+        let mut said = |tool: &str, args: Json| -> String {
+            let text = a.call(tool, args.clone()).0;
+            closed(&format!("{} {}", tool, args), &text);
+            text
+        };
+        for name in ["Client", "Acme", "Far", "Farther"] {
+            let d = said("describe", json!({ "name": name }));
+            assert!(d.contains(SAID), "{}", d);
+            said("where_is", json!({ "type": name }));
+        }
+        let big = said("describe", json!({ "name": "Big" }));
+        let big: Json = serde_json::from_str(&big).unwrap();
+        assert!(big["rows"].as_str().unwrap().starts_with("Client's rows where plan is pro and a private field has a certain value (files.clients)."), "{}", big);
+        assert_eq!(big["where"], json!({ "plan": "pro", "(private)": "(private)" }));
+        assert!(said("summary", json!({})).contains(SAID));
+        for (tool, args) in [("list", json!({ "kind": "entity" })), ("search", json!({ "query": "Acme" })), ("neighbors", json!({ "type": "Acme" })), ("needs_you", json!({}))] {
+            said(tool, args);
+        }
+        // the rows are picked as before, and one whose rows are read elsewhere gives no recipe that reads them all
+        for (kind, id) in [("Acme", "acme"), ("Owner", "p1")] {
+            let rows: Json = serde_json::from_str(&said("instances", json!({ "type": kind }))).unwrap();
+            assert_eq!(rows["rows"].as_array().map(|r| r.iter().map(|x| x["id"].clone()).collect::<Vec<_>>()), Some(vec![json!(id)]), "{}", rows);
+        }
+        let far: Json = serde_json::from_str(&said("where_is", json!({ "type": "Farther" }))).unwrap();
+        assert!(far.get("recipe").is_none() && far["where"] == json!({ "(private)": ["(private)"] }), "{}", far);
+        assert!(far["hint"].as_str().unwrap().ends_with("you can't tell which rows those are, so don't count or list them from Far's. Ask the owner."), "{}", far);
+        // nor in the text of a view, which DuckDB hands back by many names; the views answer as before
+        if cfg!(feature = "duckdb") {
+            for sql in [
+                "select sql from duckdb_views()",
+                "select v.\"sql\" from main.\"DUCKDB_VIEWS\" v",
+                "select * from duckdb_views /* all */ ()",
+                "select sql from sqlite_master",
+                "select * from sqlite_schema",
+                "select * from sqlite_temp_master",
+                "select definition from pg_catalog.pg_views",
+                "select view_definition from information_schema.views",
+                "select view_definition from \"information_schema\" . \"views\"",
+                "select pg_get_viewdef(oid) from pg_catalog.pg_class",
+                "select json_serialize_plan('select * from Acme')",
+            ] {
+                let t = said("query", json!({ "sql": sql }));
+                assert!(t.contains("isn't open in this space: a view's own text would say what a private field holds"), "{}: {}", sql, t);
+            }
+            let acme: Json = serde_json::from_str(&said("query", json!({ "sql": "select * from Acme" }))).unwrap();
+            assert_eq!(acme["rows"], json!([{ "id": "acme", "plan": "pro" }]), "{}", acme);
+            for sql in ["select column_name from information_schema.columns where table_name = 'Acme'", "select 'duckdb_views' as word, table_name from information_schema.tables"] {
+                let t = said("query", json!({ "sql": sql }));
+                assert!(t.contains("\"rows\""), "{}: {}", sql, t);
+            }
+        }
+        // a check says which kinds a row was checked as, and refuses a row that isn't of the kind
+        let notes = said("validate", json!({ "action": "call", "inputs": { "client": "acme" } }));
+        assert!(notes.contains("`client` was checked as a Acme (a kind of Client), because a private field has a certain value") && notes.contains("because plan is pro and a private field has a certain value"), "{}", notes);
+        let refused = said("validate", json!({ "action": "greet", "inputs": { "client": "globex" } }));
+        assert!(refused.contains("`client` needs a Big; globex is a Client whose plan is basic (a Big is picked by a private field)"), "{}", refused);
+        // the exports: the kind without its `where:`, which comes back as a space that compiles
+        let out = sp.0.join("out");
+        let (ok, o, e) = run(&["export", "--ossie", "--out", out.to_str().unwrap(), "--dir", sp.0.to_str().unwrap()]);
+        assert!(ok && format!("{}{}", o, e).contains("Written without their `where:`, since each picks its rows by a private field: Acme, Big, Farther, Owner."), "{}{}", o, e);
+        let mut texts: Vec<(String, String)> = fs::read_dir(&out).unwrap().map(|f| f.unwrap().path()).map(|f| (f.display().to_string(), fs::read_to_string(&f).unwrap())).collect();
+        let pick = |suffix: &str| texts.iter().find(|(f, _)| f.ends_with(suffix)).unwrap().0.clone();
+        // (beside the space: a copy inside it would be the one the program opens)
+        let beside = Space::new("back", &[]);
+        let back = beside.0.join("space");
+        let (ok, o, e) = run(&["import", "--from-ossie", &pick(".semantic_model.yaml"), "--ontology", &pick(".ontology.yaml"), "--mapping", &pick(".mapping.yaml"), "--into", back.to_str().unwrap()]);
+        assert!(ok && cli(&back, &["validate"])["ok"] == true, "{}{}", o, e);
+        if cfg!(feature = "rdf") {
+            texts.push(("rdf".into(), run(&["export", "--rdf", "--dir", sp.0.to_str().unwrap()]).1));
+        }
+        let notes = Space::new("notes", &[]);
+        let (ok, o, e) = run(&["export", "--markdown", "--out", notes.0.to_str().unwrap(), "--dir", sp.0.to_str().unwrap()]);
+        assert!(ok, "{}{}", o, e);
+        texts.extend(fs::read_dir(notes.0.join("entities")).unwrap().map(|f| f.unwrap().path()).map(|f| (f.display().to_string(), fs::read_to_string(&f).unwrap())));
+        assert!(texts.len() > 8, "{:?}", texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        for (f, text) in &texts {
+            closed(f, text);
+        }
+        for args in [vec!["summary"], vec!["describe", "Acme"], vec!["check", "call", "--input", "client=acme"], vec!["check", "greet", "--input", "client=globex"]] {
+            let (_, o, e) = run(&[args.clone(), vec!["--dir", sp.0.to_str().unwrap()]].concat());
+            closed(&format!("{:?}", args), &format!("{}{}", o, e));
+        }
+        // who may see it reads it
+        let (_, all, _) = run(&["describe", "Acme", "--include-private", "--dir", sp.0.to_str().unwrap()]);
+        assert!(all.contains("where email is priya@acme.example"), "{}", all);
+        // a value that doesn't fit the field: that there is an error is said, not the value
+        sp.write("types/client.yaml", &format!("entity: Client\n{}", client(", private: true", "connection: files, table: clients, key: id").replace("email: { type: string", "email: { type: integer")));
+        sp.write("types/acme.yaml", "entity: Acme\ndescription: The one.\nextends: Client\nwhere: { email: priya@acme.example }\n");
+        sp.write("types/big.yaml", "entity: Big\ndescription: The large ones.\nextends: Client\nwhere: { plan: pro }\n");
+        let mut a = agent::Agent::start(&sp.0);
+        let save = a.call("propose_patch", json!({ "op": "set_type_description", "type": "Acme", "text": "The first.", "reason": "So people know." })).0;
+        assert!(save.contains("E024") && save.contains("A private definition has an error"), "{}", save);
+        for text in [save, a.call("summary", json!({})).0, a.call("describe", json!({ "name": "Acme" })).0] {
+            closed("a value that doesn't fit", &text);
+        }
+    }
+}
+
+/// Rows written in an entity's own file answer as the same rows in a csv do, by `instances` and by `query`: a kind that
+/// doesn't close a field another one does shows what is there, never that it is empty, each picks its own rows also where
+/// they look alike without the private value, and no row, view or table of it says that value.
+#[test]
+#[cfg(feature = "duckdb")]
+fn rows_written_in_a_file_answer_as_those_in_a_csv_do() {
+    const ROWS: [(&str, &str, &str); 3] = [("p1", "basic", "sam@globex.example"), ("p2", "pro", "priya@acme.example"), ("p3", "pro", "lee@acme.example")];
+    for (closed_by, keyed) in [("Vip", true), ("Vip", false), ("Person", true), ("Person", false)] {
+        let email = |who: &str| format!("  email: {{ type: string{}, description: Where to write. }}\n", if who == closed_by { ", private: true" } else { "" });
+        let fields = format!("properties:\n{}  plan: {{ type: string, description: What they pay for. }}\n{}", if keyed { "  id: { type: string, key: true, description: The id. }\n" } else { "" }, email("Person"));
+        let id = |id: &str, after: &str| if keyed { format!("{}{}", id, after) } else { String::new() };
+        let inline: String = ROWS.iter().map(|(i, plan, mail)| format!("  - {{ {}plan: {}, email: {} }}\n", id(&format!("id: {}", i), ", "), plan, mail)).collect();
+        let csv: String = ROWS.iter().map(|(i, plan, mail)| format!("{}{},{}\n", id(i, ","), plan, mail)).collect();
+        let mut answers: Vec<Vec<(String, Json)>> = Vec::new();
+        for (rows, data) in [(format!("instances:\n{}", inline), String::new()), (format!("source: {{ connection: files, table: people{} }}\n", id(", key: id", "")), format!("{}plan,email\n{}", id("id,", ""), csv))] {
+            let kind = |name: &str, by: &str, more: &str| format!("entity: {}\ndescription: Some of them.\nextends: Person\nwhere: {{ {} }}\n{}", name, by, more);
+            let sp = Space::new("alike", &[
+                ("ontology.yaml", "name: alike\nformat: 5\nversion: 0.1.0\n"),
+                ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+                ("types/person.yaml", &format!("entity: Person\ndescription: Somebody.\n{}{}", fields, rows)),
+                ("types/bas.yaml", &kind("Bas", "plan: basic", "")),
+                ("types/vip.yaml", &kind("Vip", "plan: pro", &if closed_by == "Vip" { format!("properties:\n{}", email("Vip")) } else { String::new() })),
+                ("types/sam.yaml", &kind("Sam", "email: sam@globex.example", "")),
+                ("types/pri.yaml", &kind("Pri", "email: priya@acme.example", "")),
+                ("data/people.csv", &data),
+            ]);
+            let mut a = agent::Agent::start(&sp.0);
+            let all: Vec<(String, Json)> = both_ways(&mut a, &["Person", "Bas", "Vip", "Sam", "Pri"].map(|k| (k, k)));
+            let said = format!("{} {} {:?}", closed_by, keyed, all);
+            for (what, rows) in &all {
+                let (rows, mails) = (rows.as_array().unwrap(), rows.to_string().matches('@').count());
+                let (n, shown) = if what.contains("Person") { (3, false) } else if what.contains("Vip") { (2, false) } else { (1, closed_by == "Vip") };
+                assert_eq!((rows.len(), mails), (n, if shown { n } else { 0 }), "{}: {}", what, said);
+                assert!(!rows.iter().any(|r| r.as_object().unwrap().values().any(|v| v.is_null())), "{}: {}", what, said);
+            }
+            // (what DuckDB keeps of a table, its smallest and largest values too, says no more than the rows do)
+            for name in ["Person", "Person as written", "Vip", "Pri"] {
+                let t = a.call("query", json!({ "sql": format!("select * from pragma_storage_info('lorefile_raw.\"{}\"')", name) })).0;
+                assert!(!t.contains("lee@acme.example") && !(name != "Pri" && t.contains("priya@acme.example")), "{}: {}", name, t);
+            }
+            let t = a.call("query", json!({ "sql": "select table_name, column_name from information_schema.columns" })).0;
+            assert!(t.contains("\"Bas\"") && !t.contains("as written"), "{}", t);
+            answers.push(all);
+        }
+        assert_eq!(answers[0], answers[1], "{} {}", closed_by, keyed);
+    }
+}
+
+/// A space where a private kind picks by what an open one picks by too, its name a part of other words ("Promo",
+/// "Professional"), and marks for itself the field that another open kind picks by.
+fn beside_a_quiet_kind() -> Space {
+    let client = "properties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  tier: { type: string, description: How good. }\n";
+    Space::new("words", &[
+        ("ontology.yaml", "name: words\nformat: 5\nversion: 0.1.0\n"),
+        ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\n{}instances:\n  - {{ id: acme, plan: pro, tier: gold }}\n  - {{ id: globex, plan: basic, tier: tin }}\n", client)),
+        ("types/firm.yaml", "# Professional: plan is pro\nentity: Firm\ndescription: Professional services firms. Their plan is pro.\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+        ("types/promo.yaml", "entity: Promo\ndescription: On offer.\nextends: Client\nwhere: { plan: pro }\n"),
+        ("types/gold.yaml", "entity: Gold\ndescription: The Gold clients, whose tier is gold.\nextends: Client\nwhere: { tier: gold }\n"),
+        ("private/pro.yaml", "entity: Pro\ndescription: The quiet ones.\nextends: Client\nwhere: { plan: pro }\nproperties:\n  tier: { type: string, private: true, description: Theirs. }\n"),
+        ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+        ("actions/gift.yaml", "action: gift\ndescription: Give them one.\ninputs: { client: Gold }\n"),
+    ])
+}
+
+/// A private field whose values, written in the space's file, are numbers and words at once: no answer, warning or reason says
+/// one, and the entity and its kinds are there, one that picks by such a number too.
+#[cfg(feature = "duckdb")]
+#[test]
+fn a_private_field_of_numbers_and_words_is_not_said() {
+    let fields = |mark: &str| format!("properties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  worth: {{ type: string, {}description: What they may spend. }}\n", mark);
+    let rows: String = (0..80).map(|i| format!("  - {{ id: c{:03}, plan: {}, worth: {} }}\n", i, if i % 2 == 1 { "pro" } else { "basic" }, if i == 40 { "ask-priya".to_string() } else { (900_000 + i).to_string() })).collect();
+    let picks = (0..30).map(|i| (900_100 + i).to_string()).chain(["ask-priya".into(), "900003".into()]).collect::<Vec<_>>().join(", ");
+    for mark in ["private: true, ", "sensitivity: personal, ", ""] {
+        let sp = Space::new("mixed", &[
+            ("ontology.yaml", "name: mixed\nformat: 5\nversion: 0.1.0\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\n{}instances:\n{}", fields(mark), rows)),
+            ("types/pro.yaml", "entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: { plan: pro }\n"),
+            ("types/one.yaml", "entity: One\ndescription: The one.\nextends: Client\nwhere: { worth: 900007 }\n"),
+            ("types/few.yaml", &format!("entity: Few\ndescription: A few.\nextends: Client\nwhere: {{ worth: [{}] }}\n", picks)),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let mut said = a.call("tables", json!({})).0;
+        for (kind, n) in [("Client", 80), ("Pro", 40), ("One", 1), ("Few", 2)] {
+            let t = a.call("query", json!({ "sql": format!("select count(*) n from {}", kind) })).0;
+            let j: Json = serde_json::from_str(&t).unwrap_or_else(|_| panic!("{} {}: {}", mark, kind, t));
+            assert!(j["rows"][0]["n"] == n && j["warnings"].is_null(), "{} {}: {}", mark, kind, j);
+            let listed: Json = serde_json::from_str(&a.call("instances", json!({ "type": kind })).0).unwrap();
+            assert_eq!(listed["total"], n, "{} {}: {}", mark, kind, listed);
+            said += &format!("{}{}", t, listed);
+        }
+        assert!(mark.is_empty() || !said.contains("ask-priya") && !said.contains("9000"), "{}: {}", mark, said);
+    }
+}
+
+/// What a kind picks by may read as DuckDB's own words do, and a field DuckDB reads as numbers stays one beside a private
+/// field that is text.
+#[cfg(feature = "duckdb")]
+#[test]
+fn what_is_beside_a_private_field_of_numbers_and_words_stays_as_it_is() {
+    for picks in ["'Spoke to \"Sam\" to agree the layoffs'", "\"the Smiths' to lose the layoffs\"", "[800000, 'Spoke to \"Sam\" to agree the layoffs', 800001]", "\"the\\0layoffs\""] {
+        for worth in ["", "amount: \"6\", worth: on request", "amount: \"6\", worth: \"on\\0request\""] {
+            let second = if worth.is_empty() { String::new() } else { format!("  - {{ id: b, plan: pro, {} }}\n", worth) };
+            let sp = Space::new("beside", &[
+                ("ontology.yaml", "name: beside\nformat: 5\nversion: 0.1.0\n"),
+                ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  amount: {{ type: number, description: How much. }}\n  worth: {{ type: string, private: true, description: What they may spend. }}\ninstances:\n  - {{ id: a, plan: pro, amount: 5, worth: 1000 }}\n{}", second)),
+                ("types/pro.yaml", "entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: { plan: pro }\n"),
+                ("types/acme.yaml", &format!("entity: Acme\ndescription: The one.\nextends: Client\nwhere: {{ worth: {} }}\n", picks)),
+            ]);
+            let mut a = agent::Agent::start(&sp.0);
+            for kind in ["Client", "Pro"] {
+                let t = a.call("query", json!({ "sql": format!("select sum(amount) n from {}", kind) })).0;
+                let j: Json = serde_json::from_str(&t).unwrap_or_else(|_| panic!("{} {} {}: {}", picks, worth, kind, t));
+                assert_eq!(j["rows"][0]["n"], if worth.is_empty() { "5" } else { "11" }, "{} {} {}: {}", picks, worth, kind, j);
+                assert!(!t.contains("layoffs") && !t.contains("request"), "{}", t);
+            }
+            let t = a.call("tables", json!({})).0;
+            assert!(!t.contains("layoffs") && !t.contains("request"), "{}", t);
+        }
+    }
+}
+
+/// Beside a private field: rows that write one field in two letter cases keep both values, and an entity may have the
+/// name of the table its parent's rows pass through.
+#[cfg(feature = "duckdb")]
+#[test]
+fn names_that_meet_beside_a_private_field_lose_no_row_and_no_value() {
+    let fields = "properties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  amount: { type: number, description: How much. }\n  worth: { type: number, private: true, description: What they may spend. }\n";
+    for file in ["a_first", "z_last"] {
+        let sp = Space::new("meet", &[
+            ("ontology.yaml", "name: meet\nformat: 5\nversion: 0.1.0\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\n{}instances:\n  - {{ id: a, plan: pro, amount: 5, worth: 991 }}\n  - {{ id: b, plan: pro, Amount: 3, Worth: 992 }}\n", fields)),
+            ("types/pro.yaml", "entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: { plan: pro }\n"),
+            (&format!("types/{}.yaml", file), "entity: Client as written\ndescription: A form.\nproperties:\n  id: { type: string, key: true, description: The id. }\ninstances:\n  - { id: form-1 }\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        for kind in ["Client", "Pro"] {
+            let t = a.call("query", json!({ "sql": format!("select * from {} order by id", kind) })).0;
+            let j: Json = serde_json::from_str(&t).unwrap_or_else(|_| panic!("{} {}: {}", file, kind, t));
+            assert_eq!(j["rows"], json!([{ "id": "a", "plan": "pro", "amount": 5, "Amount_1": null }, { "id": "b", "plan": "pro", "amount": null, "Amount_1": 3 }]), "{} {}: {}", file, kind, j);
+            assert!(j["warnings"].is_null() && !t.contains("99"), "{}", t);
+        }
+        let t = a.call("query", json!({ "sql": "select id from \"Client as written\"" })).0;
+        assert!(t.contains("form-1"), "{}", t);
+    }
+}
+
+/// An open kind's own open `where:` is said, whatever a private kind beside it is called or picks by. One by a field the
+/// private kind closes in the parent's rows isn't: a check says which kinds a row is, and would say its value with it.
+#[test]
+fn an_open_kinds_open_where_is_said_beside_a_private_kind() {
+    let sp = beside_a_quiet_kind();
+    let mut a = agent::Agent::start(&sp.0);
+    let notes = a.call("validate", json!({ "action": "call", "inputs": { "client": "acme" } })).0;
+    for said in ["was checked as a Promo (a kind of Client), because plan is pro\"", "was checked as a Gold (a kind of Client), because a private field has a certain value\"", "was checked as a (private) (a kind of Client), because (private)\""] {
+        assert!(notes.contains(said), "{}: {}", said, notes);
+    }
+    for (kind, by) in [("Promo", json!({ "plan": "pro" })), ("Gold", json!({ "(private)": "(private)" }))] {
+        let d: Json = serde_json::from_str(&a.call("describe", json!({ "name": kind })).0).unwrap();
+        assert_eq!(d["where"], by, "{}", d);
+    }
+    let refused = a.call("validate", json!({ "action": "gift", "inputs": { "client": "globex" } })).0;
+    assert!(refused.contains("globex is a Client that isn't one") && !refused.contains("tin"), "{}", refused);
+}
+
+/// A person's own words are never taken for what a kind picks by: an export is written where a description or a comment
+/// says what a private kind's `where:` says, or an open one's by a field a private kind marks.
+#[test]
+fn an_export_is_written_where_a_persons_words_say_what_a_kind_picks_by() {
+    let sp = beside_a_quiet_kind();
+    let tar = sp.0.with_extension("tar");
+    let (ok, o, e) = run(&["export", "--dir", sp.0.to_str().unwrap(), "--to", tar.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&fs::read(&tar).unwrap_or_default()).to_string();
+    let _ = fs::remove_file(&tar);
+    assert!(ok, "{}{}", o, e);
+    for said in ["# Professional: plan is pro", "Professional services firms. Their plan is pro.", "The Gold clients, whose tier is gold.", "where: { tier: gold }"] {
+        assert!(text.contains(said), "{}: {}", said, text);
+    }
+}
+
+/// W152 says a marked field once, however many kinds have it from their parent.
+#[test]
+fn a_marked_field_is_said_once_however_many_kinds_have_it() {
+    let kind = |i: usize| (format!("types/k{}.yaml", i), format!("entity: K{}\ndescription: Some.\nextends: Person\nwhere: {{ plan: k{} }}\n", i, i));
+    let person = "entity: Person\ndescription: Somebody.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: The plan. }\n  email: { type: string, sensitivity: personal, description: Where to write. }\ninstances:\n  - { id: p1, plan: k1, email: priya@acme.example }\n";
+    let sp = Space::new("once", &[("ontology.yaml", "name: once\nformat: 5\nversion: 0.1.0\n"), ("types/person.yaml", person)]);
+    (0..3).map(kind).for_each(|(f, t)| sp.write(&f, &t));
+    assert!(coded(&sp.0, "W152").iter().any(|m| m.starts_with("Person's inline rows hold values of `email`, marked personal")), "{:?}", coded(&sp.0, "W152"));
+}
+
+/// What a private `where:` says isn't said of kinds a save brings either, which nobody knows from before it: the warning
+/// that two of them pick the same rows, as an AI that may suggest reads it back.
+#[test]
+fn a_save_says_nothing_of_a_private_where_its_new_kinds_take_over() {
+    for (on_client, on_acme) in [(", private: true", ""), ("", "properties:\n  email: { type: string, private: true, description: Where to write. }\n")] {
+        let sp = Space::new("saved", &[
+            ("ontology.yaml", "name: saved\nformat: 5\nversion: 0.1.0\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  email: {{ type: string{}, description: Where to write. }}\n", on_client)),
+            ("types/acme.yaml", &format!("entity: Acme\ndescription: The one.\nextends: Client\nwhere: {{ email: priya@acme.example }}\n{}", on_acme)),
+            ("types/promo.yaml", "entity: Promo\ndescription: On offer.\nextends: Client\nwhere: { plan: pro }\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let new = "entities:\n  - { entity: One, description: One of them., extends: Acme, where: { plan: pro } }\n  - { entity: Two, description: Another., extends: Acme, where: { plan: pro } }\n";
+        let t = a.call("propose_change", json!({ "file": "types/new.yaml", "content": new, "reason": "two plans" })).0;
+        assert!(t.contains("both pick Client's rows where a private field has a certain value and plan is pro: a row can be both"), "{}", t);
+        assert!(!t.contains("priya@acme.example"), "{}", t);
+        let t = a.call("list", json!({ "kind": "proposals" })).0;
+        assert!(!t.contains("priya@acme.example"), "{}", t);
+        // nor does the list of what a save changed, where a kind that was here becomes one of Acme
+        let moved = a.call("propose_bundle", json!({ "files": [{ "file": "types/promo.yaml", "content": "entity: Promo\ndescription: On offer.\nextends: Acme\nwhere: { plan: pro }\n" }], "summary": "offers", "reason": "offers are for Acme" })).0;
+        assert!(moved.contains("\"changelist\"") && moved.contains("where a private field has a certain value") && !moved.contains("priya@acme"), "{}", moved);
+        // nor does what an app is given of what waits
+        let waits = lorefile::Space::load(&sp.0).unwrap().proposals().unwrap();
+        // (one that touches a private definition is held back whole)
+        assert!(waits.len() == 2 && waits.iter().all(|w| w.detail["held_back"] == true || w.detail.to_string().contains("a private field has a certain value")), "{:?}", waits);
+        assert!(!format!("{:?}", waits).contains("priya@acme.example"), "{:?}", waits);
+    }
+}
+
+/// Many kinds under one parent are read in about the time of as many entities without one: what they mark and keep
+/// private is worked out once, not by each of them over all the others. (Worked out by each, these took 10 and 20
+/// seconds where they take 2: the limit leaves a slow computer room, and not that.)
+#[test]
+fn many_kinds_under_one_parent_are_read_in_good_time() {
+    let space = |n: usize, mark: &str, kind: &dyn Fn(usize) -> String| {
+        let client = format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  email: {{ type: string{}, description: Where to write. }}\n", mark);
+        let kinds: String = (0..n).map(|i| format!("  - {{ entity: K{}, description: Some., {} }}\n", i, kind(i))).collect();
+        Space::new("many", &[("ontology.yaml", "name: many\nformat: 5\nversion: 0.1.0\n"), ("types/client.yaml", &client), ("types/kinds.yaml", &format!("entities:\n{}", kinds))])
+    };
+    let alone = |_: usize| "properties: { id: { type: string, key: true, description: The id. } }".to_string();
+    let by = |field: &'static str| move |i: usize| format!("extends: Client, where: {{ {}: v{} }}", field, i);
+    // the first question an AI asks, of kinds picked by a private field
+    let first = |sp: Space| {
+        let began = Instant::now();
+        assert!(agent::Agent::start(&sp.0).call("describe", json!({ "name": "K5" })).0.contains("\"K5\""));
+        began.elapsed()
+    };
+    let (few, many) = (first(space(600, "", &alone)), first(space(600, ", private: true", &by("email"))));
+    assert!(many < few * 3 + Duration::from_secs(3), "{:?}, and {:?} without a parent", many, few);
+    // and `validate`, with nothing private
+    let checked = |sp: Space| {
+        let began = Instant::now();
+        assert!(run(&["validate", "--no-examples", "--dir", sp.0.to_str().unwrap()]).0);
+        began.elapsed()
+    };
+    let (few, many) = (checked(space(900, "", &alone)), checked(space(900, "", &by("plan"))));
+    assert!(many < few * 3 + Duration::from_secs(3), "{:?}, and {:?} without a parent", many, few);
+}
+
+/// A row that isn't of the kind an action takes: what it is instead is said, a personal or restricted value masked.
+#[test]
+fn a_row_that_is_not_of_the_kind_is_said_without_its_marked_value() {
+    for (on_client, on_acme) in [(", sensitivity: personal", ""), ("", ", sensitivity: personal"), ("", ", sensitivity: restricted")] {
+        let fields = |mark: &str| format!("properties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  email: {{ type: string{}, description: Where to write. }}\n", mark);
+        let sp = Space::new("notkind", &[
+            ("ontology.yaml", "name: notkind\nformat: 5\nversion: 0.1.0\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\n{}instances:\n  - {{ id: acme, plan: pro, email: priya@acme.example }}\n  - {{ id: globex, plan: basic, email: sam@globex.example }}\n", fields(on_client))),
+            ("types/acme.yaml", &format!("entity: Acme\ndescription: The one.\nextends: Client\nwhere: {{ plan: pro, email: priya@acme.example }}\nproperties:\n  email: {{ type: string{}, description: Theirs. }}\n", on_acme)),
+            ("actions/greet.yaml", "action: greet\ndescription: Greet them.\ninputs: { client: Acme }\n"),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        let refused = a.call("validate", json!({ "action": "greet", "inputs": { "client": "globex" } })).0;
+        assert!(refused.contains("`client` needs an Acme; globex is a Client whose plan is basic and email is •••"), "{}", refused);
+        // and those rows, written in the parent's file, leave without the value a kind marks
+        let out = sp.0.join("out");
+        let (ok, o, e) = run(&["export", "--ossie", "--out", out.to_str().unwrap(), "--dir", sp.0.to_str().unwrap()]);
+        assert!(ok, "{}{}", o, e);
+        let mut texts: Vec<String> = fs::read_dir(&out).unwrap().map(|f| fs::read_to_string(f.unwrap().path()).unwrap()).collect();
+        if cfg!(feature = "rdf") {
+            texts.push(run(&["export", "--rdf", "--dir", sp.0.to_str().unwrap()]).1);
+        }
+        assert!(texts.iter().any(|t| t.contains("globex")) && !texts.iter().any(|t| t.contains("sam@globex.example")), "{}", texts.join("\n"));
+        assert!(coded(&sp.0, "W152").iter().any(|m| m.starts_with("Client's inline rows hold values of `email`")), "{:?}", coded(&sp.0, "W152"));
+    }
+}
+
+/// A marked field read from inside a JSON column: what holds it a second time is as closed as it is. Those are the column
+/// itself and a field read from a part around it, in the entity's rows, a kind's, a parent's over its kinds and a
+/// link's. A field read from elsewhere in that column shows.
+#[test]
+#[cfg(feature = "duckdb")]
+fn the_json_around_a_marked_field_is_as_closed_as_the_field() {
+    let json_row = "\"{\"\"contact\"\": {\"\"email\"\": \"\"priya@acme.example\"\"}, \"\"plan\"\": \"\"pro\"\"}\"";
+    for mark in ["sensitivity: personal", "private: true"] {
+        let sp = Space::new("json", &[
+            ("ontology.yaml", "name: json\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", &format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  contact: {{ type: string, description: How to reach them. }}\n  email: {{ type: string, {}, description: Where to write. }}\nsource: {{ connection: files, table: clients, key: id, columns: {{ plan: metadata.plan, contact: metadata.contact, email: metadata.contact.email }} }}\n", mark)),
+            ("types/pro.yaml", "entity: Pro\ndescription: On the large plan.\nextends: Client\nwhere: { plan: pro }\n"),
+            // (the column is a field of its own here)
+            ("types/lead.yaml", &format!("entity: Lead\ndescription: Who may buy.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  metadata: {{ type: string, description: As it came. }}\n  email: {{ type: string, {}, description: Where to write. }}\nsource: {{ connection: files, table: clients, key: id, columns: {{ email: metadata.contact.email }} }}\n", mark)),
+            ("types/party.yaml", "entity: Party\ndescription: Anybody.\nrows: kinds\nproperties:\n  id: { type: string, key: true, description: The id. }\n"),
+            ("types/person.yaml", &format!("entity: Person\ndescription: Somebody.\nextends: Party\nproperties:\n  email: {{ type: string, {}, description: Where to write. }}\nsource: {{ connection: files, table: clients, key: id, columns: {{ email: metadata.contact.email }} }}\n", mark)),
+            ("relationships/knows.yaml", &format!("relationship: knows\nfrom: Client\nto: Client\ncardinality: many-to-many\ndescription: Who knows whom.\nproperties:\n  email: {{ type: string, {}, description: How. }}\nsource: {{ connection: files, table: knows, from_key: a, to_key: b, columns: {{ email: metadata.contact.email }} }}\n", mark)),
+            ("actions/call.yaml", "action: call\ndescription: Call them.\ninputs: { client: Client }\n"),
+            ("data/clients.csv", &format!("id,metadata\nacme,{}\n", json_row)),
+            ("data/knows.csv", &format!("a,b,metadata\nacme,acme,{}\n", json_row)),
+        ]);
+        let mut a = agent::Agent::start(&sp.0);
+        for (what, rows) in both_ways(&mut a, &[("Client", "Client"), ("Pro", "Pro"), ("Lead", "Lead"), ("Party", "Party"), ("Person", "Person"), ("Client.knows", "knows")]) {
+            assert!(!rows.to_string().contains("priya"), "{} {}: {}", mark, what, rows);
+            assert!(!(what.ends_with("Client") || what.ends_with("Pro")) || rows[0]["plan"] == "pro", "{} {}: {}", mark, what, rows);
+        }
+        shows_its_row_without(&mut a, mark, "priya@acme.example");
+    }
+}
+
+/// DuckDB's own words repeat the row it couldn't read, and a guardrail's SQL can ask it to repeat a value. Neither is
+/// in an answer: of a row, its line, its column and what is wrong with it are said, the column only where it isn't
+/// private, and a file as the space says it, never from the top of the disk.
+#[test]
+#[cfg(feature = "duckdb")]
+fn an_error_never_repeats_a_row() {
+    let rows = "1,pro,a@b.example\n".repeat(21_000);
+    let sp = Space::new("words", &[
+        ("ontology.yaml", "name: words\nformat: 5\nversion: 0.1.0\n"),
+        ("sources/files.yaml", "sources:\n  - { connection: files, kind: csv, path: data, description: Ours. }\n  - { connection: pq, kind: parquet, path: data, description: Ours. }\n"),
+        ("types/day.yaml", "entity: Day\ndescription: A day's rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Who. }\nsource: { connection: files, table: days, key: id }\n"),
+        ("types/wide.yaml", "entity: Wide\ndescription: One row is too long.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: wide, key: id }\n"),
+        ("types/odd.yaml", "entity: Odd\ndescription: Not UTF-8.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: odd, key: id }\n"),
+        ("types/part.yaml", "entity: Part\ndescription: Two files of other types.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, description: Who. }\nsource: { connection: pq, table: \"part_*.parquet\", key: id }\n"),
+        ("types/note.yaml", "entity: Note\ndescription: A note.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: personal, description: Who. }\nsource: { connection: files, table: notes, key: id }\n"),
+        ("constraints/c.yaml", "constraints:\n  - { id: N-001, name: one, applies_to: Note, severity: block, rationale: r, rule: 'true', sql: \"select error(upper(email)) from Note where id <> {{note.id}}\" }\n  - { id: N-002, name: two, applies_to: Note, severity: block, rationale: r, rule: 'true', sql: \"select nosuch from Note where id = {{note.id}}\" }\n"),
+        ("types/sum.yaml", "entity: Sum\ndescription: What they pay.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  worth: { type: integer, private: true, description: What they are worth. }\nsource: { connection: files, table: sums, key: id, columns: { worth: MOONLIGHT } }\n"),
+        ("types/open.yaml", "entity: Open\ndescription: The same, open to all.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, description: Who. }\nsource: { connection: files, table: notes, key: id }\n"),
+        ("types/pair.yaml", "entity: Pair\ndescription: Two files with other columns.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  worth: { type: string, private: true, description: What they are worth. }\nsource: { connection: files, table: \"pair_*.csv\", key: id, columns: { worth: MOONLIGHT } }\n"),
+        ("data/pair_1.csv", "id,plan,MOONLIGHT\n1,pro,7\n"),
+        ("data/pair_2.csv", "id\n2\n"),
+        // (its file has no `plan` to pick by, and DuckDB says which column it does have)
+        ("types/sole.yaml", "entity: Sole\ndescription: One column.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  worth: { type: string, private: true, description: What they are worth. }\nsource: { connection: files, table: sole, key: id, columns: { worth: MOONLIGHT } }\n"),
+        ("types/some.yaml", "entity: Some\ndescription: Some of them.\nextends: Sole\nwhere: { plan: pro }\n"),
+        ("data/sole.csv", "MOONLIGHT\n7\n"),
+        ("types/gone.yaml", "entity: Gone\ndescription: No file.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: gone, key: id }\n"),
+        ("constraints/s.yaml", "constraints:\n  - { id: S-001, name: one, applies_to: Note, severity: block, rationale: r, rule: 'true', sql: \"select * from Sum where 'x' <> {{note.id}} order by 1 desc\" }\n  - { id: S-002, name: two, applies_to: Note, severity: block, rationale: r, rule: 'true', sql: \"select none from Sum where 'x' = {{note.id}}\" }\n"),
+        ("actions/send.yaml", "action: send\ndescription: Write to them.\ninputs: { note: Note }\n"),
+        ("data/days.csv", &format!("id,plan,email\n{}x-9,pro,priya@acme.example\n", rows)),
+        ("data/wide.csv", &format!("id,plan,email\n{}2,pro,priya@acme.example,more\n", rows)),
+        ("data/sums.csv", &format!("id,MOONLIGHT\n{}2,priya@acme.example\n", "1,7\n".repeat(21_000))),
+        ("data/notes.csv", "id,email\nn1,sam@globex.example\nn2,priya@acme.example\n"),
+    ]);
+    fs::write(sp.0.join("data/odd.csv"), b"id,email\n1,priya@acme.example\n2,caf\xc3\n").unwrap();
+    let c = duckdb::Connection::open_in_memory().unwrap();
+    for (n, email) in [(1, "7"), (2, "'priya@acme.example'")] {
+        c.execute_batch(&format!("COPY (SELECT '{}' AS id, {} AS email) TO '{}' (FORMAT parquet)", n, email, sp.0.join(format!("data/part_{}.parquet", n)).display())).unwrap();
+    }
+    let mut a = agent::Agent::start(&sp.0);
+    let top = fs::canonicalize(&sp.0).unwrap().display().to_string();
+    let mut ask = |tool: &str, args: Json| {
+        let r = a.rpc("tools/call", json!({ "name": tool, "arguments": args })).to_string();
+        // (`tables` lists where each view reads, which is no error)
+        let small = if tool == "tables" { parsed(&serde_json::from_str(&r).unwrap())["skipped"].to_string() } else { r.clone() }.to_lowercase();
+        for no in ["priya", "moonlight", "worth", &top.to_lowercase(), "stack trace"] {
+            assert!(!small.contains(no) || (no == &top.to_lowercase() && tool == "instances"), "{} {}: {}: {}", tool, args, no, r);
+        }
+        r
+    };
+    let day = ask("query", json!({ "sql": "select max(id) from Day" }));
+    assert!(day.contains("line 21002 of days.csv can't be read: `id` there isn't a whole number, as it is above"), "{}", day);
+    let wide = ask("query", json!({ "sql": "select max(id) from Wide" }));
+    assert!(wide.contains("line 21002 of wide.csv can't be read: it has 4 columns, and the file has 3"), "{}", wide);
+    let part = ask("query", json!({ "sql": "select max(email) from Part" }));
+    assert!(part.contains("failed to cast column") && part.contains("part_2.parquet"), "{}", part);
+    ask("instances", json!({ "type": "Part" }));
+    let tables = ask("tables", json!({}));
+    assert!(tables.contains("the file isn't UTF-8 text") && tables.contains("not found: data/gone.csv"), "{}", tables);
+    assert!(parsed(&serde_json::from_str(&tables).unwrap())["skipped"]["Some"].as_str().is_some_and(|w| w.ends_with("Referenced column \"plan\" not found in FROM clause!")), "{}", tables);
+    ask("query", json!({ "sql": "select max(id) from Sum" }));
+    // of two files of one pattern, which columns differ, but for the private one
+    let pair = ask("query", json!({ "sql": "select max(id) from Pair" }));
+    assert!(pair.contains("`data/pair_2.csv` doesn't have the columns of `data/pair_1.csv`: `plan` isn't there, one that isn't named here differs"), "{}", pair);
+    // a cast asked for in the statement, of a field that is open to all: what is wrong, never the value
+    for (cast, want) in [("date", "(YYYY-MM-DD)"), ("integer", "INT32"), ("integer[]", "INTEGER[]"), ("decimal(4,1)", "DECIMAL(4,1)")] {
+        let r = ask("query", json!({ "sql": format!("select cast(email as {}) from Open where id = 'n2'", cast) }));
+        assert!(r.contains("Conversion Error") && r.contains(want), "{}: {}", cast, r);
+    }
+    // what it says of the statement stays: whoever wrote it needs that
+    let check = ask("validate", json!({ "action": "send", "inputs": { "note": "n1" } }));
+    assert!(check.contains("Invalid Input Error. What it is about isn't repeated here") && check.contains("nosuch") && check.contains("sums.csv can't be read: a value there isn't a whole number"), "{}", check);
+    let own = ask("query", json!({ "sql": "select nosuch from Note" }));
+    assert!(own.contains("nosuch"), "{}", own);
+}
+
+/// A pattern stands for many files: where it is shown, it is as it was written, and the answer has all its parts.
+#[test]
+#[cfg(feature = "duckdb")]
+fn a_pattern_is_shown_as_it_was_written() {
+    let sp = Space::new("written", &[
+        ("ontology.yaml", "name: written\nformat: 5\nversion: 0.1.0\n"),
+        ("sources/files.yaml", "sources:\n  - { connection: pq, kind: parquet, path: data, description: Ours. }\n  - { connection: files, kind: csv, path: data, description: Ours. }\n"),
+        ("types/event.yaml", "entity: Event\ndescription: What happened.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: pq, table: \"events/*.parquet\", key: id }\n"),
+        ("types/day.yaml", "entity: Day\ndescription: A day's rows.\nproperties:\n  id: { type: string, key: true, description: The id. }\nsource: { connection: files, table: \"day_*.csv\", key: id }\n"),
+        ("data/events/none.txt", ""),
+    ]);
+    let c = duckdb::Connection::open_in_memory().unwrap();
+    for n in 0..300 {
+        c.execute_batch(&format!("COPY (SELECT '{}' AS id) TO '{}' (FORMAT parquet)", n, sp.0.join(format!("data/events/part_{}.parquet", n)).display())).unwrap();
+        sp.write(&format!("data/day_{}.csv", n), &format!("id\n{}\n", n));
+    }
+    let r = mcp(&sp.0, false, &[("where_is", json!({ "type": "Event" })), ("tables", json!({}))]);
+    let (at, seen) = (parsed(&r[0]), parsed(&r[1]));
+    let path = at["path"].as_str().unwrap();
+    assert!(path.starts_with("read_parquet('") && path.ends_with("*.parquet')") && !path.contains("part_"), "{}", path);
+    assert_eq!((&at["row_count"], at["sql"].is_string(), at["recipe"].is_object()), (&json!(300), true, true), "{}", at);
+    let sources: Vec<&str> = seen["views"].as_array().unwrap().iter().map(|v| v["source"].as_str().unwrap()).collect();
+    assert!(sources.iter().any(|s| s.starts_with("read_csv('") && s.ends_with("day_*.csv', header = true)")) && !sources.iter().any(|s| s.contains("day_1")), "{:?}", sources);
+}
+
+/// What a pattern matches and no row comes from is said: with the rows of a query that asks the entity, and when it is
+/// checked and so when it is saved. How many, and never where a link leads. A pattern that reads all it matches, and
+/// finds something, has nothing said of it.
+#[test]
+#[cfg(all(unix, feature = "duckdb"))]
+fn a_pattern_says_what_it_passes_over() {
+    use std::os::unix::fs::symlink;
+    let entity = |name: &str, table: &str| format!("entity: {}\ndescription: A day's rows.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\nsource: {{ connection: files, table: \"{}\", key: id }}\n", name, table);
+    let base = Space::new("passed", &[
+        ("shop/ontology.yaml", "name: passed\nformat: 5\nversion: 0.1.0\n"),
+        ("shop/sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+        ("shop/types/day.yaml", &entity("Day", "day_*.csv")),
+        ("shop/types/late.yaml", "entity: LateDay\ndescription: Those marked late.\nextends: Day\nwhere: { id: L-1 }\n"),
+        ("shop/types/any.yaml", &entity("Any", "*ay_*.csv")),
+        ("shop/types/more.yaml", &entity("More", "**/more_*.csv")),
+        ("shop/types/gone.yaml", &entity("Gone", "gone_*.csv")),
+        ("shop/types/none.yaml", &entity("Nothing", "none_*.csv")),
+        ("shop/data/day_1.csv", "id\nL-1\n"),
+        ("shop/data/.day_2.csv", "id\nhidden\n"),
+        ("shop/data/deep/more_1.csv", "id\nmore\n"),
+        ("shop/data/.kept/more_2.csv", "id\nhidden\n"),
+        ("out-there/far-away.csv", "id\nfar\n"),
+    ]);
+    let shop = base.0.join("shop");
+    for name in ["day_3.csv", "day_4.csv", "gone_1.csv"] {
+        symlink(base.0.join("out-there/far-away.csv"), shop.join("data").join(name)).unwrap();
+    }
+    let said = |entity: &str| {
+        let r = parsed(&mcp(&shop, false, &[("query", json!({ "sql": format!("select * from \"{}\"", entity) }))])[0]);
+        let about: Vec<String> = r["warnings"].as_array().cloned().unwrap_or_default().iter().map(|w| w.as_str().unwrap().to_string()).filter(|w| w.contains("passes over") && !w.contains("could not be attached")).collect();
+        (r["rows"].as_array().map(|x| x.len()), about)
+    };
+    let links = "source `files` passes over 2 links that lead outside the space's folder or to a hidden file that `data/day_*.csv` matches";
+    for (entity, rows, want) in [
+        ("Day", 1, Some(links)),
+        ("LateDay", 1, Some(links)),
+        ("Any", 1, Some("source `files` passes over 2 links that lead outside the space's folder or to a hidden file and 1 file whose name starts with a dot that `data/*ay_*.csv` matches")),
+        ("More", 1, None),
+    ] {
+        let (n, about) = said(entity);
+        assert_eq!((n, about.len()), (Some(rows), usize::from(want.is_some())), "{}: {:?}", entity, about);
+        assert!(want.is_none_or(|w| about[0].starts_with(&format!("{}: {}", entity, w))), "{:?}", about);
+    }
+    let found = |code: &str| -> Vec<String> { coded(&shop, code) };
+    let w132 = found("W132");
+    assert!(w132.len() == 3 && w132.iter().any(|m| m.contains("type `Day`: ") && m.contains(links)) && w132.iter().any(|m| m.contains("`Any`")) && w132.iter().any(|m| m.contains("`Gone`") && m.contains("1 link that leads")), "{:?}", w132);
+    let w106 = found("W106");
+    assert!(w106.len() == 1 && w106[0].contains("`Nothing`"), "a pattern that finds a file has its file: {:?}", w106);
+    // (and in the answer of the query, which the entity without a view is in too)
+    let all = format!("{:?}{:?}", mcp(&shop, false, &[("query", json!({ "sql": "select * from \"Day\"" })), ("where_is", json!({ "type": "Gone" })), ("validate", json!({}))]), w132);
+    assert!(!all.contains("far-away") && !all.contains("out-there"), "{}", all);
 }
 
 #[test]

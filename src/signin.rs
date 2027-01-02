@@ -1,4 +1,5 @@
-//! Where the sign-in's files are kept: `auth.toml`, `tokens.json`, `team.json`, `oauth.json` and `oauth.key`.
+//! Where the sign-in's files are kept: `auth.toml`, `tokens.json`, `team.json`, `oauth.json` and `oauth.key`, and those of
+//! the team's other tools: `team-tools.json` (with its log beside it) and `lock.key`.
 //!
 //! They are in the served folder's `.lorefile/`, which hides itself from git. One that git holds all the
 //! same (it came with a clone, or a team committed it) other people may have, and one that git could
@@ -14,7 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The files.
-const NAMES: [&str; 5] = ["auth.toml", "tokens.json", "team.json", "oauth.json", "oauth.key"];
+const NAMES: [&str; 7] = ["auth.toml", "tokens.json", "team.json", "oauth.json", "oauth.key", "team-tools.json", "lock.key"];
 
 /// Where one of the files is, for this served folder.
 pub(crate) struct Place {
@@ -249,6 +250,9 @@ pub(crate) fn line(root: &Path, told: &[Told], first: bool, unsaved: Option<&str
         }
         if unsaved.is_none() && all.iter().any(|n| n.starts_with("oauth")) {
             out.push("ChatGPT and Claude connect again.".to_string());
+        }
+        if unsaved.is_none() && all.iter().any(|n| matches!(*n, "team-tools.json" | "lock.key")) {
+            out.push("Add the team's other tools again on the Tools page.".to_string());
         }
     }
     Some(out.join(" "))

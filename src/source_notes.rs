@@ -555,7 +555,7 @@ fn row_says(row: &[(String, Says, String)]) -> bool {
 fn note_of<'a>(ont: &'a Ontology, t: &TypeDef, known: &Known<'a>) -> Option<Note> {
     let mut n = Note { entity: t.name.clone(), file: t.file.clone(), ..Default::default() };
     // a personal or restricted field's value is quoted nowhere
-    let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
+    let masked: Vec<String> = crate::data::masked_in(ont, &t.name).iter().map(|f| f.to_lowercase()).collect();
     let fields: Vec<(&String, Says)> = t.local_properties().filter(|(f, _)| !masked.contains(&f.to_lowercase())).filter_map(|(f, _)| says(f).map(|s| (f, s))).collect();
     if let Some(named) = (!t.instances.is_empty()).then(|| lists_sources(t)).flatten() {
         let held = |row: &indexmap::IndexMap<String, serde_yaml::Value>| -> Vec<(String, Says, String)> {

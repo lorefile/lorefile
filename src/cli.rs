@@ -305,6 +305,16 @@ enum Cmd {
         /// Google Cloud server's own account.
         #[arg(long, value_name = "ADDRESS", conflicts_with_all = ["no_commit_edits", "no_history"])]
         bucket: Option<String>,
+        /// [experimental] The team's other tools through this server, reading only: its owner adds another MCP
+        /// once, with one key, on the page's Tools screen, and says who may use which of its tools; people's AI apps and
+        /// app keys then read with them through /mcp. This server then keeps those keys, locked, and calls those
+        /// addresses; without the flag it holds no such key and calls nobody. It needs a sign-in: not with --no-auth.
+        #[arg(long)]
+        team_tools: bool,
+        /// [experimental] With --team-tools, an address inside your own network that an MCP may have (repeatable): a
+        /// name and a port, like http://qa-read:3000. Without it every MCP is at a public https:// address.
+        #[arg(long, value_name = "ADDRESS", requires = "team_tools")]
+        team_tools_allow: Vec<String>,
     },
     /// Who stands behind each definition: list the grades, accept, or record a check.
     Trust {
@@ -602,12 +612,38 @@ enum TokenCmd {
         /// [experimental] A customer key for this one space: read only, never private definitions, the ten read tools
         /// at most (narrow them with --tools), answers that never name Lorefile. Refused for a space marked internal, or
         /// one that builds on one. An operator's own server keeps it, server to server.
-        #[arg(long, value_name = "SPACE", conflicts_with_all = ["acts_as", "private", "space", "makes_keys"])]
+        #[arg(long, value_name = "SPACE", conflicts_with_all = ["acts_as", "private", "space", "makes_keys", "production", "not_production", "about", "holder", "ends", "mcp"])]
         customer: Option<String>,
         /// [experimental] A key-making key: it makes, lists, shows and revokes customer keys on /api/keys, for the
         /// --space ids given, else for every space that isn't internal. It reads no space itself.
-        #[arg(long, conflicts_with_all = ["acts_as", "private", "tools"])]
+        #[arg(long, conflicts_with_all = ["acts_as", "private", "tools", "production", "not_production", "about", "holder", "ends", "mcp"])]
         makes_keys: bool,
+        #[command(flatten)]
+        app: AppKeyArgs,
+        /// [experimental] What an app key may use of the team's other tools (`lorefile serve --team-tools`), for each MCP
+        /// (repeatable): acme-mongodb-qa=read for every tool there that only reads, or
+        /// acme-mongodb-qa=only:find,count for those alone. With --production or --not-production.
+        #[arg(long = "mcp", value_name = "MCP=TOOLS")]
+        mcp: Vec<String>,
+    },
+    /// [experimental] Say what a token made before is for, so it can use the team's other tools: for production, or not.
+    /// It stays so for good.
+    Mark {
+        /// The token's name.
+        name: String,
+        #[command(flatten)]
+        app: AppKeyArgs,
+    },
+    /// [experimental] A new secret for an app key, printed once: what it may use stays. The old one stops in 7 days.
+    Replace {
+        /// The app key's name.
+        name: String,
+        /// The old secret stops now, as for one that got out.
+        #[arg(long)]
+        at_once: bool,
+        /// When the new one ends: 90d, 1y or never. Without it, the key ends when it did before.
+        #[arg(long, value_name = "TIME")]
+        ends: Option<String>,
     },
     /// [experimental] What a customer key sees: what it reads and opens, its sources, what it reads from bases it
     /// can't open, what is left out (counted, never named), whether it is paused.
@@ -617,6 +653,27 @@ enum TokenCmd {
     },
     /// Revoke a token: a server running on this folder refuses it from its next request.
     Revoke { name: String },
+}
+
+/// What an app key is for: a program's key to the team's other tools (`lorefile serve --team-tools`). (`token mark` takes
+/// these too, so an argument of `token add` alone is named where that one is, never here.)
+#[derive(clap::Args)]
+struct AppKeyArgs {
+    /// [experimental] An app key, for a program in production: of the team's other tools it reaches only MCPs marked production.
+    #[arg(long, conflicts_with = "not_production")]
+    production: bool,
+    /// [experimental] An app key, for a program outside production: it reaches only MCPs marked not production.
+    #[arg(long)]
+    not_production: bool,
+    /// [experimental] What an app key is for, in words: "The orders app, in QA".
+    #[arg(long = "for", value_name = "WORDS")]
+    about: Option<String>,
+    /// [experimental] Who looks after an app key, one of the people of `lorefile team`. Without it, the owner.
+    #[arg(long, value_name = "PERSON")]
+    holder: Option<String>,
+    /// [experimental] When an app key ends: 90d (the default), 1y, or never.
+    #[arg(long, value_name = "TIME")]
+    ends: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1454,6 +1511,10 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
             );
         }
     }
+    // the same for the team's other tools: whoever reaches a server without a login is its owner
+    if let Cmd::Serve { team_tools: true, no_auth, .. } = &cli.cmd {
+        team_tools_ready(*no_auth)?;
+    }
     let is_server = matches!(cli.cmd, Cmd::Serve { .. } | Cmd::Mcp { .. });
     if !is_server && !dir.exists() {
         bail!("folder not found: {}", dir.display());
@@ -1511,6 +1572,10 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
             max_upload_mb,
             // lane D: host
             no_usage,
+            #[cfg(feature = "team-tools")]
+            team_tools,
+            #[cfg(feature = "team-tools")]
+            team_tools_allow,
             ..
         } => {
             let events = host_events(&reg.root, events_log, events_private, events_webhook, events_webhook_file, events_secret_file)?;
@@ -1546,6 +1611,8 @@ pub fn main(args: Vec<std::ffi::OsString>) -> Result<()> {
                 uploads: serve::Uploads::of_mb(max_upload_mb).map_err(|e| anyhow::anyhow!("--max-upload-mb: {}", e))?,
                 // lane D: host
                 usage: !no_usage,
+                #[cfg(feature = "team-tools")]
+                team_tools: team_tools.then(|| team_tools_allow.iter().fold(crate::TeamTools::new(), |t, a| t.allow(a))),
                 ..serve::Setup::new(reg, edit, login)
             };
             return serve::run(setup, &host, port, None, events_said);
@@ -3054,6 +3121,9 @@ fn team_cmd(op: &TeamCmd, dir: &Path, json_out: bool) -> Result<()> {
         }
         TeamCmd::Remove { name } => {
             let p = crate::team::remove_by(dir, name, crate::team::BY_CLI).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            // what they could use of the team's other tools is nobody's now
+            #[cfg(feature = "team-tools")]
+            crate::team_tools::keys::forget(dir, crate::team::BY_CLI, &p.name, |to| matches!(to, crate::team_tools::access::To::Person(id) if *id == p.id));
             if json_out {
                 print_json(&json!({ "removed": p.name }));
             } else {
@@ -3261,7 +3331,7 @@ fn workspace_make(to: &Path, from: &Path, json_out: bool) -> Result<()> {
 /// What a direct token with no list of spaces may do, said where one is made.
 const DIRECT_IS_OWNER: &str = "It acts as the workspace's owner: on a server with --allow-edit it makes spaces, marks them internal, and is told who opens each. Give it --space to keep it to some.";
 
-/// `lorefile token add | list | revoke` (#43, experimental).
+/// `lorefile token add | list | mark | replace | revoke` (#43, experimental).
 fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
     if let Some(s) = tokens::why_new(dir) {
         eprintln!("note  {}", s);
@@ -3319,6 +3389,11 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                 println!("{}", l);
             }
         }
+        TokenCmd::Add { name, level, acts_as, private, tools, space, app, mcp, .. } if app.given() || !mcp.is_empty() => {
+            return app_key_cmd(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space, app, mcp, json_out);
+        }
+        TokenCmd::Mark { name, app } => return mark_cmd(dir, name, app, json_out),
+        TokenCmd::Replace { name, at_once, ends } => return replace_cmd(dir, name, *at_once, ends.as_deref(), json_out),
         TokenCmd::Add { name, level, acts_as, private, tools, space, .. } => {
             let token = tokens::add_in(dir, name, *level, *private, acts_as.as_deref(), tools.as_ref(), space).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             // the spaces as the file keeps them: each resolved to the folder's id
@@ -3361,7 +3436,11 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
                     match t.kind {
                         Some("customer") => format!("{} (customer key)", t.name),
                         Some("makes_keys") => format!("{} (makes keys)", t.name),
-                        _ => t.person.as_ref().map(|p| format!("{} (for {})", t.name, p)).unwrap_or_else(|| t.name.clone()),
+                        _ => match (&t.person, t.production) {
+                            (Some(p), _) => format!("{} (for {})", t.name, p),
+                            (None, Some(p)) => format!("{} (app key, {}, {})", t.name, if p { "production" } else { "not production" }, if t.ended { "ended".into() } else { t.ends.as_deref().map(|e| format!("ends {}", token_day(Some(e), false))).unwrap_or_else(|| "no end".into()) }),
+                            (None, None) => t.name.clone(),
+                        },
                     },
                     t.level.words().to_string(),
                     if t.private { "on" } else { "off" }.to_string(),
@@ -3384,9 +3463,16 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
             }
         }
         TokenCmd::Revoke { name } => {
+            #[cfg(feature = "team-tools")]
+            let id = crate::team_tools::keys::all(dir).into_iter().find(|r| &r.name == name).map(|r| r.id);
             // a customer key or a key-making key revoked here is a line in the team's log and an event, as one made here is
             let gone = tokens::revoke_said(dir, name).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             crate::keys::told_gone(dir, "the owner via CLI", name, &gone);
+            // what it could use of the team's other tools is nobody's now
+            #[cfg(feature = "team-tools")]
+            if let Some(id) = id {
+                crate::team_tools::keys::forget(dir, "the owner via CLI", name, |to| matches!(to, crate::team_tools::access::To::Key(k) if *k == id));
+            }
             if json_out {
                 print_json(&json!({ "revoked": name }));
             } else {
@@ -3395,6 +3481,136 @@ fn token_cmd(op: &TokenCmd, dir: &Path, json_out: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+impl AppKeyArgs {
+    fn given(&self) -> bool {
+        self.production || self.not_production || self.about.is_some() || self.holder.is_some() || self.ends.is_some()
+    }
+
+    /// What the key is for, the owner's word on it read whole before anything is made.
+    #[cfg(feature = "team-tools")]
+    fn read(&self, dir: &Path) -> Result<tokens::AppKey> {
+        if !self.production && !self.not_production {
+            bail!("say whether this key is for production: --production, or --not-production. It stays so for good");
+        }
+        let holder = match self.holder.as_deref().map(str::trim) {
+            None => None,
+            Some(n) => Some(crate::team::Live::open(dir).named(n).ok_or_else(|| anyhow::anyhow!("nobody named {} is on the team. Add them first (lorefile team add), or leave --holder out: then it is the owner", n))?),
+        };
+        let ends = tokens::ends_in(self.ends.as_deref().unwrap_or("90d")).map_err(|e| anyhow::anyhow!("--ends: {}", e))?;
+        Ok(tokens::AppKey { about: self.about.clone(), production: self.production, holder, ends })
+    }
+}
+
+/// `lorefile serve --team-tools`, refused before anything is written when it can't be.
+#[cfg(feature = "team-tools")]
+fn team_tools_ready(no_auth: bool) -> Result<()> {
+    if no_auth {
+        bail!("{}", crate::team_tools::NEEDS_SIGN_IN);
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "team-tools"))]
+fn team_tools_ready(_no_auth: bool) -> Result<()> {
+    bail!("{}", NO_TEAM_TOOLS);
+}
+
+#[cfg(not(feature = "team-tools"))]
+const NO_TEAM_TOOLS: &str = "this build has no team tools. A build with the `team-tools` Cargo feature has them, as every release does";
+
+/// Whose change it is, in the team tools' log.
+#[cfg(feature = "team-tools")]
+const OWNER_BY_CLI: &str = "the owner via CLI";
+
+/// `lorefile token add <name> --not-production … --mcp acme-mongodb-qa=only:find`: an app key, and what it may use.
+#[cfg(feature = "team-tools")]
+#[allow(clippy::too_many_arguments)] // `token add`'s own flags, one each
+fn app_key_cmd(dir: &Path, name: &str, level: tokens::Level, private: bool, acts_as: Option<&str>, tools: Option<&mcp::ToolSet>, spaces: &[String], app: &AppKeyArgs, mcp: &[String], json_out: bool) -> Result<()> {
+    use crate::team_tools::{access::Gives, keys};
+    let is = app.read(dir)?;
+    let uses = mcp
+        .iter()
+        .map(|m| {
+            let (mcp, gives) = m.split_once('=').ok_or_else(|| anyhow::anyhow!("--mcp takes an MCP and what of it, like acme-mongodb-qa=only:find, not `{}`", m))?;
+            Ok((mcp.trim().to_string(), Gives::typed(gives).map_err(|e| anyhow::anyhow!("--mcp {}: {}", m, e))?))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let new = keys::NewKey { name, level, private, acts_as, tools, spaces, is: &is, uses: &uses };
+    let token = keys::at_rest(dir, |t| keys::make(t, dir, &keys::here, OWNER_BY_CLI, &new)).map_err(|(_, e)| anyhow::anyhow!(e))?;
+    let row = tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| t.name == name));
+    let spaces = row.as_ref().and_then(|t| t.spaces.clone());
+    if json_out {
+        let mut j = json!(row);
+        j["token"] = json!(token);
+        j["mcp"] = uses.iter().map(|(m, g)| (m.clone(), g.json())).collect::<serde_json::Map<_, _>>().into();
+        print_json(&j);
+        return Ok(());
+    }
+    println!("Made the app key {}: {} · {} · reads {}", name, keys::words(&is), level.words(), spaces.map(|s| s.join(", ")).unwrap_or_else(|| "every space".into()));
+    for (m, g) in &uses {
+        println!("  On {}: {}", m, match g { Gives::Only(names) => names.join(", "), _ => "every tool that only reads, but for those that take an address".into() });
+    }
+    println!();
+    println!("  {}", token);
+    println!();
+    println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
+    println!("The program sends it to the server's /mcp as  Authorization: Bearer {}…", tokens::PREFIX);
+    println!("A server already running on this folder takes it from its next request.");
+    Ok(())
+}
+
+#[cfg(feature = "team-tools")]
+fn mark_cmd(dir: &Path, name: &str, app: &AppKeyArgs, json_out: bool) -> Result<()> {
+    use crate::team_tools::keys;
+    let is = app.read(dir)?;
+    keys::at_rest(dir, |t| keys::say(t, dir, &keys::here, OWNER_BY_CLI, name, &is)).map_err(|(_, e)| anyhow::anyhow!(e))?;
+    if json_out {
+        print_json(&json!(tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| t.name == name))));
+    } else {
+        println!("{} is an app key now: {}. It uses none of the team's other tools until the owner gives it some.", name, keys::words(&is));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "team-tools")]
+fn replace_cmd(dir: &Path, name: &str, at_once: bool, ends: Option<&str>, json_out: bool) -> Result<()> {
+    use crate::team_tools::keys;
+    let ends = ends.map(tokens::ends_in).transpose().map_err(|e| anyhow::anyhow!("--ends: {}", e))?;
+    let older = keys::before(dir, name);
+    let token = keys::at_rest(dir, |t| keys::replace(t, dir, &keys::here, OWNER_BY_CLI, name, at_once, ends)).map_err(|(_, e)| anyhow::anyhow!(e))?;
+    if json_out {
+        let mut j = json!(tokens::list(dir).ok().and_then(|l| l.into_iter().find(|t| t.name == name)));
+        j["token"] = json!(token);
+        print_json(&j);
+        return Ok(());
+    }
+    println!("A new secret for {}. The old one {}.", name, if at_once { "stopped now" } else { "stops in 7 days" });
+    if let Some(until) = older {
+        println!("The one from before that, which still worked until {}, stopped now too.", token_day(Some(&until), false));
+    }
+    println!();
+    println!("  {}", token);
+    println!();
+    println!("Shown once: Lorefile keeps only its hash, in {}.", tokens::file_of(dir).display());
+    Ok(())
+}
+
+#[cfg(not(feature = "team-tools"))]
+#[allow(clippy::too_many_arguments)] // as the one that makes it
+fn app_key_cmd(_: &Path, _: &str, _: tokens::Level, _: bool, _: Option<&str>, _: Option<&mcp::ToolSet>, _: &[String], _: &AppKeyArgs, _: &[String], _: bool) -> Result<()> {
+    bail!("{}", NO_TEAM_TOOLS);
+}
+
+#[cfg(not(feature = "team-tools"))]
+fn mark_cmd(_: &Path, _: &str, _: &AppKeyArgs, _: bool) -> Result<()> {
+    bail!("{}", NO_TEAM_TOOLS);
+}
+
+#[cfg(not(feature = "team-tools"))]
+fn replace_cmd(_: &Path, _: &str, _: bool, _: Option<&str>, _: bool) -> Result<()> {
+    bail!("{}", NO_TEAM_TOOLS);
 }
 
 /// `lorefile mcp --as`: a caller's name, as "Acts as" takes it (#42). Empty is refused here: a
@@ -3752,6 +3968,13 @@ fn own_copy(target: &Path, from: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every argument names only others that its own command has: one that doesn't stops a debug build where the command is
+    /// used (`token mark`, before 0.4.39 was out).
+    #[test]
+    fn every_command_fits_together() {
+        Cli::command().debug_assert();
+    }
 
     /// #54, the second review's item 6: `--token-stdin` reads a token from a pipe only. A terminal
     /// is refused before anything is read (it would show the token as it is typed), and the refusal

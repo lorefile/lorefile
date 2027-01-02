@@ -117,8 +117,8 @@ Three levels:
    made without `--private`) has every change it
    sends wait for a person on a space that keeps private definitions.
 11. **The library does less than the program, on purpose.** The `lorefile`
-   crate's Rust API (since 0.4.1) never runs an action, in any release, and
-   reads no credential but the sign-in of a server it starts (below), and a
+   crate's Rust API (since 0.4.1) never runs an action, in any release. By
+   default it reads no credential but the sign-in of a server it starts (below), and a
    token an app passes to one `Space::push` or `Space::pull` (0.4.8, the
    `git-builtin` feature) or `Space::sync` (0.4.8), used for that call, held in memory, written
    nowhere and never printed; `Tokens` and `Team` (0.4.10) read and write that same sign-in's
@@ -130,7 +130,16 @@ Three levels:
    (0.4.11, #115, experimental) reads no key at all: the app lends it a
    short-lived Google access token when it needs one, and Lorefile keeps that
    token in memory only, sends it to Cloud Storage only (or to a stand-in on
-   this computer, never elsewhere), and never writes, logs or shows it. `Space::function` and `ServeOptions::function` (0.4.11,
+   this computer, never elsewhere), and never writes, logs or shows it. A
+   second exception (0.4.39, the `team-tools` feature, experimental): a server
+   started with `ServeOptions::team_tools`, and only such a one, keeps the
+   keys its owner gives it for other MCPs, locked, under `.lorefile/` or where
+   the app says, reads `LOREFILE_LOCK_KEY` and `LOREFILE_MCP_…` from the
+   environment, sends each key to the address it was given for and nowhere
+   else (a client ID's secret: to the sign-in address the owner said yes to),
+   and calls that address only when somebody the owner gave the tool to
+   uses it, or when the owner looks at its tools. It never writes, logs or
+   shows a key. `Space::function` and `ServeOptions::function` (0.4.11,
    #114) give a guardrail a function of the app's own, called by
    `app("name", …)`: Lorefile passes it the values the rule gives and reads
    back one value. It runs in the app's process, on a thread of its own;
@@ -160,7 +169,7 @@ Three levels:
    - `lorefile::Host` (0.4.11, #117, experimental) answers requests for many
      spaces in one process. Each space runs exactly as a `Server` started on
      it with the same options would: the same sign-in, the same writes, the
-     same bucket key. A host holds no credential of its own, runs no action,
+     same bucket key. A host holds no credential such a `Server` would not, runs no action,
      and writes nothing a `Server` would not. Its spaces, and a space kept
      in a bucket, see no space beside them: a rule's `defined()`,
      `accepted()` and `uses:` read nothing beside their folder. The spaces
@@ -354,8 +363,9 @@ Three levels:
    the list 0.4.1 shipped, and a test fails if a later 0.4.x list loses or
    changes one of its lines. A server the library starts keeps its sign-in
    (the login token, the agent token, OAuth grants, named tokens, the people of a team) under
-   `.lorefile/`, and reads no credential of any other system and nothing from
-   the environment; with `ServeOptions::bucket` (0.4.10) it reads the bucket's
+   `.lorefile/`, and by default reads no credential of any other system and
+   nothing from the environment; with `ServeOptions::team_tools` (0.4.39) it
+   does what rule 11 says of it above; with `ServeOptions::bucket` (0.4.10) it reads the bucket's
    key, `GOOGLE_APPLICATION_CREDENTIALS` and `STORAGE_EMULATOR_HOST`, and that
    sign-in's files, without the login and agent tokens, are kept in the bucket
    too. One of those files that git holds, could
@@ -491,6 +501,10 @@ CLI          query, tables, instances, neighbors, path, trust, examples,
              `team add --space` and `--every-space`, `team access`,
              `workspace make`, and `space list`, `rename`, `archive`,
              `restore` and `delete` (0.4.27);
+             `serve --team-tools` and `--team-tools-allow`, `token add`'s
+             `--for`, `--production`, `--not-production`, `--holder`,
+             `--ends` and `--mcp`, `token mark` and `token replace`
+             (0.4.39);
              `serve --bucket` on a folder of spaces, and how a workspace
              is laid out in the bucket (`spaces/<number>/`, `spaces.json`)
              (0.4.27);
@@ -503,7 +517,8 @@ Events       the events for a host (0.4.5): their `kind` words
              `check_passed`, `space_changed`, `token_used`,
              `events_dropped`, `branch_saved` since 0.4.20, and
              `access_changed`, `space_archived`, `space_restored`,
-             `space_deleted` and `structure_published` since 0.4.27), their
+             `space_deleted` and `structure_published` since 0.4.27, and
+             `team_tool_called` and `team_tools_changed` since 0.4.39), their
              fields and the actor's `via` words,
              when each is sent, what stays out without private detail, the
              `events.jsonl` line, the webhook's POST and its
@@ -697,8 +712,36 @@ keys         (specs/2026-12-19-client-data-with-context.md): `lorefile
              ten read tools at most; it is never made for an internal space
              or one that builds on one; a key-making key is made and
              revoked by the owner alone, never by a bearer, and reads who
-             made only the keys it made (0.4.31); and Lorefile
-             never reads a warehouse row or holds a warehouse login.
+             made only the keys it made (0.4.31); and a customer
+             key never reaches a warehouse row or a warehouse login, team
+             tools on or off.
+Team tools  (0.4.39) other MCPs through this server
+             (specs/2027-01-01-team-tools-open-source.md, its step 1): the
+             tools `find_tool` and `read_with_tool` and their answers, the
+             page's Tools, its `/api/team-tools` routes and their answers,
+             `team_tools` on a token and a connection
+             (`/api/tokens/<name>/team_tools`,
+             `/api/oauth/connections/<id>/team_tools`), the settings
+             `LOREFILE_LOCK_KEY`, `LOREFILE_LOCK_KEY_FILE` and
+             `LOREFILE_MCP_…`, `.lorefile/team-tools.json`,
+             `team-tools-log/` and `lock.key` and their layout (in a
+             bucket too), `tokens.json` version 5, the lines on the log, the
+             limits' numbers (60 calls a minute for an app key, 20 refused
+             calls; at once 4 calls to one MCP, over everybody, and 16 in
+             all, 8 in an app that runs Lorefile inside it; 20 MCPs, 2 MB,
+             45 seconds; a look at each MCP's tools once a minute; the log's
+             90 days), the sentence a merge's
+             card adds for the owner, `ServeOptions::team_tools` with
+             `TeamTools`, `TeamToolsLists`, `TeamToolsLock`, `TeamToolsLog`,
+             `TeamToolsLimits`, `TeamToolsRecord`, `TeamToolsCaller`,
+             `TeamToolsWho` and `TeamToolsGives`,
+             `HostCaller::team_tools`, `Event::TeamToolCalled`,
+             `Event::TeamToolsChanged`, and the refusal sentences.
+             What stays: it is off unless the server is started with it;
+             nothing set means nothing allowed, for the owner too; the agent
+             token, a customer key and a key-making key never reach it; a
+             key is never in a space's files, git, an export, a log or an
+             answer; and an MCP without a mark counts as production.
 Changing    (0.4.27) changing a workspace's spaces on your branch
 spaces      (specs/2026-12-18-changing-spaces-on-your-branch.md): a new
              space, a move, a merge and a split on a person's branch, the

@@ -53,10 +53,10 @@ fn mcp(port: u16, method: &str, bearer: Option<&str>, sid: Option<&str>, extra: 
     s.write_all(format!("{}\r\n{}", req, text).as_bytes()).unwrap();
     let mut raw = Vec::new();
     let _ = s.read_to_end(&mut raw);
-    let raw = String::from_utf8_lossy(&raw).into_owned();
-    let (head, rest) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-    let (sent, head) = (head.to_string(), head.to_ascii_lowercase());
-    let text = if head.contains("transfer-encoding: chunked") { dechunk(rest) } else { rest.to_string() };
+    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+    let (sent, rest) = (String::from_utf8_lossy(&raw[..at]).into_owned(), raw.get(at + 4..).unwrap_or_default());
+    let head = sent.to_ascii_lowercase();
+    let text = String::from_utf8_lossy(&if head.contains("transfer-encoding: chunked") { dechunk(rest) } else { rest.to_vec() }).into_owned();
     Said { status: head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), body: serde_json::from_str(&text).unwrap_or(Json::String(text)), head, sent }
 }
 

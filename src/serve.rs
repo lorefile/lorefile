@@ -40,11 +40,46 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 // changing a workspace's spaces on a branch: its routes and who sees a space on a branch
 #[path = "serve_structure.rs"]
 mod structure_routes;
+#[cfg(feature = "team-tools")]
+#[path = "serve_team_tools.rs"]
+pub(crate) mod team_tools_routes;
+#[cfg(not(feature = "team-tools"))]
+#[path = "serve_team_tools_off.rs"]
+mod team_tools_routes;
 
 /// An answer, whole in memory.
 type Resp = Response<std::io::Cursor<Vec<u8>>>;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
+
+/// The page a server serves. What only one with `--team-tools` has (the Tools page and its lines elsewhere) is in
+/// `ui/index.html` between two marks; without the flag all of it is cut out here, so that page is the one it was before.
+fn page_html(team_tools: bool) -> &'static str {
+    static WITH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static WITHOUT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if team_tools { WITH.get_or_init(|| marked(INDEX_HTML, true)) } else { WITHOUT.get_or_init(|| marked(INDEX_HTML, false)) }
+}
+
+const MARK_FROM: &str = "/*tt<*/";
+const MARK_TO: &str = "/*>tt*/";
+
+/// `page` with what is between the marks (`keep`), or without it; the marks themselves are never served. A mark alone on
+/// its line takes the line with it.
+fn marked(page: &str, keep: bool) -> String {
+    let mut out = String::with_capacity(page.len());
+    let mut rest = page;
+    while let Some((before, after)) = rest.split_once(MARK_FROM) {
+        out.push_str(before);
+        let (inside, after) = after.split_once(MARK_TO).unwrap_or((after, ""));
+        let whole_lines = out.is_empty() || out.ends_with('\n');
+        if keep {
+            out.push_str(inside);
+        }
+        rest = after.strip_prefix('\n').filter(|_| whole_lines).unwrap_or(after);
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A space taken for writing: one writer per space at a time (see `spaces::Slot`).
 type State<'a> = Writer<'a>;
@@ -393,6 +428,9 @@ struct HostMe {
     spaces: Option<Vec<String>>,
     /// Which spaces they open, and as what, as the app passed it (`HostCaller::access`); `None`: every space.
     access: Option<Access>,
+    /// Who they are to the team's other tools, as the app says; None: nobody.
+    #[cfg(feature = "team-tools")]
+    team_tools: Option<crate::TeamToolsCaller>,
 }
 
 /// What a person the app signed in has for an id (#113), where one of the people's (#108) is `u…`: their
@@ -403,7 +441,7 @@ const HOST_ID: &str = "host:";
 impl HostMe {
     fn of(g: &HostGrant) -> HostMe {
         let draft = crate::branch::host_draft_id(&g.name, &g.verified_by);
-        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone(), access: g.access.clone() }
+        HostMe { person: Person { id: format!("{}{}", HOST_ID, draft), name: g.name.clone() }, draft, level: g.level, spaces: g.spaces.clone(), access: g.access.clone(), #[cfg(feature = "team-tools")] team_tools: g.team_tools.clone() }
     }
 }
 
@@ -491,7 +529,7 @@ fn caller_reach(who: &Caller, ctx: &Ctx) -> Reach {
         Caller::Connection(g) => {
             let level = if !g.can_propose() {
                 tokens::Level::Read
-            } else if g.direct {
+            } else if g.direct && !team_tools_routes::suggests_only(who, ctx) {
                 tokens::Level::Direct
             } else {
                 tokens::Level::Propose
@@ -515,7 +553,7 @@ enum HostSaid {
     Unasked,
     /// Not asked (no hook, or a request the hook isn't asked about), or it answered `None`.
     Nobody,
-    Caller(HostGrant),
+    Caller(Box<HostGrant>),
     /// It answered with something the server can't take: the request is refused with these words.
     Refused(String),
 }
@@ -544,7 +582,7 @@ fn ask_host(req: &mut Asked, ctx: &Ctx) {
     };
     req.host = match said {
         None => HostSaid::Nobody,
-        Some(Ok(g)) => HostSaid::Caller(g),
+        Some(Ok(g)) => HostSaid::Caller(Box::new(g)),
         Some(Err(why)) => HostSaid::Refused(why),
     };
 }
@@ -991,7 +1029,7 @@ fn inside_key(label: &str, href: &str, taken: &mut Vec<(String, String)>) -> Str
 /// `\u003c`, `\u003e` and `\u0026`, so nothing in a label or an address can end the block. Each link
 /// is checked again here, whoever made it. A link that opens inside the page carries the name the
 /// page's address calls it by (`"inside": "billing"`, #136); one that doesn't is written as in 0.4.11.
-pub fn menu_page(links: &[MenuLink], items: &[PageItem]) -> Result<Option<String>, String> {
+pub fn menu_page(links: &[MenuLink], items: &[PageItem], team_tools: bool) -> Result<Option<String>, String> {
     if links.is_empty() && items.is_empty() {
         return Ok(None);
     }
@@ -1028,7 +1066,7 @@ pub fn menu_page(links: &[MenuLink], items: &[PageItem]) -> Result<Option<String
         menu["items"] = Json::Object(by_name);
     }
     let text = serde_json::to_string(&menu).map_err(|e| e.to_string())?.replace('<', "\\u003c").replace('>', "\\u003e").replace('&', "\\u0026").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
-    Ok(Some(INDEX_HTML.replacen("</head>", &format!("<script type=\"application/json\" id=\"lf-menu\">{}</script>\n</head>", text), 1)))
+    Ok(Some(page_html(team_tools).replacen("</head>", &format!("<script type=\"application/json\" id=\"lf-menu\">{}</script>\n</head>", text), 1)))
 }
 
 /// Whether the page shows a page of the app's inside itself (#136): then its frames may show this site
@@ -4022,6 +4060,7 @@ impl Opened {
         let (reg, ctx, _) = prepare(setup, None, cookie_end).map_err(|e| format!("{:#}", e))?;
         let (reg, ctx) = (Arc::new(Mutex::new(reg)), Arc::new(ctx));
         usage_timer(&ctx, &reg);
+        team_tools_routes::log_timer(&ctx, &reg);
         Ok(Opened { reg, ctx })
     }
 
@@ -4196,6 +4235,9 @@ pub struct Setup {
     pub host_space: Option<String>,
     /// What AIs read (0.4.23): whether this server counts it, on unless `--no-usage` / `ServeOptions::usage(false)`.
     pub usage: bool,
+    /// The team's other tools through this server (`--team-tools`, `ServeOptions::team_tools`); none: there are none.
+    #[cfg(feature = "team-tools")]
+    pub team_tools: Option<crate::TeamTools>,
 }
 
 impl Setup {
@@ -4224,6 +4266,8 @@ impl Setup {
             // lane D: host
             host_space: None,
             usage: true,
+            #[cfg(feature = "team-tools")]
+            team_tools: None,
         }
     }
 }
@@ -4245,6 +4289,7 @@ fn start_quiet(setup: Setup, host: &str, port: u16, quiet: Duration) -> Result<R
     let reg = Arc::new(Mutex::new(reg));
     let ctx = Arc::new(ctx);
     usage_timer(&ctx, &reg);
+    team_tools_routes::log_timer(&ctx, &reg);
     let server = Arc::new(server);
     let draining = Arc::new(Draining { stopping: Mutex::new(None), busy: Mutex::new(0), quiet });
     let accept = {
@@ -4281,6 +4326,8 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         // lane D: host
         host_space,
         usage,
+        #[cfg(feature = "team-tools")]
+        team_tools,
     } = setup;
     let login = &login;
     let flags = &flags;
@@ -4313,6 +4360,18 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
     if let Some(host) = bound.filter(|h| !matches!(*h, "0.0.0.0" | "::" | "[::]")) {
         hosts.extend(allowed_host(host).ok());
     }
+    // the team's other tools: refused here when nobody signs in, before anything is served
+    #[cfg(feature = "team-tools")]
+    let team_tools = {
+        let own = hosts.iter().cloned().chain(flags.public_url.as_deref().and_then(|u| u.split("://").nth(1)).map(|h| h.split('/').next().unwrap_or(h).to_string())).collect();
+        // `--host` and its port: what a call must never come back to
+        let port = bound.and(cookie_end.parse().ok());
+        team_tools.map(|set| team_tools_routes::On::new(set, &reg.root, login.token.is_some(), home.is_some(), own, port, host_space.as_deref())).transpose().map_err(|e| anyhow::anyhow!(e))?
+    };
+    #[cfg(feature = "team-tools")]
+    let tools_page = team_tools.is_some();
+    #[cfg(not(feature = "team-tools"))]
+    let tools_page = false;
     let page_key = Mutex::new(login.token.as_deref().map(|t| page_cookie(t, &read_sign_out(&reg.root))));
     // a request that finds a space's files changed wakes the notification streams (#61)
     let changes = Arc::new(Changes::default());
@@ -4359,7 +4418,7 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         home,
         token_told: Mutex::new(HashMap::new()),
         // lane A: page
-        page: menu_page(&menu, &items).map_err(|e| anyhow::anyhow!(e))?,
+        page: menu_page(&menu, &items, tools_page).map_err(|e| anyhow::anyhow!(e))?,
         page_frames: page_frames(&menu, &items),
         // lane B: rule functions
         functions,
@@ -4370,6 +4429,8 @@ fn prepare(setup: Setup, bound: Option<&str>, cookie_end: String) -> Result<(Reg
         // lane D: host
         host_space,
         usage: usage.then(|| Arc::new(crate::usage::Book::new())),
+        #[cfg(feature = "team-tools")]
+        team_tools,
     };
     Ok((reg, ctx, facts))
 }
@@ -4491,6 +4552,9 @@ pub fn run(setup: Setup, host: &str, port: u16, open: Option<String>, events_sai
             t => format!("{}: ", t.words()),
         };
         eprintln!("Tools   {}{} (--tools)", lead, names.join(", "));
+    }
+    for (i, l) in team_tools_routes::start_lines(&running.ctx).iter().enumerate() {
+        eprintln!("{}{}", if i == 0 { "MCPs    " } else { "        " }, l);
     }
     match (&running.ctx.oauth, &running.ctx.oauth_off) {
         (Some(o), _) => {
@@ -4619,6 +4683,9 @@ struct Ctx {
     /// What AIs read (0.4.23): each space's counts, kept in memory and written now and then; `None` with
     /// `--no-usage`.
     usage: Option<Arc<crate::usage::Book>>,
+    /// The team's other tools (`--team-tools`); none: no page, no tool and no key of theirs.
+    #[cfg(feature = "team-tools")]
+    team_tools: Option<team_tools_routes::On>,
 }
 
 /// What AIs read (0.4.23): once a minute, the counts that waited 10 minutes are written (a bucket gets them with one
@@ -4943,6 +5010,9 @@ pub struct HostGrant {
     pub spaces: Option<Vec<String>>,
     /// Which spaces its person opens, and as what (`HostCaller::access`, access per space); `None`: every space.
     pub access: Option<Access>,
+    /// Who it is to the team's other tools, as the app says; None: nobody.
+    #[cfg(feature = "team-tools")]
+    pub team_tools: Option<crate::TeamToolsCaller>,
 }
 
 impl HostGrant {
@@ -5041,7 +5111,7 @@ fn reply_response(r: oauth::Reply) -> Resp {
 /// header: any bearer is refused). With `--no-auth` they are listed as not used.
 /// "Connect my AI" (#108): `POST /api/tokens` with `{"app": "Claude", "level": "propose"}`, by one of the
 /// people for an app of their own; the token is in the answer, once. Each sees and revokes their own.
-fn tokens_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
+fn tokens_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path: &str, body: &Json) -> Resp {
     let answer = |ok: bool| {
         let mut j = ctx.tokens.json(req.me.id());
         j["used"] = json!(ctx.token.is_some());
@@ -5075,6 +5145,25 @@ fn tokens_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) 
                 Err(tokens::Fail::Io(e)) => json_response_private(500, &json!({ "error": e })),
             }
         }
+        // "May use the team's tools", a person's own AI app's switch: Off or Read
+        #[cfg(feature = "team-tools")]
+        Method::Post if path.ends_with("/team_tools") && ctx.team_tools.is_some() => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let name = path.strip_prefix("/api/tokens/").and_then(|r| r.strip_suffix("/team_tools")).map(percent_decode).unwrap_or_default();
+            let on = match team_tools_word(body) {
+                Ok(on) => on,
+                Err(no) => return no,
+            };
+            match tokens::set_team_tools(&ctx.root, &name, req.me.id(), on) {
+                Ok(()) => {
+                    ctx.changes.other();
+                    json_response_private(200, &answer(true))
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e.to_string() })),
+            }
+        }
         Method::Post if path.ends_with("/revoke") => {
             if !write_allowed(req) {
                 return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
@@ -5083,8 +5172,13 @@ fn tokens_api(req: &Asked, ctx: &Ctx, method: &Method, path: &str, body: &Json) 
             if name.is_empty() || name.contains('/') {
                 return json_response_private(400, &json!({ "error": "say which token: POST /api/tokens/<name>/revoke" }));
             }
-            match ctx.tokens.revoke(&name, req.me.id()) {
+            let id = team_tools_routes::key_id(ctx, &name);
+            // in an app the owner is one of its people too: a key of the Tools page is no person's own, and theirs to end
+            let of = if team_tools_routes::ends_key(req, ctx, &name) { None } else { req.me.id() };
+            match ctx.tokens.revoke(&name, of) {
                 Ok(gone) => {
+                    // the team's other tools it could use are nobody's now
+                    team_tools_routes::key_gone(reg, ctx, &owner_name(req, &Json::Null), &name, &id);
                     // a customer key or a key-making key revoked here is a line in the team's log and an event, as on
                     // `/api/keys`
                     crate::keys::told_gone(&ctx.root, &format!("{} via page", owner_name(req, &Json::Null)), &name, &gone);
@@ -5221,6 +5315,7 @@ fn team_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, path
                         told(&team::Changed { person: p.clone(), spaces: a.spaces().unwrap_or_default().into_iter().map(|(k, _)| k).collect(), said: format!("removed {} (was: {})", p.name, team::opens_words(&a)) });
                     }
                     ctx.team.forget(&p.id);
+                    team_tools_routes::person_gone(reg, ctx, &by(), &p);
                     // refused already, as they are gone from the team: this takes them off the list
                     if let Some(o) = &ctx.oauth {
                         let _ = o.disconnect("all", Some(&p.id));
@@ -5711,15 +5806,23 @@ struct Listed {
     people: Vec<String>,
     tokens: Vec<String>,
     connections: usize,
+    /// The team's other tools whose owner gave them to everybody at a role in it, by name.
+    mcps: Vec<String>,
 }
 
 impl Listed {
-    fn of(ctx: &Ctx, id: &str) -> Listed {
-        Listed { people: team::listing(&ctx.root, id), tokens: tokens::listing(&ctx.root, id), connections: ctx.oauth.as_ref().map(|o| o.listing(id)).unwrap_or(0) }
+    /// Err: one of the lists can't be read, so nobody can say who a space of that id would open to.
+    fn of(ctx: &Ctx, id: &str) -> Result<Listed, String> {
+        Ok(Listed { people: team::listing(&ctx.root, id)?, tokens: tokens::listing(&ctx.root, id)?, connections: ctx.oauth.as_ref().map(|o| o.listing(id)).unwrap_or(0), mcps: team_tools_routes::listing(ctx, id)? })
+    }
+
+    /// What is said then.
+    fn unread(id: &str, why: &str) -> String {
+        format!("{}. So nobody can say who a new space called {} would open to, and it was not made. Once that can be read again, make it.", why.trim_end_matches('.'), id)
     }
 
     fn count(&self) -> usize {
-        self.people.len() + self.tokens.len() + self.connections
+        self.people.len() + self.tokens.len() + self.connections + self.mcps.len()
     }
 
     fn any(&self) -> bool {
@@ -5732,7 +5835,7 @@ impl Listed {
 
     /// "2 people and 1 token"
     fn words(&self) -> String {
-        let parts: Vec<String> = [(self.people.len(), "person", "people"), (self.tokens.len(), "token", "tokens"), (self.connections, "connection", "connections")].iter().filter(|(n, _, _)| *n > 0).map(|(n, one, many)| format!("{} {}", n, if *n == 1 { one } else { many })).collect();
+        let parts: Vec<String> = [(self.people.len(), "person", "people"), (self.tokens.len(), "token", "tokens"), (self.connections, "connection", "connections"), (self.mcps.len(), "MCP", "MCPs")].iter().filter(|(n, _, _)| *n > 0).map(|(n, one, many)| format!("{} {}", n, if *n == 1 { one } else { many })).collect();
         match parts.as_slice() {
             [one] => one.clone(),
             [first @ .., last] => format!("{} and {}", first.join(", "), last),
@@ -5745,19 +5848,39 @@ impl Listed {
 /// 409 with `"ask": "listed"`, until the body says `"listed": "clear"` or `"keep"`. The owner is told who; anybody
 /// else who makes a space, how many.
 fn still_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Option<Resp> {
-    let l = Listed::of(ctx, id);
+    let l = match Listed::of(ctx, id) {
+        Ok(l) => l,
+        Err(why) => return Some(json_response_private(503, &json!({ "error": Listed::unread(id, &why) }))),
+    };
     if !l.any() {
         return None;
     }
     match str_field(body, "listed") {
+        // who keeps them gives the team's other tools to everybody who opens the new space: the owner alone may
+        "keep" if !l.mcps.is_empty() && req.me != Me::Owner => return Some(json_response_private(403, &json!({ "error": format!("Everybody who opened {} could use some of the team's other tools, and only the workspace's owner keeps that for a new space: clear them, or give the new space another name.", id) }))),
         "clear" | "keep" => return None,
         "" => {}
         other => return Some(json_response_private(400, &json!({ "error": format!("listed is clear or keep, not `{}`", other) }))),
     }
     let (said, many) = (l.words(), l.many());
-    let Listed { people, tokens, connections } = l;
-    let mut j = json!({ "error": format!("{} still list{} {}. Clear them, or keep them?", said, if many { "" } else { "s" }, id), "ask": "listed", "id": id, "listed": { "people": people.len(), "tokens": tokens.len(), "connections": connections } });
+    let Listed { people, tokens, connections, mcps } = l;
+    // a customer key reads one space, so taking it off the key's list is a revoke: said before it is done
+    let keys = tokens::customer_keys_of(&ctx.root, id);
+    let ends = match (keys.as_slice(), req.me == Me::Owner) {
+        ([], _) => String::new(),
+        ([one], true) => format!(" Clearing them revokes the customer key {}, which reads {} only.", one, id),
+        ([_], false) => format!(" Clearing them revokes a customer key, which reads {} only.", id),
+        (many, true) => format!(" Clearing them revokes the customer keys {}, which read {} only.", many.join(", "), id),
+        (many, false) => format!(" Clearing them revokes {} customer keys, which read {} only.", many.len(), id),
+    };
+    let mut j = json!({ "error": format!("{} still list{} {}. Clear them, or keep them?{}", said, if many { "" } else { "s" }, id, ends), "ask": "listed", "id": id, "listed": { "people": people.len(), "tokens": tokens.len(), "connections": connections } });
+    if !mcps.is_empty() {
+        j["listed"]["mcps"] = json!(mcps.len());
+    }
     if req.me == Me::Owner {
+        if !mcps.is_empty() {
+            j["listed"]["mcp_names"] = json!(mcps);
+        }
         j["listed"]["names"] = json!(people);
         j["listed"]["token_names"] = json!(tokens);
     }
@@ -5774,23 +5897,38 @@ fn space_maker(req: &Asked, body: &Json) -> String {
 
 /// Before a new space is made (access per space, Part 10): its id cleared from the lists that still name it, when its maker
 /// said so. A line in the log and an `access_changed` event each; how many, for the answer.
-fn clear_listed(req: &Asked, ctx: &Ctx, id: &str, body: &Json) -> Json {
+/// Err: somebody may still be on one of them, so the space isn't made.
+fn clear_listed(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, id: &str, body: &Json) -> Result<Json, String> {
     let by = space_maker(req, body);
     // event: no activity line in a space: who opens what is the workspace's, a line in its team log (team::log)
     let told = |c: &team::Changed| crate::events::emit(&ctx.root, crate::events::access_changed(&c.person.name, &format!("{} via page", by), &c.spaces, &c.said));
     let mut cleared = json!(null);
     if str_field(body, "listed") == "clear" {
-        let gone = team::drop_space(&ctx.root, id, &by).unwrap_or_default();
+        let not = |why: String| Listed::unread(id, &why);
+        let mcps = team_tools_routes::space_gone(reg, ctx, &by, id).map_err(not)?;
+        let gone = team::drop_space(&ctx.root, id, &by).map_err(|e| not(e.to_string()))?;
         for name in &gone {
             if let Some(p) = ctx.team.named(name) {
                 told(&team::Changed { person: p, spaces: vec![id.to_string()], said: format!("took {} away from {}: a new space took its id", id, name) });
             }
         }
-        let tokens = tokens::drop_space(&ctx.root, id).unwrap_or(0);
-        let connections = ctx.oauth.as_ref().and_then(|o| o.drop_space(id).ok()).unwrap_or(0);
+        let tokens::Dropped { lists: tokens, revoked } = tokens::drop_space(&ctx.root, id).map_err(|e| not(e.to_string()))?;
+        for (key, gone) in &revoked {
+            crate::keys::told_gone(&ctx.root, &by, key, gone); // event: the team's log has the line
+        }
+        let connections = ctx.oauth.as_ref().map(|o| o.drop_space(id)).transpose().map_err(not)?.unwrap_or(0);
         cleared = json!({ "people": gone.len(), "tokens": tokens, "connections": connections });
+        if mcps > 0 {
+            cleared["mcps"] = json!(mcps);
+        }
+        if !revoked.is_empty() {
+            cleared["keys_revoked"] = json!(revoked.len());
+            if req.me == Me::Owner {
+                cleared["key_names"] = json!(revoked.iter().map(|(n, _)| n).collect::<Vec<_>>());
+            }
+        }
     }
-    cleared
+    Ok(cleared)
 }
 
 /// Once a new space is made: each person added on the screen given their role in it, a line in the log and an
@@ -5819,7 +5957,7 @@ fn open_new_space(req: &Asked, ctx: &Ctx, id: &str, body: &Json, people: &[(Pers
 /// app keeps its own members screen). Each person's role here, who could be added, two hints (an area's steward
 /// who can't accept here; a policy that asks for more approvers than can accept), and this space's log lines.
 /// `POST {"name": "Priya", "role": "reader"}` gives a role here; `"role": null` takes the space away.
-fn space_people(req: &Asked, ctx: &Ctx, slot: &Slot, space_id: &str, method: &Method, body: &Json) -> Resp {
+fn space_people(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, slot: &Slot, space_id: &str, method: &Method, body: &Json) -> Resp {
     let owner = matches!(req.me, Me::Owner);
     let space_owner = matches!(req.me, Me::Person(_)) && req.here == Some(Role::Owner);
     if !owner && !space_owner {
@@ -5847,6 +5985,9 @@ fn space_people(req: &Asked, ctx: &Ctx, slot: &Slot, space_id: &str, method: &Me
         // an Editor can't raise themselves, and an Owner of one space never changes their own role there
         if req.me.person().is_some_and(|p| team::same_person(&p.name, name)) {
             return json_response_private(403, &json!({ "error": "You can't change your own role here: the workspace's owner, or another Owner of this space, can." }));
+        }
+        if let Some(why) = space_owner.then(|| team_tools_routes::not_by_a_space_owner(reg, ctx, name, space_id, role)).flatten() {
+            return json_response_private(403, &json!({ "error": why }));
         }
         match team::set_role(&ctx.root, name, space_id, role, &by, space_owner) {
             Ok(c) => {
@@ -5929,6 +6070,16 @@ fn caller_names(reg: &Mutex<Registry>, reach: &Reach) -> Vec<String> {
     }
     out.truncate(50);
     out
+}
+
+/// `{"team_tools": "read"}` or `"off"`.
+#[cfg(feature = "team-tools")]
+fn team_tools_word(body: &Json) -> Result<bool, Resp> {
+    match str_field(body, "team_tools") {
+        "read" => Ok(true),
+        "off" => Ok(false),
+        _ => Err(json_response_private(400, &json!({ "error": "send {\"team_tools\": \"read\"} or {\"team_tools\": \"off\"}" }))),
+    }
 }
 
 /// Settings › Connections: list, Disconnect (one, or `all`), and each connection's settings; and
@@ -6014,6 +6165,27 @@ fn oauth_api(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, method: &Method, pat
             }
             match o.set_writes(&id, str_field(body, "writes")) {
                 Ok(()) => {
+                    let mut j = o.connections_json(of);
+                    j["ok"] = json!(true);
+                    json_response_private(200, &j)
+                }
+                Err(e) => json_response_private(400, &json!({ "error": e })),
+            }
+        }
+        // "May use the team's tools": Off or Read, by whoever allowed it
+        #[cfg(feature = "team-tools")]
+        Method::Post if path.ends_with("/team_tools") && !list && ctx.team_tools.is_some() => {
+            if !write_allowed(req) {
+                return json_response_private(403, &json!({ "error": WRITE_REFUSED }));
+            }
+            let id = path.strip_prefix("/api/oauth/connections/").and_then(|r| r.strip_suffix("/team_tools")).map(percent_decode).unwrap_or_default();
+            let on = match team_tools_word(body) {
+                Ok(on) => on,
+                Err(no) => return no,
+            };
+            match o.set_team_tools(&id, of, on) {
+                Ok(()) => {
+                    ctx.changes.other();
                     let mut j = o.connections_json(of);
                     j["ok"] = json!(true);
                     json_response_private(200, &j)
@@ -6287,6 +6459,9 @@ enum Does {
     /// A change of a workspace's spaces on a branch: several saves, each of one space, that the route makes itself
     /// (`structure_routes`), so the request isn't one save.
     Steps,
+    /// It may call another server (the team's other tools): never inside a save, which runs a request again when somebody
+    /// else saved first, and holds everybody else's. What it reads and saves, it does by itself.
+    Calls,
 }
 
 /// How many decided suggestions `/api/proposals` lists, newest first, after every one that waits: the Agents screen
@@ -6344,7 +6519,7 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         }
         return resp;
     };
-    let does = does(req);
+    let does = if team_tools_routes::calls_out(req, ctx) { Does::Calls } else { does(req) };
     let space = bucket_space(req);
     // the one space a write changes, and its folder: only it (and the first space) is touched (the release's review, S5)
     let target = (does == Does::Write).then(|| write_target(req, space.as_deref(), reg, ctx)).flatten();
@@ -6395,6 +6570,11 @@ fn kept_answer(req: &mut Asked, first: Door, reg: &Mutex<Registry>, ctx: &Ctx) -
         // every space's news in first; each of its saves brings in what came since
         Does::Steps => {
             home.read_in(None, &told, |_| ());
+            run(crate::bucket::Moved::default())
+        }
+        // who may come in, as the bucket has it now; then outside its gate
+        Does::Calls => {
+            home.read_in_now(None, &told, |_| ());
             run(crate::bucket::Moved::default())
         }
         Does::Write => match home.write_in(target.as_deref(), &told, &mut saved) {
@@ -6745,6 +6925,7 @@ fn door(req: &Asked, ctx: &Ctx) -> Result<Door, Resp> {
                 j["review_required"] = json!(ctx.require_review);
             }
         }
+        team_tools_routes::tell_page(req, ctx, &mut j);
         // somebody the app that runs Lorefile inside it signed in (#113): no name to type, no sign-out here,
         // and what the app lets them do. Their edits wait for somebody else when they may suggest only
         if let Some(h) = req.me.host() {
@@ -6891,6 +7072,10 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     if keys_path(&path) {
         return keys_api(req, reg, ctx, who.as_ref(), &method, &path, &body);
     }
+    // the team's other tools: the owner's page of them, which says itself who may do what
+    if let Some(resp) = team_tools_routes::api(req, reg, ctx, &method, &path, &body) {
+        return resp;
+    }
     // somebody the app signed in does what the level it gave them allows (#113), and one of the people what their
     // role in this space allows (access per space)
     if let Some(no) = host_refusal(req, &body) {
@@ -6969,7 +7154,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
 
     // Settings › Connections: named agent tokens (#43), listed and revoked; the command line makes them
     if path == "/api/tokens" || path.starts_with("/api/tokens/") {
-        return tokens_api(req, ctx, &method, &path, &body);
+        return tokens_api(req, reg, ctx, &method, &path, &body);
     }
 
     // Settings › Workspace › Spaces (Part 14): each space, what builds on it, Archive and Restore, for the owner
@@ -6996,7 +7181,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // #137), else exactly as it is; a frame in it shows this site alone when it opens the app's pages
     // inside itself (#136)
     if is_page {
-        let page = ctx.page.clone().unwrap_or_else(|| INDEX_HTML.to_string());
+        let page = ctx.page.clone().unwrap_or_else(|| page_html(team_tools_routes::shown(ctx)).to_string());
         return packed(req, if ctx.page_frames { framing_page(page) } else { html_response(200, page) });
     }
 
@@ -7143,7 +7328,16 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
                         }
                     }
                     crate::advice::forget(&ctx.root, &id);
-                    cleared = clear_listed(req, ctx, &id, &body);
+                    cleared = match clear_listed(req, reg, ctx, &id, &body) {
+                        Ok(did) => did,
+                        Err(why) => {
+                            plan.give_up();
+                            if internal {
+                                crate::workspace::not_made(&ctx.root, &id);
+                            }
+                            return Err(why);
+                        }
+                    };
                     let made = plan.make_by(&by);
                     if made.is_err() && internal {
                         crate::workspace::not_made(&ctx.root, &id);
@@ -7486,7 +7680,7 @@ fn answer(req: &Asked, door: Door, reg: &Mutex<Registry>, ctx: &Ctx) -> Resp {
     // the space's own people (access per space, Part 3 and decision 9): who opens this space and as what, for the
     // workspace's owner and an Owner of this space; they change it among the people already on the team
     if path == "/api/access" {
-        return space_people(req, ctx, &slot, &space_id, &method, &body);
+        return space_people(req, reg, ctx, &slot, &space_id, &method, &body);
     }
 
     // the People screen: names from this space, plus (on the page only) names from the other spaces
@@ -8585,6 +8779,11 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
             None => return json_response(404, &json!({ "error": UNKNOWN_SESSION })),
         },
     };
+    // the team's other tools, through this server: two tools that are none of Lorefile's own
+    if let Some(resp) = team_tools_routes::called(req, reg, ctx, who, &msg) {
+        token_used(ctx, who, false);
+        return resp;
+    }
     let (can_propose, via) = match (who, &known) {
         (Caller::Owner, Some(n)) => (true, crate::mcp::named_via(n)),
         (Caller::Owner, None) => (true, crate::mcp::VIA.to_string()),
@@ -8602,6 +8801,8 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
         // a required review (#108): what any agent sends waits, the owner's own too
         _ if ctx.require_review => EditConfig { allow: false, commit: false, reviewed: true, ..ctx.edit },
         Caller::Connection(g) if !g.direct => EditConfig { allow: false, commit: false, ..ctx.edit },
+        // what it reads in another system may hold orders nobody here gave: a person accepts what it then suggests
+        who if team_tools_routes::suggests_only(who, ctx) => EditConfig { allow: false, commit: false, ..ctx.edit },
         // a named token writes only at `direct`, and only on a server with --allow-edit
         Caller::Token(g) if g.level != tokens::Level::Direct => EditConfig { allow: false, commit: false, ..ctx.edit },
         // a host's caller as a named token: it writes only at `direct`, on a server that allows edits
@@ -8684,6 +8885,9 @@ fn mcp_http(req: &Asked, reg: &Mutex<Registry>, ctx: &Ctx, space: Option<&str>, 
     };
     // what AIs read (0.4.23): a connected AI's calls are counted, and nobody else's
     let mut reply = crate::usage::counting(ctx.usage.as_ref(), || hub.handle_body(&msg));
+    if let Some(r) = reply.as_mut() {
+        team_tools_routes::add_to(reg, ctx, who, r);
+    }
     // a customer key never reads Lorefile's name (Part 3.4), its server's name included; its space's own words stay
     if customer {
         if let Some(r) = reply.as_mut() {
@@ -8814,7 +9018,10 @@ struct SpaceDesk<'c> {
 
 impl crate::mcp::SpaceHost for SpaceDesk<'_> {
     fn listed(&self, id: &str) -> Option<String> {
-        let l = Listed::of(self.ctx, id);
+        let l = match Listed::of(self.ctx, id) {
+            Ok(l) => l,
+            Err(why) => return Some(Listed::unread(id, &why)),
+        };
         l.any().then(|| format!("{} still list{} {}, so a new space of that name would open for them at once. Give it another name, or the person makes it on the page (New space), which asks what to do about them", l.words(), if l.many() { "" } else { "s" }, id))
     }
 

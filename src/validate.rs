@@ -126,13 +126,22 @@ fn skipped_notes(ont: &Ontology, layer: &crate::data::DataLayer, t: &crate::sche
     );
 }
 
-/// A file a binding names outside the space's folder and every `--data-dir` (W132): where it
-/// really is. It is never read, so W106 is not said about it as well.
-fn outside(ont: &Ontology, path: &std::path::Path) -> Option<std::path::PathBuf> {
-    match crate::sources::fence(ont.rows_root(), path) {
-        Err(crate::sources::Unfenced::Outside(real)) => Some(real),
-        _ => None,
+/// What there is to say of the file a binding names: why it is never read (W132: outside the space's folder and
+/// every `--data-dir`, or under a name that starts with a dot), in words, and whether it is there at all (W106, not
+/// said as well). A pattern or a folder DuckDB reads is there when it finds a file, and what it passes over is said.
+fn file_said(ont: &Ontology, src: &crate::schema::SourceDef, path: &std::path::Path) -> (Option<String>, bool) {
+    let f = match crate::sources::fence(ont.rows_root(), path) {
+        Ok(f) => f,
+        Err(why) => return (crate::sources::unfenced_words(&src.connection, &why), path.exists()),
+    };
+    #[cfg(feature = "duckdb")]
+    if let Some(ext) = ["csv", "parquet"].into_iter().find(|k| src.kind.eq_ignore_ascii_case(k)).filter(|_| f.pattern.is_some() || f.path.is_dir()) {
+        if let Ok(found) = crate::sources::found(ont.rows_root(), &f, ext) {
+            let written = path.strip_prefix(ont.rows_root()).unwrap_or(path).display().to_string();
+            return (found.passed_words(&src.connection, &written), !found.files.is_empty());
+        }
     }
+    (None, f.pattern.is_none())
 }
 
 /// W133: the fields an entity declares that the file or table its rows are read from here has no
@@ -284,6 +293,39 @@ fn long_descriptions(ont: &Ontology, r: &mut Report) {
     }
     for q in ont.questions.values() {
         check(&q.file, Some((crate::questions::KIND, q.name.as_str())), format!("the known question {}'s answer", q.name), &q.answer);
+    }
+}
+
+/// The marks on a field an entity has from its parent or a field set and writes again. W129: a `sensitivity:` that is
+/// none of the four words, which was never an error there. W200: a kind marks it and its parent doesn't, so the parent's
+/// rows, the kind's among them, show as little of it (`data::masked_in`, `private::hidden_columns`).
+fn repeated_marks(ont: &Ontology, r: &mut Report) {
+    for (entity, field, word) in &ont.odd_marks {
+        let Some(t) = ont.types.get(entity) else { continue };
+        let read = crate::migrate::SENSITIVITY.iter().find(|w| w.eq_ignore_ascii_case(word.trim()));
+        let what = read.map_or_else(|| format!("is not one of {}, so it does nothing", crate::migrate::SENSITIVITY.join(", ")), |w| format!("is read as `{}`: write it so", w));
+        r.warn_on("W129", &t.file, ("entity", entity), format!("`{}.{}`: `sensitivity: {}` {}", entity, field, word, what));
+    }
+    for t in ont.types.values().filter(|t| !t.file.starts_with("uses/")) {
+        for (f, p) in t.properties.iter().filter(|(f, _)| !t.inherited.contains_key(*f)).map(|(f, p)| (f, p.normalize())) {
+            let (mut mark, mut open) = ("", Vec::new());
+            for a in ont.ancestors(&t.name).iter().filter_map(|a| ont.types.get(a)) {
+                let Some(above) = a.properties.get(f).map(|x| x.normalize()) else { break };
+                // (as closed already: it was said of that one, where it says more than what is above it)
+                let now = if p.private && !above.private { "private: true" } else if p.masked() && !above.masked() { "sensitivity" } else { break };
+                if a.rows_are_kinds() || a.is_where_kind() || !a.instances.is_empty() || crate::data::read_by(a).next().is_some() {
+                    mark = now;
+                    open.push(a.name.as_str());
+                }
+            }
+            let Some(parent) = open.first() else { continue };
+            let all = and_words(&open);
+            let (said, so) = match mark {
+                "sensitivity" => (format!("sensitivity: {}", p.sensitivity.as_deref().unwrap_or("personal").trim()), format!("`{}` is masked in the rows of {} too", f, all)),
+                _ => (mark.to_string(), format!("the rows of {} leave `{}` out too, for whoever may not see what is private", all, f)),
+            };
+            r.warn_on("W200", &t.file, ("entity", &t.name), format!("`{}.{}` is `{}`, and {}'s `{}` isn't. {} is a kind of {}, so {}", t.name, f, said, parent, f, t.name, parent, so));
+        }
     }
 }
 
@@ -516,6 +558,7 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
             r.err_on(k.code, &k.file, ("entity", &k.entity), k.message.clone());
         }
     }
+    repeated_marks(ont, &mut r);
     // people: owners written as another spelling (W119), and people.yaml contradicting itself (W121)
     for (kind, item, written, main, file) in crate::people::other_spellings(ont) {
         let on: (&'static str, &str) = match kind { "entity" => ("entity", &item), "guardrail" => ("guardrail", &item), "function" => ("function", &item), crate::people::AREA_OWNER | crate::people::AREA_REVIEWER => ("area", &item), _ => ("metric", &item) };
@@ -649,9 +692,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                         r.err_on("E029", &t.file, ("entity", &t.name), format!("type `{}`'s binding names `key: {}`, which is neither one of its fields nor a column its `columns:` reads one from: name the key field, or its column", t.name, s.key.trim()));
                     }
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if let Some(real) = outside(ont, &path) {
-                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
-                        } else if !path.exists() {
+                        let (unread, there) = file_said(ont, src, &path);
+                        if let Some(why) = unread {
+                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`: {}", t.name, why));
+                        } else if !there {
                             let what = if crate::data::is_markdown(src) { "folder" } else { "file" };
                             r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: {} {} not found at {}", t.name, src.kind, what, at_words(ont, &path)));
                         } else if crate::data::is_markdown(src) && t.sample.is_none() {
@@ -686,9 +730,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                         r.err_on("E029", &t.file, ("entity", &t.name), format!("type `{}`'s sample names `key: {}`, which is neither one of its fields nor a column its `columns:` reads one from: name the key field, or its column", t.name, s.key.trim()));
                     }
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if let Some(real) = outside(ont, &path) {
-                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`'s sample: {}", t.name, crate::sources::outside_words(&src.connection, &real)));
-                        } else if !path.exists() {
+                        let (unread, there) = file_said(ont, src, &path);
+                        if let Some(why) = unread {
+                            r.warn_on("W132", &t.file, ("entity", &t.name), format!("type `{}`'s sample: {}", t.name, why));
+                        } else if !there {
                             r.warn_on("W106", &t.file, ("entity", &t.name), format!("type `{}`: sample {} file not found at {}", t.name, src.kind, at_words(ont, &path)));
                         }
                     }
@@ -773,9 +818,10 @@ fn validate_with(ont: &Ontology, private_checks_too: bool) -> Report {
                 None => r.err_on("E008", &rel.file, ("entity", &rel.from), format!("relationship `{}` uses unknown connection `{}`", rel.name, s.connection)),
                 Some(src) => {
                     if let Some(path) = local_file(ont, src, &s.table) {
-                        if let Some(real) = outside(ont, &path) {
-                            r.warn_on("W132", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {}", rel.name, crate::sources::outside_words(&src.connection, &real)));
-                        } else if !path.exists() {
+                        let (unread, there) = file_said(ont, src, &path);
+                        if let Some(why) = unread {
+                            r.warn_on("W132", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {}", rel.name, why));
+                        } else if !there {
                             r.warn_on("W106", &rel.file, ("entity", &rel.from), format!("relationship `{}`: {} file not found at {}", rel.name, src.kind, at_words(ont, &path)));
                         }
                     }
@@ -2402,7 +2448,7 @@ fn text_model(ont: &Ontology, t: &crate::schema::TypeDef, r: &mut Report, privat
     let kp = t.key_property();
     // a personal or restricted field's value is masked where rows are listed, so no warning quotes it (0.4.19 review),
     // nor names a row by it
-    let masked: Vec<String> = t.masked_fields().iter().map(|f| f.to_lowercase()).collect();
+    let masked: Vec<String> = crate::data::masked_in(ont, &t.name).iter().map(|f| f.to_lowercase()).collect();
     let is_masked = |f: &str| masked.contains(&f.to_lowercase());
     let row_name = |inst: &indexmap::IndexMap<String, serde_yaml::Value>| {
         let named = kp.as_ref().and_then(|k| inst.get(k).map(|v| (k.as_str(), v))).or_else(|| inst.get("id").map(|v| ("id", v))).or_else(|| inst.get("name").map(|v| ("name", v)));
@@ -2746,6 +2792,7 @@ pub fn fix_for(d: &Diag) -> Option<String> {
         "W179" => "Check each fact is in what the link shows. A fact you learned in an email, a call or a chat cites that (`source: {kind: gmail, ref}`), or both (`source: [{…}, {…}]`): never a link that doesn't say it. If you can't open the link, ask the user where each fact came from; never guess.".to_string(),
         "W194" => "If you wrote this description in this suggestion, shorten it. If a person wrote it, leave it as it is unless you were asked to change it, and tell the user it is long. Either way, when you change it: say what it is in a paragraph (propose_patch `set_type_description`, `set_property_description` or `set_relationship_description`, 2,000 characters at most), keep the thread or the document behind a link in it, and save what was decided as a decision (`add_decision`). Never cut a person's words short to make it fit.".to_string(),
         "W197" => "If you wrote it in this save, fix it now; if a person wrote it, tell the user first. Take the name out of the shared shape (set_type_description, or set_property_description on the shape's own field) with words true of every kind, and put what is that customer's (or brand's) own in its kinds' own descriptions (set_type_description on a kind) or a decision on them (add_decision). When the shape comes from a base, send the change with `space: <that base>`. If the word is the business's own, a brand's or a product's, leave it.".to_string(),
+        "W200" => "Nothing is shown that shouldn't be; ask the user whose values are to be closed. Every one of the parent's: mark the field there too (propose_patch `set_private {kind: field, name: <the parent>, field, on: true}`, or the parent's file with the same `sensitivity:` on it), and this warning goes. Only the kind's: leave it as it is.".to_string(),
         "W198" => "Ask the user whether each person can sign in to it as themselves. If so, set `sign_in: each_person` in the source's file, or propose_patch `set_source_info {connection, sign_in: each_person}`. If not, leave it: it is a warning, and it stays.".to_string(),
         // its own rows' table, in its description: the entity stays
         "W199" if d.message.contains("'s description says its rows are in") => format!("Connect it: propose_patch `set_source {{type: {}, connection, table}}` with the table its description names, and the source that table is on; when the source is not here yet, `add_source` first (`status: proposed` until someone confirms it). If its rows are not there, say so in the description (`set_type_description`). Only a table somebody named: if you are not sure it is that one, ask the user.", name),
@@ -2806,7 +2853,7 @@ fn binding_checks(ont: &Ontology, r: &mut Report) {
         }
         // W152: an inline row holding a personal or restricted value: everyone who opens the space
         // reads it, and exports leave it out
-        let masked = t.masked_fields();
+        let masked = if t.instances.is_empty() { Vec::new() } else { crate::data::masked_in(ont, &t.name) };
         if !masked.is_empty() {
             let held: Vec<&String> = masked.iter().filter(|f| t.instances.iter().any(|row| row.iter().any(|(k, v)| k.eq_ignore_ascii_case(f) && !v.is_null()))).collect();
             if !held.is_empty() {
@@ -3571,7 +3618,8 @@ fn said_twice(ont: &Ontology, r: &mut Report) {
             }
             if overlap {
                 let base = a.rows_of.clone().unwrap_or_default();
-                let w = if a.where_all == b.where_all { crate::ontology::Ontology::where_words(&a.where_all) } else { format!("{} or {}", crate::ontology::Ontology::where_words(&a.where_all), crate::ontology::Ontology::where_words(&b.where_all)) };
+                let (wa, wb) = (ont.where_said(a), ont.where_said(b));
+                let w = if wa == wb { wa } else { format!("{} or {}", wa, wb) };
                 twice(r, ont, "W116", &b.file, ("entity", &b.name), pair, format!("{} and {} both pick {}'s rows where {}: a row can be both.", b.name, a.name, base, w));
                 continue;
             }
@@ -3936,6 +3984,84 @@ pub(crate) fn ontology_of(files: &[(&str, &str)]) -> Ontology {
 mod tests {
     use crate::{loader, ontology::Ontology};
     use std::path::PathBuf;
+
+    /// A kind may close a field its parent leaves open: the parent's rows then show as little of it, and that is said
+    /// once, for every parent that reads rows and doesn't say so itself. Never an error: the mark was there before it held.
+    #[test]
+    fn a_kinds_mark_on_a_field_its_parent_leaves_open_is_said() {
+        const TOP: (&str, &str) = ("ontology.yaml", "name: acme\nformat: 5\nversion: 0.1.0\n");
+        const FROM: (&str, &str) = ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n");
+        let client = |mark: &str, rows: &str| format!("entity: Client\ndescription: Who buys.\nproperties:\n  id: {{ type: string, key: true, description: The id. }}\n  plan: {{ type: string, description: What they pay for. }}\n  email: {{ type: string, {}description: Where to write. }}\n{}", mark, rows);
+        let kind = |name: &str, of: &str, mark: &str| format!("entity: {}\ndescription: Some of them.\nextends: {}\nwhere: {{ plan: {} }}\nproperties:\n  email: {{ type: string, {}description: Theirs. }}\n", name, of, name.to_lowercase(), mark);
+        const ROWS: &str = "source: { connection: files, table: clients, key: id }\n";
+        let said = |files: &[(&str, &str)]| {
+            let ont = super::ontology_of(files);
+            let rep = super::validate(&ont);
+            assert!(rep.errors().is_empty(), "{:?}", rep.errors());
+            rep.diags.into_iter().filter(|d| matches!(d.code, "W200" | "W129" | "E042")).map(|d| format!("{} {}", d.code, d.message)).collect::<Vec<_>>()
+        };
+        let two = |up: &str, mark: &str| said(&[TOP, FROM, ("types/client.yaml", &client(up, ROWS)), ("types/pro.yaml", &kind("Pro", "Client", mark))]);
+        assert_eq!(two("", "sensitivity: personal, "), ["W200 `Pro.email` is `sensitivity: personal`, and Client's `email` isn't. Pro is a kind of Client, so `email` is masked in the rows of Client too"]);
+        assert_eq!(two("", "private: true, "), ["W200 `Pro.email` is `private: true`, and Client's `email` isn't. Pro is a kind of Client, so the rows of Client leave `email` out too, for whoever may not see what is private"]);
+        // both say it, neither does, or the parent is the stricter: nothing to say
+        for (up, mark) in [("sensitivity: personal, ", "sensitivity: restricted, "), ("private: true, ", "private: true, "), ("", ""), ("", "sensitivity: internal, "), ("sensitivity: personal, ", "")] {
+            assert_eq!(two(up, mark), [""; 0], "{} {}", up, mark);
+        }
+        // once for the kind that says it, with every parent above it; not for one that reads no rows
+        let deep = |rows: &str| said(&[TOP, FROM, ("types/client.yaml", &client("", rows)), ("types/pro.yaml", &kind("Pro", "Client", "")), ("types/max.yaml", &kind("Max", "Pro", "sensitivity: personal, ")), ("types/top.yaml", &kind("Top", "Max", ""))]);
+        assert_eq!(deep(ROWS), ["W200 `Max.email` is `sensitivity: personal`, and Pro's `email` isn't. Max is a kind of Pro, so `email` is masked in the rows of Pro and Client too"]);
+        let none = said(&[TOP, ("types/client.yaml", &client("", "")), ("types/pro.yaml", "entity: Pro\ndescription: Some of them.\nextends: Client\nproperties:\n  email: { type: string, private: true, description: Theirs. }\n")]);
+        assert_eq!(none, [""; 0]);
+        // a word that is none of the four was never an error here, and isn't now
+        assert_eq!(two("", "sensitivity: persnal, "), ["W129 `Pro.email`: `sensitivity: persnal` is not one of public, internal, restricted, personal, so it does nothing"]);
+        let other = two("", "sensitivity: Personal, ");
+        assert!(other.len() == 2 && other[0] == "W129 `Pro.email`: `sensitivity: Personal` is read as `personal`: write it so" && other[1].starts_with("W200 `Pro.email` is `sensitivity: personal`"), "{:?}", other);
+        let lead = said(&[TOP, ("fields/contact.yaml", "field_set: contact\ndescription: How to reach somebody.\nproperties:\n  email: { type: string, description: Where to write. }\n"), ("types/lead.yaml", "entity: Lead\ndescription: Who may buy.\nincludes: [contact]\nproperties:\n  id: { type: string, key: true, description: The id. }\n  email: { type: string, sensitivity: persnal, description: Theirs. }\n")]);
+        assert_eq!(lead, ["W129 `Lead.email`: `sensitivity: persnal` is not one of public, internal, restricted, personal, so it does nothing"]);
+    }
+
+    /// Who may not see a private field is not told which one a warning is about.
+    #[test]
+    fn a_warning_about_a_private_fields_mark_is_held_back() {
+        let ont = super::ontology_of(&[
+            ("ontology.yaml", "name: acme\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", "entity: Client\ndescription: Who buys.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  worth: { type: string, description: What they are worth. }\nsource: { connection: files, table: clients, key: id }\n"),
+            ("types/pro.yaml", "entity: Pro\ndescription: Some of them.\nextends: Client\nwhere: { plan: pro }\nproperties:\n  worth: { type: string, private: true, sensitivity: persnal, description: Theirs. }\n"),
+        ]);
+        let set = crate::private::PrivateSet::of(&ont);
+        let scrub = crate::private::Scrub::new(&ont, &set);
+        let list: Vec<_> = super::validate(&ont).diags.into_iter().filter(|d| matches!(d.code, "W200" | "W129")).collect();
+        let mut j = serde_json::json!({ "diagnostics": list });
+        assert_eq!(j["diagnostics"].as_array().unwrap().len(), 2);
+        crate::private::hold_back_diags(&mut j, &set, &scrub);
+        let text = j.to_string();
+        assert!(!text.contains("worth") && !text.contains("Client") && text.matches("A private definition has a warning").count() == 2, "{}", text);
+        // and read as they may read it, the space has neither warning
+        let public = crate::private::public_view(&ont, &set);
+        assert!(super::validate(&public).diags.iter().all(|d| !matches!(d.code, "W200" | "W129")));
+    }
+
+    /// Nor which private kind marks a field of its parent's, though the mark holds for everybody.
+    #[test]
+    fn a_warning_about_a_private_kinds_mark_is_held_back() {
+        let ont = super::ontology_of(&[
+            ("ontology.yaml", "name: acme\nformat: 5\nversion: 0.1.0\n"),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: Ours.\n"),
+            ("types/client.yaml", "entity: Client\ndescription: Who buys.\nproperties:\n  id: { type: string, key: true, description: The id. }\n  plan: { type: string, description: What they pay for. }\n  email: { type: string, description: Where to write. }\nsource: { connection: files, table: clients, key: id }\n"),
+            ("private/pro.yaml", "entity: Pro\ndescription: Some of them.\nextends: Client\nwhere: { plan: pro }\nproperties:\n  email: { type: string, sensitivity: personal, description: Theirs. }\n"),
+        ]);
+        let set = crate::private::PrivateSet::of(&ont);
+        let list: Vec<_> = super::validate(&ont).diags.into_iter().filter(|d| d.code == "W200").collect();
+        let mut j = serde_json::json!({ "diagnostics": list });
+        assert!(j["diagnostics"].as_array().unwrap().len() == 1 && j.to_string().contains("Pro"), "{}", j);
+        crate::private::hold_back_diags(&mut j, &set, &crate::private::Scrub::new(&ont, &set));
+        let text = j.to_string();
+        assert!(!text.contains("Pro") && !text.contains("pro.yaml") && !text.contains("email") && text.contains("A private definition has a warning"), "{}", text);
+        let public = crate::private::public_view(&ont, &set);
+        assert!(super::validate(&public).diags.iter().all(|d| d.code != "W200"));
+        assert_eq!((crate::data::masked_in(&public, "Client"), crate::data::masked_in(&ont, "Client")), (vec!["email".to_string()], vec!["email".to_string()]));
+    }
 
     #[test]
     fn filler_text_and_typed_values_as_plain_text_are_w182_and_w183() {

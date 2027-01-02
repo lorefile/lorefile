@@ -2954,7 +2954,7 @@ pub fn export(ont: &Ontology, lost: &mut Vec<String>) -> Vec<(String, String)> {
         let area = if t.domain_follows { String::new() } else { ont.domain_of(&t.name).unwrap_or_default() };
         let src = t.source.as_ref();
         let includes: Vec<String> = t.includes.iter().map(|i| match i { Include::Set(s) => s.clone(), Include::Prefixed(p) => format!("{}({})", p.set, p.prefix) }).collect();
-        let where_ = t.where_.as_ref().map(|w| w.iter().map(|(k, v)| format!("{}: {}", k, match v { crate::schema::OneOrMany::One(x) => cell(&y2j(x)), crate::schema::OneOrMany::Many(xs) => flow(&Json::Array(xs.iter().map(y2j).collect())) })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        let where_ = t.where_written().map(|w| w.iter().map(|(k, v)| format!("{}: {}", k, match v { crate::schema::OneOrMany::One(x) => cell(&y2j(x)), crate::schema::OneOrMany::Many(xs) => flow(&Json::Array(xs.iter().map(y2j).collect())) })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         put("entities", vec![
             ("name", t.name.clone()), ("area", area), ("kind_of", t.extends_name().unwrap_or_default()), ("where", where_), ("description", t.description.clone()), ("owner", t.owner.clone()),
             ("source", src.map(|s| s.connection.clone()).unwrap_or_default()), ("table", src.map(|s| s.table.clone()).unwrap_or_default()), ("tool", src.map(|s| s.tool.clone()).unwrap_or_default()),

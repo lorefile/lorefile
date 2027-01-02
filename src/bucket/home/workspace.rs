@@ -275,6 +275,12 @@ impl Home {
         self.write_in(None, moved, run)
     }
 
+    /// `write`, for a request that changes the lists of who may come in, and the team's other tools, alone.
+    #[cfg(feature = "team-tools")]
+    pub fn write_lists<T>(&self, moved: &dyn Fn(Moved), run: impl FnMut(Moved) -> T) -> Result<T, String> {
+        self.write_in(Some(&self.first_id), moved, run)
+    }
+
     /// `write`, for a request that changes the space `space` (`Some`), or the first space and the workspace's own files
     /// (`Some` of the first space's id): only that space and the first, which keeps the lists, are brought up to date,
     /// begun on, looked at for changes and saved, so a save costs the same in a workspace of 50 spaces as of two (the
@@ -377,6 +383,47 @@ impl Home {
             pause(AGAIN);
         }
         Err(OTHERS.into())
+    }
+
+    /// One small file of the workspace's own, outside any save (a team tool's call, `team_tools::files`): written only when
+    /// it is still `was` (`None`: when there is none of that name). Its version now. An answer that got lost is asked again,
+    /// and what was written then is what counts.
+    #[cfg(feature = "team-tools")]
+    pub fn note_put(&self, name: &str, bytes: &[u8], was: Option<u64>) -> Result<u64, String> {
+        let b = &self.first;
+        match b.patiently(DOWN, || b.bucket.put(name, bytes, was.unwrap_or(0), DOWN)) {
+            Ok(now) => Ok(now),
+            Err(Fail::Moved) => match b.patiently(DOWN, || b.bucket.get(name, None, DOWN)).map_err(|e| b.down(e))? {
+                Got::File { generation, bytes: there } if there == bytes => Ok(generation),
+                _ => Err(b.down(Fail::Moved)),
+            },
+            Err(e) => Err(b.down(e)),
+        }
+    }
+
+    /// The names of these small files in `folder`, from `after` on.
+    #[cfg(feature = "team-tools")]
+    pub fn note_names(&self, folder: &str, after: &str, most: usize) -> Result<Vec<String>, String> {
+        let b = &self.first;
+        b.patiently(DOWN, || b.bucket.names(folder, after, most, DOWN)).map_err(|e| b.down(e))
+    }
+
+    /// What they hold, without those that are gone.
+    #[cfg(feature = "team-tools")]
+    pub fn notes(&self, names: &[String]) -> Result<Vec<Vec<u8>>, String> {
+        let b = &self.first;
+        let all = b.at_once(names, |name| match b.patiently(DOWN, || b.bucket.get(name, None, DOWN)).map_err(|e| b.down(e))? {
+            Got::File { bytes, .. } => Ok(Some(bytes)),
+            _ => Ok(None),
+        })?;
+        Ok(all.into_iter().flatten().collect())
+    }
+
+    /// Take them out, as far as the bucket lets that be done now.
+    #[cfg(feature = "team-tools")]
+    pub fn note_drop(&self, names: &[String]) {
+        let b = &self.first;
+        let _ = b.at_once(names, |name| b.bucket.delete(name, DOWN).map_err(|e| b.down(e)));
     }
 
     /// Settings > Storage.

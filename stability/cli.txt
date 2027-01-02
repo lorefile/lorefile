@@ -140,6 +140,8 @@ lorefile serve --public-url                  a value
 lorefile serve --replace-item                a value, repeatable
 lorefile serve --require-review              flag
 lorefile serve --suggestions-wait            flag
+lorefile serve --team-tools                  flag
+lorefile serve --team-tools-allow            a value, repeatable
 lorefile serve --token                       a value
 lorefile serve --tools                       a value
 lorefile space                               command
@@ -217,15 +219,32 @@ lorefile token                               command
 lorefile token add                           command
 lorefile token add --as                      a value
 lorefile token add --customer                a value
+lorefile token add --ends                    a value
+lorefile token add --for                     a value
+lorefile token add --holder                  a value
 lorefile token add --level                   one of: read, propose, direct
 lorefile token add --makes-keys              flag
+lorefile token add --mcp                     a value, repeatable
+lorefile token add --not-production          flag
 lorefile token add --private                 flag
+lorefile token add --production              flag
 lorefile token add --space                   a value, repeatable
 lorefile token add --tools                   a value
 lorefile token add <name>                    a value, required
 lorefile token list                          command
+lorefile token mark                          command
+lorefile token mark --ends                   a value
+lorefile token mark --for                    a value
+lorefile token mark --holder                 a value
+lorefile token mark --not-production         flag
+lorefile token mark --production             flag
+lorefile token mark <name>                   a value, required
 lorefile token preview                       command
 lorefile token preview <name>                a value, required
+lorefile token replace                       command
+lorefile token replace --at-once             flag
+lorefile token replace --ends                a value
+lorefile token replace <name>                a value, required
 lorefile token revoke                        command
 lorefile token revoke <name>                 a value, required
 lorefile trust                               command

@@ -658,13 +658,13 @@ pub fn export(ont: &Ontology) -> Graph {
             }
             if !t.instances.is_empty() {
                 // a personal or restricted value in an inline row never leaves (format 4)
-                b.add(v(LF, "instances"), json_lit(&to_json(&t.instances_for_export())));
+                b.add(v(LF, "instances"), json_lit(&to_json(&t.instances_for_export(&crate::data::masked_in(ont, &t.name)))));
             }
             if let Some(p) = &t.parent {
                 b.add(v(RDFS, "subClassOf"), iri_o(&ont.iri_type(p)));
                 b.add(v(LF, "extends"), lit(p));
             }
-            if let Some(w) = &t.where_ {
+            if let Some(w) = t.where_written() {
                 b.add(v(LF, "where"), json_lit(&to_json(w)));
             }
             if !t.includes.is_empty() {
@@ -809,7 +809,7 @@ pub fn export(ont: &Ontology) -> Graph {
         // a kind: its parent's constraints apply through sh:node, and `where` as a fixed value
         let kind_parent = t.and_then(|t| t.parent.clone());
         if let Some(t) = t {
-            if let Some(w) = &t.where_ {
+            if let Some(w) = t.where_written() {
                 for (f, vals) in w {
                     let path = ont.iri_field(&t.name, f);
                     let lits: Vec<Obj> = vals.all().iter().filter_map(yaml_lit).collect();

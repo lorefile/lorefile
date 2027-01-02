@@ -72,7 +72,7 @@ pub struct DataLayer<'a> {
 /// been printed once).
 #[cfg(feature = "duckdb")]
 pub struct Shared<'a> {
-    pub db: &'a std::sync::OnceLock<Arc<Db>>,
+    pub db: &'a std::sync::Mutex<Option<Arc<Db>>>,
     pub failed: &'a std::sync::atomic::AtomicBool,
     pub dir: &'a std::path::Path,
 }
@@ -278,12 +278,14 @@ pub const UNREADABLE: &str = "unreadable";
 pub const WRITTEN_BY_LOREFILE: &str = "written by Lorefile";
 pub const OUTSIDE_LINK: &str = "a link to a file outside the space";
 pub const PAST_MAX_NOTES: &str = "past the first 5,000 notes";
+/// (counted, and never named: the file may be a private definition's)
+pub const HOLDS_DEFINITIONS: &str = "a .yaml file, which holds definitions";
 
 /// Is a reason a note was passed over a mistake someone can fix (W167)? A note with no front
 /// matter is a person's own note (a README, a meeting note), and one Lorefile wrote is a
-/// definition: neither is a row, and neither is wrong, so they are counted and not warned about.
+/// definition, as a `.yaml` file is: none is a row, and none is wrong, so they are counted and not warned about.
 pub fn is_mistake(why: &str) -> bool {
-    why != NO_FRONT_MATTER && why != WRITTEN_BY_LOREFILE
+    why != NO_FRONT_MATTER && why != WRITTEN_BY_LOREFILE && why != HOLDS_DEFINITIONS
 }
 
 /// The reason for a note whose key is empty: "no `client`".
@@ -379,8 +381,9 @@ impl Skipped {
 }
 
 /// The notes a markdown binding reads, by file name, each with its real path (none for a link to a
-/// file outside, which is counted, never read), and how many more there are past `MAX_NOTES`.
-type NoteFiles = (Vec<(String, Option<PathBuf>)>, usize);
+/// file outside or a file of definitions, which is counted, never read: why), and how many more there are past
+/// `MAX_NOTES`.
+type NoteFiles = (Vec<(String, std::result::Result<PathBuf, &'static str>)>, usize);
 
 /// The glob a markdown binding reads: its `table` when it names one (for that entity alone, so two
 /// entities can read two sets of notes in one folder), else the source's `glob:`, else `*.md`.
@@ -547,14 +550,7 @@ pub fn row_from_words(from: &[String]) -> String {
 /// value masked (format 4), null kept null so "is it filled in" still reads. A check reads the
 /// values themselves.
 pub fn mask_rows(ont: &Ontology, type_name: &str, rows: &mut [Record]) {
-    let Some(t) = ont.type_(type_name) else { return };
-    let mut fields = t.masked_fields();
-    // a parent's rows carry its kinds' fields too
-    for k in ont.all_kinds_of(&t.name) {
-        if let Some(kt) = ont.types.get(&k) {
-            fields.extend(kt.masked_fields());
-        }
-    }
+    let fields = masked_in(ont, type_name);
     if fields.is_empty() {
         return;
     }
@@ -565,6 +561,46 @@ pub fn mask_rows(ont: &Ontology, type_name: &str, rows: &mut [Record]) {
             }
         }
     }
+}
+
+/// The fields masked in the rows of an entity or of a link's own table, for `instances` and the SQL door alike: its
+/// own; its kinds', which its rows carry; for a kind that picks its parent's rows, those of the parent's other kinds
+/// that it has no field of. Each goes by its column too, as a link's rows are listed, unless that names a field; and
+/// the JSON one is read from is masked whole (`schema::json_around`). In a view without the private definitions, a
+/// private kind's count as well (`Ontology::marked_too`).
+pub(crate) fn masked_in(ont: &Ontology, name: &str) -> Vec<String> {
+    let Some(t) = ont.type_(name) else {
+        let marked = |r: &Relationship| -> Vec<String> {
+            let fields: Vec<&String> = r.properties.iter().filter(|(_, p)| p.masked()).map(|(f, _)| f).collect();
+            let columns = r.source.iter().flat_map(|s| fields.iter().filter_map(|f| s.columns.get(*f)));
+            let around = r.source.iter().flat_map(|s| fields.iter().flat_map(|f| json_around(&s.columns, r.properties.keys(), f)));
+            fields.iter().copied().chain(columns).cloned().chain(around).collect()
+        };
+        return ont.relationship(name).into_iter().flat_map(marked).collect();
+    };
+    let parent = t.rows_of.as_ref().and_then(|p| ont.types.get(p));
+    let others = parent.map_or(&[][..], |p| ont.marked_by_kinds(&p.name)).iter().filter(|f| !t.properties.contains_key(*f));
+    let mut fields = t.masked_fields();
+    fields.extend(ont.marked_by_kinds(&t.name).iter().chain(others).chain(ont.marked_too.get(&t.name).into_iter().flatten()).cloned());
+    if fields.is_empty() {
+        return fields;
+    }
+    let bindings: Vec<&TypeSource> = [Some(t), parent].into_iter().flatten().flat_map(read_by).collect();
+    let columns = bindings.iter().flat_map(|b| fields.iter().filter_map(|f| b.columns.get(f))).filter(|c| !t.properties.keys().any(|f| f.eq_ignore_ascii_case(c))).cloned();
+    // (a kind with rows of its own brings their JSON to its parent's)
+    let all_kinds = ont.all_kinds_of(&t.name);
+    let of_kinds = all_kinds.iter().filter_map(|k| ont.types.get(k)).flat_map(read_by);
+    let around = bindings.iter().copied().chain(of_kinds).flat_map(|b| fields.iter().flat_map(|f| json_around(&b.columns, t.properties.keys(), f)));
+    let more: Vec<String> = columns.chain(around).collect();
+    fields.extend(more);
+    let mut once: std::collections::HashSet<String> = std::collections::HashSet::new();
+    fields.retain(|f| once.insert(f.clone()));
+    fields
+}
+
+/// The bindings an entity's rows may be read by.
+pub(crate) fn read_by(t: &TypeDef) -> impl Iterator<Item = &TypeSource> {
+    t.source.iter().chain(t.sample.iter())
 }
 
 /// Is this source kind read through DuckDB (everything readable except csv)?
@@ -888,25 +924,22 @@ impl<'a> DataLayer<'a> {
         DataLayer { shared: Some(shared), ..Self::new(ont) }
     }
 
-    /// Reuse an already opened DuckDB (the web server shares one across requests).
-    #[cfg(feature = "duckdb")]
-    pub fn with_db(ont: &'a Ontology, db: Arc<Db>) -> Self {
-        let layer = Self::new(ont);
-        let _ = layer.db.set(Ok(db));
-        layer
-    }
-
-    /// The process-wide DuckDB, opened on first use. Opening never retries:
-    /// a failure is remembered and reported on every later call.
+    /// The process-wide DuckDB, opened on first use, and again once a pattern a source reads
+    /// (`orders_*.csv`) finds other files than then. Opening never retries: a failure is
+    /// remembered and reported on every later call.
     #[cfg(feature = "duckdb")]
     pub fn db(&self) -> Result<Arc<Db>> {
         self.db
             .get_or_init(|| {
+                let kept = self.shared.as_ref().and_then(|sh| sh.db.lock().unwrap_or_else(|e| e.into_inner()).clone());
+                if let Some(db) = kept.filter(|db| db.current()) {
+                    return Ok(db);
+                }
                 let opened = Db::open(self.ont).map(Arc::new).map_err(|e| format!("{:#}", e));
                 if let Some(sh) = &self.shared {
                     match &opened {
                         Ok(db) => {
-                            let _ = sh.db.set(db.clone());
+                            *sh.db.lock().unwrap_or_else(|e| e.into_inner()) = Some(db.clone());
                         }
                         Err(e) => {
                             crate::notice(&format!("warn  DuckDB could not open for {}: {}", sh.dir.display(), e));
@@ -994,8 +1027,7 @@ impl<'a> DataLayer<'a> {
         let p = self.file_path(src, table);
         match crate::sources::fence(self.ont.rows_root(), &p) {
             Ok(f) => Ok(f.path),
-            Err(crate::sources::Unfenced::Missing) => Ok(p),
-            Err(crate::sources::Unfenced::Outside(real)) => Err(anyhow!("{}", crate::sources::outside_words(&src.connection, &real))),
+            Err(why) => crate::sources::unfenced_words(&src.connection, &why).map_or(Ok(p), |words| Err(anyhow!("{}", words))),
         }
     }
 
@@ -1162,11 +1194,17 @@ impl<'a> DataLayer<'a> {
         std::path::Path::new(&folder).join(file).display().to_string()
     }
 
+    /// An entity's own `instances:` as written, its private values too where this is the view that leaves them out
+    /// (`Ontology::written`): only to pick a kind's rows by, and to read what the kind itself shows.
+    fn written<'t>(&'t self, t: &'t TypeDef) -> &'t [IndexMap<String, serde_yaml::Value>] {
+        self.ont.written.get(&t.name).unwrap_or(&t.instances)
+    }
+
     /// The rows written in the entity's own `instances:`. A field it declares that a row leaves
     /// out reads as null, as a file's missing column does (0.3.4, B2): one area adding a field to
     /// another's entity breaks none of its rows. A check whose rule reads one says so.
-    fn inline_rows(t: &TypeDef) -> Vec<Record> {
-        t.instances
+    fn inline_rows(&self, t: &TypeDef) -> Vec<Record> {
+        self.written(t)
             .iter()
             .map(|inst| {
                 // a row's `decided:` is who decided it, not a field (unless the entity declares one)
@@ -1188,12 +1226,12 @@ impl<'a> DataLayer<'a> {
         let base = t.rows_of.as_ref().filter(|_| t.is_where_kind()).and_then(|b| self.ont.types.get(b)).unwrap_or(t);
         let kp = base.key_property();
         if base.composite_key() {
-            let rows = Self::inline_rows(base);
+            let rows = self.inline_rows(base);
             let Some(i) = rows.iter().position(|r| crate::rules::composite_key_of(r, base).eq_ignore_ascii_case(key.trim())) else { return Vec::new() };
-            let inst = &base.instances[i];
+            let inst = &self.written(base)[i];
             return t.properties.keys().filter(|p| !inst.keys().any(|k| k.eq_ignore_ascii_case(p))).cloned().collect();
         }
-        let hit = base.instances.iter().find(|inst| {
+        let hit = self.written(base).iter().find(|inst| {
             let v = kp.as_ref().and_then(|k| inst.get(k)).or_else(|| inst.get("id")).or_else(|| inst.get("name"));
             match v.map(yaml_to_json) {
                 Some(Json::String(s)) => s.eq_ignore_ascii_case(key),
@@ -1293,10 +1331,17 @@ impl<'a> DataLayer<'a> {
         let mut rows = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (name, path) in files {
-            // a link to a file outside is counted where it falls, never read
-            let Some(path) = path else {
-                skipped.add(OUTSIDE_LINK, &name);
-                continue;
+            // a link to a file outside is counted where it falls, never read; a file of definitions too
+            let path = match path {
+                Ok(path) => path,
+                Err(HOLDS_DEFINITIONS) => {
+                    skipped.add_unnamed(HOLDS_DEFINITIONS, 1);
+                    continue;
+                }
+                Err(why) => {
+                    skipped.add(why, &name);
+                    continue;
+                }
             };
             let (map, raw) = match read_note(&path) {
                 Ok(m) => m,
@@ -1381,8 +1426,7 @@ impl<'a> DataLayer<'a> {
         let folder = self.ont.rows_root().join(&dir);
         let real = match crate::sources::fence(self.ont.rows_root(), &folder) {
             Ok(f) => f.path,
-            Err(crate::sources::Unfenced::Missing) => anyhow::bail!("folder not found: {}", folder.display()),
-            Err(crate::sources::Unfenced::Outside(real)) => anyhow::bail!("{}", crate::sources::outside_words(&src.connection, &real)),
+            Err(why) => anyhow::bail!("{}", crate::sources::unfenced_words(&src.connection, &why).unwrap_or_else(|| format!("folder not found: {}", folder.display()))),
         };
         if !real.is_dir() {
             anyhow::bail!("{} is not a folder", folder.display());
@@ -1400,10 +1444,11 @@ impl<'a> DataLayer<'a> {
             // each note fenced too, by where it really is: a link in the folder to a file outside
             // is never read, whatever its name
             match crate::sources::fence(self.ont.rows_root(), &real.join(&n)) {
-                Ok(f) if f.path.is_file() => out.push((n, Some(f.path))),
+                Ok(f) if f.path.is_file() => out.push((n, Ok(f.path))),
                 Ok(_) => {}
-                Err(crate::sources::Unfenced::Outside(_)) => out.push((n, None)),
                 Err(crate::sources::Unfenced::Missing) => {}
+                Err(crate::sources::Unfenced::Definitions) => out.push((n, Err(HOLDS_DEFINITIONS))),
+                Err(_) => out.push((n, Err(OUTSIDE_LINK))),
             }
         }
         Ok((out, past))
@@ -1430,8 +1475,23 @@ impl<'a> DataLayer<'a> {
         self.skipped.borrow().get(&base.name).filter(|s| s.total() > 0).cloned()
     }
 
-    /// All rows for a type: inline instances first, then its source if readable here.
+    /// All rows for a type: inline instances first, then its source if readable here. In the view without the private
+    /// definitions, without the values that are not its reader's (`Ontology::hidden_columns`).
     pub fn instances(&self, type_name: &str) -> Result<Vec<Record>> {
+        let mut rows = self.whole_rows(type_name)?;
+        self.leave_out(type_name, &mut rows);
+        Ok(rows)
+    }
+
+    /// Takes what an entity's reader may not see out of its rows, in the view without the private definitions.
+    fn leave_out(&self, type_name: &str, rows: &mut [Record]) {
+        if let Some(h) = self.ont.type_(type_name).and_then(|t| self.ont.hidden_columns.get(&t.name)) {
+            crate::private::strip_keys(rows, h);
+        }
+    }
+
+    /// `instances`, with every value there is: what a kind picks its rows from.
+    fn whole_rows(&self, type_name: &str) -> Result<Vec<Record>> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         if let Some(rows) = self.cache.borrow().get(&t.name) {
             return Ok(rows.clone());
@@ -1440,7 +1500,7 @@ impl<'a> DataLayer<'a> {
         // a kind that picks its parent's rows: the parent's rows that match, never a union
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
-            let rows: Vec<Record> = if self.ont.types.contains_key(&base) { self.instances(&base)? } else { vec![] };
+            let rows: Vec<Record> = if self.ont.types.contains_key(&base) { self.whole_rows(&base)? } else { vec![] };
             let rows: Vec<Record> = rows
                 .into_iter()
                 .filter(|r| Self::where_matches(r, &t.where_all, &props))
@@ -1453,11 +1513,11 @@ impl<'a> DataLayer<'a> {
             self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
             return Ok(rows);
         }
-        let mut rows = Self::inline_rows(t);
+        let mut rows = self.inline_rows(t);
         // `rows: kinds` (format 4): the rows of each kind, each read through its own binding
         if t.rows_are_kinds() {
             for k in self.row_kinds(t) {
-                rows.extend(self.instances(&k)?);
+                rows.extend(self.whole_rows(&k)?);
             }
             self.cache.borrow_mut().insert(t.name.clone(), rows.clone());
             return Ok(rows);
@@ -1549,6 +1609,13 @@ impl<'a> DataLayer<'a> {
 
     /// Find one row by its key value (or by `name` / `id` as a fallback).
     pub fn find(&self, type_name: &str, key: &str) -> Result<Option<Record>> {
+        let mut row = self.find_whole(type_name, key)?;
+        self.leave_out(type_name, row.as_mut_slice());
+        Ok(row)
+    }
+
+    /// `find`, with every value the row has, as `whole_rows`.
+    fn find_whole(&self, type_name: &str, key: &str) -> Result<Option<Record>> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         let key_prop = t.key_property();
         // a composite key (format 4): the row whose key fields' values, joined with `|`, are the key
@@ -1568,14 +1635,14 @@ impl<'a> DataLayer<'a> {
                     return Some(r.clone());
                 }
             }
-            rows.iter()
-                .find(|r| r.get("name").map(matches).unwrap_or(false) || r.get("id").map(matches).unwrap_or(false))
-                .cloned()
+            // (not by a field its reader may not see: a hit would say its value)
+            let open: Vec<&str> = ["name", "id"].into_iter().filter(|f| t.properties.contains_key(*f) || !self.ont.hidden_columns.get(&t.name).is_some_and(|h| h.iter().any(|c| c.eq_ignore_ascii_case(f)))).collect();
+            rows.iter().find(|r| open.iter().any(|f| r.get(*f).map(matches).unwrap_or(false))).cloned()
         };
 
         // `rows: kinds`: the key among each kind's rows, by that kind's own key
         if t.rows_are_kinds() {
-            return Ok(self.find_kind(&t.name, key)?.map(|(_, r)| r));
+            return Ok(self.find_kind_whole(&t.name, key)?.map(|(_, r)| r));
         }
         // a `where` kind: the key among its parent's rows, then its `where`
         if t.is_where_kind() {
@@ -1584,7 +1651,7 @@ impl<'a> DataLayer<'a> {
                 return Ok(None);
             }
             let props = Self::props_of(t);
-            return Ok(self.find(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)).map(|mut r| {
+            return Ok(self.find_whole(&base, key)?.filter(|r| Self::where_matches(r, &t.where_all, &props)).map(|mut r| {
                 type_kind_fields(&mut r, &props);
                 null_missing(&mut r, &props);
                 r
@@ -1594,7 +1661,7 @@ impl<'a> DataLayer<'a> {
         if let Some((src, binding)) = self.binding_of(t) {
             if duck_kind(&src.kind) {
                 // inline rows first, then one indexed lookup instead of loading the table
-                if let Some(r) = scan(&Self::inline_rows(t)) {
+                if let Some(r) = scan(&self.inline_rows(t)) {
                     return Ok(Some(r));
                 }
                 let mut cols: Vec<String> = Vec::new();
@@ -1607,7 +1674,7 @@ impl<'a> DataLayer<'a> {
                 return Ok(self.db()?.find(&t.name, &cols, key)?.map(|r| normalise(r, &props)));
             }
         }
-        Ok(scan(&self.instances(&t.name)?))
+        Ok(scan(&self.whole_rows(&t.name)?))
     }
 
     /// The kinds a `rows: kinds` parent's rows come from: the entities that extend it directly and
@@ -1620,12 +1687,19 @@ impl<'a> DataLayer<'a> {
     /// For a `rows: kinds` parent: which kind has a row with this key, and the row. Any other
     /// entity: itself, when it has the row.
     pub fn find_kind(&self, type_name: &str, key: &str) -> Result<Option<(String, Record)>> {
+        Ok(self.find_kind_whole(type_name, key)?.map(|(kind, mut r)| {
+            self.leave_out(&kind, std::slice::from_mut(&mut r));
+            (kind, r)
+        }))
+    }
+
+    fn find_kind_whole(&self, type_name: &str, key: &str) -> Result<Option<(String, Record)>> {
         let t = self.ont.type_(type_name).ok_or_else(|| anyhow!("unknown type {}", type_name))?;
         if !t.rows_are_kinds() {
-            return Ok(self.find(&t.name, key)?.map(|r| (t.name.clone(), r)));
+            return Ok(self.find_whole(&t.name, key)?.map(|r| (t.name.clone(), r)));
         }
         for k in self.row_kinds(t) {
-            if let Some((deepest, r)) = self.find_kind(&k, key)? {
+            if let Some((deepest, r)) = self.find_kind_whole(&k, key)? {
                 return Ok(Some((deepest, r)));
             }
         }
@@ -1859,11 +1933,16 @@ impl<'a> DataLayer<'a> {
         // a kind that picks its parent's rows: where those are, and which to keep
         if t.is_where_kind() {
             let base = t.rows_of.clone().unwrap_or_default();
-            let words = crate::ontology::Ontology::where_words(&t.where_all);
+            let words = self.ont.where_said(t);
+            let all = !t.where_all.keys().any(|f| self.ont.picks_by_hidden(t, f));
             let mut parent = if self.ont.types.contains_key(&base) { self.where_is(&base)? } else { json!({}) };
             j["kind_of"] = json!(t.parent);
             j["rows_of"] = json!(base);
-            j["where"] = json!(t.where_all);
+            let mut shown: serde_json::Map<String, Json> = t.where_all.iter().filter(|(f, _)| !self.ont.picks_by_hidden(t, f)).map(|(f, v)| (f.clone(), json!(v))).collect();
+            if !all {
+                shown.insert(crate::private::PLACEHOLDER.into(), json!([crate::private::PLACEHOLDER]));
+            }
+            j["where"] = Json::Object(shown);
             for k in ["connection", "kind", "table", "readable_here", "path", "sample", "recipe"] {
                 if let Some(v) = parent.get(k) {
                     j[k] = v.clone();
@@ -1883,7 +1962,15 @@ impl<'a> DataLayer<'a> {
                 j["hint"] = json!(format!("{}'s rows where {}: readable here with `instances` or `query`.", base, words));
             } else {
                 let at = parent["table"].as_str().map(|tb| format!(" (in {}.{})", parent["connection"].as_str().unwrap_or(""), tb)).unwrap_or_default();
-                j["hint"] = json!(format!("{}'s rows{} where {}: fetch them with your own connector and keep those.", base, at, words));
+                // (a reader who can't tell those rows from the rest is given no recipe: it would read them all)
+                if !all {
+                    j.as_object_mut().and_then(|o| o.remove("recipe"));
+                }
+                j["hint"] = json!(if all {
+                    format!("{}'s rows{} where {}: fetch them with your own connector and keep those.", base, at, words)
+                } else {
+                    format!("{}'s rows{} where {}: you can't tell which rows those are, so don't count or list them from {}'s. Ask the owner.", base, at, words, base)
+                });
             }
             if let Some(o) = parent.as_object_mut() {
                 o.clear();

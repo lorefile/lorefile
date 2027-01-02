@@ -11,7 +11,7 @@ use crate::schema::{Constraint, Decision, PropertySpec, UseSpec, AREA_SEP};
 use crate::validate::{Diag, Level, Subject};
 use indexmap::IndexMap;
 use serde_yaml::Value as Yaml;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// The folder whose files never leave this computer: everything in it is private, with or without
@@ -21,6 +21,10 @@ pub const FOLDER: &str = "private/";
 /// What a reader who may not see a private definition reads in its place: an action's input, a
 /// link's other end, a neighbour.
 pub const PLACEHOLDER: &str = "(private)";
+
+/// What such a reader reads where a kind picks its rows by a private field (`Ontology::where_said`): not which field,
+/// nor the value.
+pub const PICKED: &str = "a private field has a certain value";
 
 /// How deep `uses:` is followed to find what a private base brings (as `compose` follows it).
 const MAX_DEPTH: usize = 4;
@@ -985,6 +989,9 @@ fn public_field_decisions(set: &PrivateSet, owner: &str, spec: &mut PropertySpec
 pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
     let hid = |k: Kind, n: &str| set.is_private(k, n);
     let ent = |n: &str| entity_private(ont, set, n);
+    // the keys each shown entity's rows carry for a private field or link
+    let mut of_kinds = OfKinds::new(ont, set);
+    let keys: HashMap<String, Vec<String>> = ont.types.keys().filter(|n| !hid(Kind::Entity, n)).map(|n| (n.clone(), of_kinds.hidden_columns(n))).filter(|(_, c)| !c.is_empty()).collect();
     ont.copy_with(|o| {
         // areas, and the entities they list
         o.manifest.domains.retain(|d| !hid(Kind::Area, &d.name));
@@ -1001,7 +1008,7 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
             let field_hid = |f: &str| hid(Kind::Field, &format!("{}.{}", name, f));
             let gone: Vec<String> = t.properties.keys().filter(|f| field_hid(f)).cloned().collect();
             // and the keys its rows carry for a private link (S1)
-            let columns = hidden_columns(ont, set, &name);
+            let columns = keys.get(&name).cloned().unwrap_or_default();
             t.properties.retain(|f, _| !field_hid(f));
             t.inherited.retain(|f, _| !field_hid(f));
             t.from_set.retain(|f, _| !field_hid(f));
@@ -1016,6 +1023,16 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
                 t.where_all.clear();
                 t.rows_of = None;
             }
+            // a private field it picks its rows by: neither which one nor the value (`where_all` keeps them, for its rows are
+            // still picked by them here, and is never written out: `Ontology::where_said`)
+            if let Some(w) = t.where_.as_mut() {
+                let of: Vec<&String> = [Some(&name), t.rows_of.as_ref()].into_iter().flatten().filter_map(|n| keys.get(n)).flatten().collect();
+                let all = w.len();
+                w.retain(|f, _| !of.iter().any(|c| c.eq_ignore_ascii_case(f)));
+                if w.len() < all {
+                    w.insert(PLACEHOLDER.to_string(), crate::schema::OneOrMany::One(Yaml::String(PLACEHOLDER.to_string())));
+                }
+            }
             t.includes.retain(|i| !sets_hidden.contains(&i.set().trim().to_lowercase()));
             let source_hid = |s: &crate::schema::TypeSource| hid(Kind::Source, s.connection.trim());
             if t.source.as_ref().is_some_and(source_hid) {
@@ -1029,17 +1046,26 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
                 b.columns.retain(|f, _| !gone.contains(f));
                 b.convert.retain(|f, _| !gone.contains(f));
             }
-            for row in t.instances.iter_mut() {
-                row.retain(|f, _| !gone.contains(f) && !columns.iter().any(|c| c.eq_ignore_ascii_case(f)));
+            let stays = |f: &str| !gone.iter().any(|g| g == f) && !columns.iter().any(|c| c.eq_ignore_ascii_case(f));
+            if t.instances.iter().any(|row| row.keys().any(|f| !stays(f))) {
+                o.written.insert(name.clone(), t.instances.clone());
+                t.instances.iter_mut().for_each(|row| row.retain(|f, _| stays(f)));
             }
             t.waivers.retain(|w| !hid(Kind::Guardrail, w.rule.trim()));
             public_decisions(set, Kind::Entity, &name, &mut t.decided);
         }
+        for k in o.kind_problems.iter_mut().filter(|k| says_picked_value(set, k.code, &k.entity, &k.message)) {
+            k.message = held_back_diag(true).to_string();
+        }
+        o.odd_marks.retain(|(t, f, _)| !hid(Kind::Entity, t) && !hid(Kind::Field, &format!("{}.{}", t, f)));
         // links
         o.relationships.retain(|r| !hid(Kind::Link, &r.qualified()));
         for r in o.relationships.iter_mut() {
             let q = r.qualified();
             r.properties.retain(|f, _| !hid(Kind::Field, &format!("{}.{}", q, f)));
+            if let Some(s) = r.source.as_mut() {
+                s.columns.retain(|f, _| !hid(Kind::Field, &format!("{}.{}", q, f)));
+            }
             for (f, p) in r.properties.iter_mut() {
                 public_decisions(set, Kind::Field, &format!("{}.{}", q, f), &mut p.decided);
             }
@@ -1145,8 +1171,13 @@ pub fn public_view(ont: &Ontology, set: &PrivateSet) -> Ontology {
             }
             book.distinct.retain(|d| ![&d.a, &d.b].iter().any(|x| distinct_private(set, x)));
         }
-        // the columns that hold a shown entity's private fields: the SQL door leaves them out
-        o.hidden_columns = ont.types.keys().filter(|n| !hid(Kind::Entity, n)).map(|n| (n.clone(), hidden_columns(ont, set, n))).filter(|(_, c)| !c.is_empty()).collect();
+        // the columns that hold a shown entity's or link's private fields: the SQL door leaves them out
+        o.hidden_columns = keys;
+        o.hidden_columns.extend(ont.relationships.iter().filter(|r| !hid(Kind::Link, &r.qualified())).map(|r| (r.qualified(), hidden_in_link(set, r))).filter(|(_, c)| !c.is_empty()));
+        // (a kind that is left out above marks its parent's rows all the same)
+        if ont.types.keys().any(|n| hid(Kind::Entity, n)) {
+            o.marked_too = o.types.keys().map(|n| (n.clone(), crate::data::masked_in(ont, n))).filter(|(_, f)| !f.is_empty()).collect();
+        }
         // a private name a shown definition's text mentions reads `(private)` to this caller, and
         // search, list's words and a summary's task match the text so (`Ontology::seen`)
         o.masked = Some(Scrub::new(ont, set)).filter(|s| !s.is_empty());
@@ -1229,6 +1260,21 @@ pub struct Scrub {
     /// keys, never of a person's prose in a shown definition (re-check of #27, R2): "The day rate
     /// card" in a description stays as written.
     names: Option<regex::Regex>,
+    /// What a kind picks its rows by, where that is private. Only `picked` reads it. The longest first, so none leaves
+    /// a part of another.
+    picks: Vec<Pick>,
+}
+
+/// One thing kinds pick their rows by that is private: a private field's value, or any of a private kind's.
+#[derive(Debug, Clone)]
+struct Pick {
+    /// As the whole space says it: "email is priya@acme.example".
+    said: String,
+    /// What stands for it.
+    safe: &'static str,
+    /// The kinds that pick by it, and for a private field the entities whose rows those are.
+    kinds: HashSet<String>,
+    of: HashSet<String>,
 }
 
 impl Scrub {
@@ -1339,7 +1385,56 @@ impl Scrub {
             let alts: Vec<String> = names.iter().map(|n| format!("{}{}{}", if word(n.chars().next()) { r"\b" } else { "" }, regex::escape(n), if word(n.chars().last()) { r"\b" } else { "" })).collect();
             regex::Regex::new(&format!("{}(?:{})", if case { "" } else { "(?i)" }, alts.join("|"))).ok()
         };
-        Scrub { exact: build(exact, true), any_case: build(any_case, false), names: build(own, true) }
+        let mut picks: HashMap<(String, &'static str), Pick> = HashMap::new();
+        let mut of_kinds = OfKinds::new(ont, set);
+        let mut keys: HashMap<&str, Vec<String>> = HashMap::new();
+        for t in ont.types.values().filter(|t| t.is_where_kind()) {
+            let whole = set.is_private(Kind::Entity, &t.name);
+            let of: Vec<&str> = [Some(t.name.as_str()), t.rows_of.as_deref()].into_iter().flatten().collect();
+            for n in &of {
+                keys.entry(n).or_insert_with(|| of_kinds.hidden_columns(n));
+            }
+            for (f, v) in t.where_all.iter().filter(|(f, _)| whole || of.iter().any(|n| keys[n].iter().any(|c| c.eq_ignore_ascii_case(f)))) {
+                let (said, safe) = (Ontology::where_words(&IndexMap::from([(f.clone(), v.clone())])), if whole { PLACEHOLDER } else { PICKED });
+                let pick = picks.entry((said.clone(), safe)).or_insert_with(|| Pick { said, safe, kinds: HashSet::new(), of: HashSet::new() });
+                pick.kinds.insert(t.name.clone());
+                pick.of.extend(t.rows_of.clone().filter(|_| !whole));
+            }
+        }
+        let mut picks: Vec<Pick> = picks.into_values().collect();
+        picks.sort_by(|a, b| b.said.len().cmp(&a.said.len()).then_with(|| (&a.said, a.safe).cmp(&(&b.said, b.safe))));
+        Scrub { exact: build(exact, true), any_case: build(any_case, false), names: build(own, true), picks }
+    }
+
+    /// A sentence Lorefile wrote about a kind's rows (a check's "because …", W116, a review's "now picks …"), with what
+    /// the kind picks them by taken out where that is private. Never for a person's words: theirs stay as written.
+    /// `new` where the kind may be one a save brings, which only the entity its rows are of tells then.
+    pub fn picked(&self, s: &str, new: bool) -> String {
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        // each place a phrase stands whole in a text
+        let places = |text: &str, phrase: &str| -> Vec<usize> { text.match_indices(phrase).map(|(i, _)| i).filter(|i| !word(text[..*i].chars().next_back()) && !word(text[i + phrase.len()..].chars().next())).collect() };
+        let mut out = s.to_string();
+        for p in &self.picks {
+            let at = places(&out, &p.said);
+            if at.is_empty() || !p.kinds.iter().chain(p.of.iter().filter(|_| new)).any(|n| !places(s, n).is_empty()) {
+                continue;
+            }
+            for i in at.into_iter().rev() {
+                out.replace_range(i..i + p.said.len(), p.safe);
+            }
+        }
+        out
+    }
+
+    /// The same in what a save or a suggestion changes (`review::compare_whole`): each sentence about a kind's rows.
+    pub fn picked_in_changes(&self, changes: &mut [serde_json::Value]) {
+        for c in changes {
+            for k in ["sentence", "summary", "rows"] {
+                if let Some(s) = c[k].as_str().map(|s| self.picked(s, true)) {
+                    c[k] = s.into();
+                }
+            }
+        }
     }
 
     /// Nothing to take out: the space has no private definition.
@@ -1570,6 +1665,9 @@ pub fn hold_back_check(j: &mut serde_json::Value, ont: &Ontology, set: &PrivateS
             *notes = kept;
         }
     }
+    if let Some(notes) = j.get_mut("notes").and_then(|n| n.as_array_mut()) {
+        notes.iter_mut().for_each(|n| *n = json!(scrub.picked(n.as_str().unwrap_or(""), false)));
+    }
     if let Some(results) = j.get_mut("results").and_then(|r| r.as_array_mut()) {
         for r in results.iter_mut() {
             let id = r["id"].as_str().unwrap_or("").to_string();
@@ -1721,6 +1819,11 @@ pub fn held_back_diag(error: bool) -> &'static str {
     }
 }
 
+/// Whether a diagnostic (E024: "score is a whole number in Client; high isn't one") says the value a kind picks by of a field that is private.
+fn says_picked_value(set: &PrivateSet, code: &str, entity: &str, message: &str) -> bool {
+    code == "E024" && message.split_once(" is ").is_some_and(|(f, _)| set.is_private(Kind::Field, &format!("{}.{}", entity, f)))
+}
+
 /// A write's answer (`propose_patch`, `propose_change`, `propose_bundle`, `learn_*`) for a caller
 /// who may not see private definitions (B2): its diagnostics as that caller reads the space. A
 /// diagnostic about a private definition keeps its code and level and holds back its words; any
@@ -1791,6 +1894,9 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         None => set.binding_hidden(&n),
     };
     let private = kind.is_some_and(|k| set.is_private(k, &name)) || pair_private || link.is_some_and(|l| set.is_private(Kind::Link, &l)) || link_field.is_some_and(|f| set.is_private(Kind::Field, &f)) || part.is_some_and(part_private) || d["file"].as_str().is_some_and(under_private);
+    // a warning about one field's marks (W129, W200: "`Pro.email` is …") is that field's: held back whole when it is private
+    let private = private || (matches!(d["code"].as_str(), Some("W129" | "W200")) && d["message"].as_str().and_then(|m| m.strip_prefix('`')).and_then(|m| m.split('`').next()).is_some_and(|f| set.is_private(Kind::Field, f)));
+    let private = private || says_picked_value(set, d["code"].as_str().unwrap_or(""), &name, d["message"].as_str().unwrap_or(""));
     let Some(o) = d.as_object_mut() else { return };
     if private {
         let error = o.get("level").and_then(|l| l.as_str()) == Some("error");
@@ -1803,6 +1909,7 @@ fn hold_back_diag(d: &mut serde_json::Value, set: &PrivateSet, scrub: &Scrub) {
         return;
     }
     if let Some(m) = o.get("message").and_then(|m| m.as_str()).map(str::to_string) {
+        let m = if o["code"] == "W116" { scrub.picked(&m, true) } else { m };
         o.insert("message".into(), json!(shown_only(&scrub.generated(&m))));
     }
 }
@@ -2346,6 +2453,12 @@ pub fn for_export(ont: &Ontology, include_private: bool) -> Option<(Ontology, Ve
     if !leaning.is_empty() {
         notes.push(format!("Left out with them, since each takes a private entity: {}.", leaning.iter().map(|a| format!("action {}", a)).collect::<Vec<_>>().join(", ")));
     }
+    // a kind that picks its rows by a private field is written without what it picks them by: part of a `where` would
+    // pick other rows
+    let picked: Vec<&str> = view.types.values().filter(|t| t.where_.is_some() && t.where_written().is_none()).map(|t| t.name.as_str()).collect();
+    if !picked.is_empty() {
+        notes.push(format!("Written without their `where:`, since each picks its rows by a private field: {}.", picked.join(", ")));
+    }
     // a policy entry (preview origin-policy, #76) names what it guards: one that names a private
     // definition leaves with it, counted only (0.4.4 review, security 2)
     let before = view.manifest.policy.len();
@@ -2565,39 +2678,117 @@ pub fn share_json(ont: &Ontology, set: &PrivateSet, carried: &crate::edit::Carri
     json!({ "pushed_files": pushed_files, "stay": stay, "travel": travel, "carried": { "tracked": carried.tracked, "untracked": carried.untracked } })
 }
 
-/// The keys an entity's rows carry that hold a private field's values: the field's name and the
-/// column its binding reads it from. `instances` leaves them out for a caller who may not see them.
+/// The keys an entity's rows carry that hold a private field's values: the field's name, the column
+/// its binding reads it from, and for a path inside a JSON column that column and what else is read
+/// from around it (`schema::json_around`). `instances` leaves them out for a caller who may not see them.
+/// Its rows carry its kinds' fields too, and a kind that picks its parent's rows carries those of the
+/// parent and of the parent's other kinds: theirs count, unless it has a shown field of that name. A
+/// field of its own that one of its kinds marks private counts all the same: that kind's rows are among its own.
 pub fn hidden_columns(ont: &Ontology, set: &PrivateSet, entity: &str) -> Vec<String> {
-    let Some(t) = ont.type_(entity) else { return Vec::new() };
-    let mut out = Vec::new();
-    let column_of = |f: &str, out: &mut Vec<String>| {
-        for b in t.source.iter().chain(t.sample.iter()) {
-            if let Some(c) = b.columns.get(f) {
-                out.push(crate::schema::TypeSource::path_of(c).map(|(head, _)| head.to_string()).unwrap_or_else(|| c.clone()));
+    OfKinds::new(ont, set).hidden_columns(entity)
+}
+
+/// `hidden_columns` for many entities: what the kinds of one keep private is looked up once, however many ask.
+struct OfKinds<'a> {
+    ont: &'a Ontology,
+    set: &'a PrivateSet,
+    /// The private links.
+    links: Vec<&'a Relationship>,
+    kept: HashMap<String, Closed<'a>>,
+}
+
+/// What the kinds of one entity keep private: the fields, each once and whether a kind itself marks it; and those of a
+/// kind with rows of its own, which bring their own columns.
+#[derive(Default)]
+struct Closed<'a> {
+    fields: Vec<(String, bool)>,
+    bound: Vec<(&'a crate::schema::TypeDef, String, bool)>,
+}
+
+impl<'a> OfKinds<'a> {
+    fn new(ont: &'a Ontology, set: &'a PrivateSet) -> OfKinds<'a> {
+        OfKinds { ont, set, links: ont.relationships.iter().filter(|r| set.is_private(Kind::Link, &r.qualified())).collect(), kept: HashMap::new() }
+    }
+
+    fn private(&self, t: &crate::schema::TypeDef, f: &str) -> bool {
+        self.set.is_private(Kind::Field, &format!("{}.{}", t.name, f))
+    }
+
+    fn read(&mut self, name: &str) {
+        if self.kept.contains_key(name) {
+            return;
+        }
+        let mut closed = Closed::default();
+        for k in self.ont.all_kinds_of(name).iter().filter_map(|k| self.ont.types.get(k)) {
+            let has_rows = crate::data::read_by(k).next().is_some();
+            for (f, spec) in k.properties.iter().filter(|(f, _)| self.private(k, f)) {
+                let one = (f.clone(), spec.normalize().private);
+                if has_rows {
+                    closed.bound.push((k, one.0.clone(), one.1));
+                }
+                if !closed.fields.contains(&one) {
+                    closed.fields.push(one);
+                }
             }
         }
-    };
-    for f in t.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", t.name, f))) {
-        out.push(f.clone());
-        column_of(f, &mut out);
+        self.kept.insert(name.to_string(), closed);
     }
-    // a private link from it (one to a private entity is private with it, S1): the column its rows
-    // name the other end's key in, as the link (`for_payer`), `<link>_id`, or the other end's key
-    // field, unless the entity has a shown field of that name
-    let shown_field = |c: &str| t.properties.keys().any(|f| f.eq_ignore_ascii_case(c) && !set.is_private(Kind::Field, &format!("{}.{}", t.name, f)));
-    let mut links: Vec<String> = Vec::new();
-    for r in ont.relationships.iter().filter(|r| is_entity(ont, &r.from, &t.name) && set.is_private(Kind::Link, &r.qualified())) {
-        links.push(r.name.clone());
-        links.push(format!("{}_id", r.name));
-        column_of(&r.name, &mut links);
-        if let Some(other) = ont.type_(&r.to).filter(|o| set.is_private(Kind::Entity, &o.name)) {
-            links.extend(other.properties.iter().filter(|(_, p)| p.normalize().key).map(|(f, _)| f.clone()));
+
+    fn hidden_columns(&mut self, entity: &str) -> Vec<String> {
+        let ont = self.ont;
+        let Some(t) = ont.type_(entity) else { return Vec::new() };
+        let parent = t.rows_of.as_ref().and_then(|p| ont.types.get(p));
+        self.read(&t.name);
+        if let Some(p) = parent {
+            self.read(&p.name);
         }
+        let bindings: Vec<&crate::schema::TypeSource> = [Some(t), parent].into_iter().flatten().flat_map(crate::data::read_by).collect();
+        let column_of = |f: &str| bindings.iter().filter_map(|b| b.columns.get(f)).cloned().collect::<Vec<_>>();
+        let around = |b: &crate::schema::TypeSource, f: &str| crate::schema::json_around(&b.columns, t.properties.keys(), f);
+        let shown_field = |c: &str| t.properties.keys().any(|f| f.eq_ignore_ascii_case(c) && !self.private(t, f));
+        // `more` are left out unless the entity has a shown field of that name
+        let (mut out, mut more): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        for f in t.properties.keys().filter(|f| self.private(t, f)) {
+            out.push(f.clone());
+            out.extend(column_of(f));
+            out.extend(bindings.iter().flat_map(|b| around(b, f)));
+        }
+        let of_parent = parent.into_iter().flat_map(|p| p.properties.keys().filter(|f| self.private(p, f)).map(|f| (f, false)));
+        let none = Closed::default();
+        let its = &self.kept[&t.name];
+        let others = parent.map_or(&none, |p| &self.kept[&p.name]);
+        for (f, again) in its.fields.iter().map(|(f, own)| (f, *own)).chain(of_parent).chain(others.fields.iter().map(|(f, _)| (f, false))) {
+            if shown_field(f) && !again {
+                continue;
+            }
+            let to = if again { &mut out } else { &mut more };
+            to.push(f.clone());
+            to.extend(column_of(f));
+            out.extend(bindings.iter().flat_map(|b| around(b, f)));
+        }
+        for (k, f, again) in its.bound.iter().map(|(k, f, own)| (k, f, *own)).chain(others.bound.iter().map(|(k, f, _)| (k, f, false))) {
+            if !shown_field(f) || again {
+                out.extend(crate::data::read_by(k).flat_map(|b| around(b, f)));
+            }
+        }
+        // a private link from it (one to a private entity is private with it, S1): the column its rows
+        // name the other end's key in, as the link (`for_payer`), `<link>_id`, or the other end's key
+        // field, unless the entity has a shown field of that name
+        let from_here = |r: &&&Relationship| ont.type_(&r.from).is_some_and(|f| ont.is_a(&f.name, &t.name) || parent.is_some_and(|p| ont.is_a(&f.name, &p.name)));
+        for r in self.links.iter().filter(from_here) {
+            more.push(r.name.clone());
+            more.push(format!("{}_id", r.name));
+            more.extend(column_of(&r.name));
+            out.extend(bindings.iter().flat_map(|b| around(b, &r.name)));
+            if let Some(other) = ont.type_(&r.to).filter(|o| self.set.is_private(Kind::Entity, &o.name)) {
+                more.extend(other.properties.iter().filter(|(_, p)| p.normalize().key).map(|(f, _)| f.clone()));
+            }
+        }
+        out.extend(more.into_iter().filter(|c| !shown_field(c)));
+        out.sort();
+        out.dedup();
+        out
     }
-    out.extend(links.into_iter().filter(|c| !shown_field(c)));
-    out.sort();
-    out.dedup();
-    out
 }
 
 /// Rows of `name` (an entity, or a link's own table) as a caller who may not see private
@@ -2625,10 +2816,18 @@ pub fn hidden_keys(ont: &Ontology, set: &PrivateSet, name: &str) -> Vec<String> 
     let mut hidden = hidden_columns(ont, set, name);
     if ont.type_(name).is_none() {
         for r in ont.relationship(name) {
-            hidden.extend(r.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", r.qualified(), f))).cloned());
+            hidden.extend(hidden_in_link(set, r));
         }
     }
     hidden
+}
+
+/// The keys the rows of a link's own table carry for its private fields: each field, its column, and the JSON around it.
+fn hidden_in_link(set: &PrivateSet, r: &Relationship) -> Vec<String> {
+    let fields: Vec<&String> = r.properties.keys().filter(|f| set.is_private(Kind::Field, &format!("{}.{}", r.qualified(), f))).collect();
+    let columns = r.source.iter().flat_map(|s| fields.iter().filter_map(|f| s.columns.get(*f)));
+    let around = r.source.iter().flat_map(|s| fields.iter().flat_map(|f| crate::schema::json_around(&s.columns, r.properties.keys(), f)));
+    fields.iter().copied().chain(columns).cloned().chain(around).collect()
 }
 
 /// What is private, as numbers only, never a name: "1 private entity (4 fields), 1 private word".
@@ -2722,7 +2921,7 @@ pub fn hold_back_report(rep: &mut crate::rules::CheckReport, ont: &Ontology, set
     let mut keep: Vec<String> = rep.caller.as_ref().map(|c| caller_slots(&c.name)).unwrap_or_default();
     keep.extend(slots.iter().cloned());
     rep.summary = scrub.generated_keeping(&rep.summary, &keep);
-    rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(n, &keep)).collect();
+    rep.notes = rep.notes.iter().map(|n| scrub.generated_keeping(&scrub.picked(n, false), &keep)).collect();
     rep.unverified = rep.unverified.iter().map(|n| scrub.generated(n)).collect();
     rep.requires_approval_from = scrub.text(&rep.requires_approval_from);
     // and each shown rule's words, as `--json` and MCP write them (the 0.4.3 review, ont S3): its
@@ -3246,6 +3445,66 @@ mod tests {
     }
 
     #[test]
+    fn what_a_kind_picks_by_leaves_the_sentences_lorefile_writes_where_it_is_private() {
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("types/client.yaml", "entity: Client\ndescription: c\nproperties:\n  client_id: { type: string, key: true, description: id }\n  plan: { type: string, description: p }\n  tier: { type: string, private: true, description: t }\n"),
+            ("types/gold.yaml", "entity: Gold\ndescription: g\nextends: Client\nwhere: { plan: pro, tier: gold }\n"),
+            ("types/metal.yaml", "entity: Metal\ndescription: m\nextends: Client\nwhere: { tier: [gold, silver] }\n"),
+            ("types/quiet.yaml", "entity: Quiet\ndescription: q\nprivate: true\nextends: Client\nwhere: { plan: small }\n"),
+            // (an entity whose own `tier` is open, and a kind picked by the same words)
+            ("types/seat.yaml", "entity: Seat\ndescription: s\nproperties:\n  seat_id: { type: string, key: true, description: id }\n  tier: { type: string, description: t }\n"),
+            ("types/front.yaml", "entity: Front\ndescription: f\nextends: Seat\nwhere: { tier: gold }\n"),
+            ("types/party.yaml", "entity: Party\ndescription: p\nrows: kinds\nproperties:\n  party_id: { type: string, key: true, description: id }\n  hue: { type: string, private: true, description: h }\n"),
+            ("types/shop.yaml", "entity: Shop\ndescription: s\nextends: Party\ninstances:\n  - { party_id: a, hue: crimson }\n  - { party_id: b, hue: blue }\n"),
+            ("types/home.yaml", "entity: Home\ndescription: h\nextends: Party\ninstances:\n  - { party_id: c, hue: crimson }\n"),
+            ("types/red.yaml", "entity: Red\ndescription: r\nextends: Party\nwhere: { hue: crimson }\n"),
+            ("types/redshop.yaml", "entity: RedShop\ndescription: r\nextends: Shop\nwhere: { hue: crimson }\n"),
+        ]);
+        let ont = compile(&d);
+        let set = PrivateSet::of(&ont);
+        let view = public_view(&ont, &set);
+        let scrub = view.masked.clone().unwrap();
+        for (written, read) in [
+            ("checked as a Gold (a kind of Client), because plan is pro and tier is gold", "checked as a Gold (a kind of Client), because plan is pro and a private field has a certain value"),
+            // (a kind whose name only begins as one of them does)
+            ("checked as a Goldsmith (a kind of Client), because tier is gold", "checked as a Goldsmith (a kind of Client), because tier is gold"),
+            ("checked as a Quietest (a kind of Client), because plan is small", "checked as a Quietest (a kind of Client), because plan is small"),
+            // the longer one whole, never a part of it; and no part of a longer word
+            ("Metal and Gold both pick Client's rows where tier is gold or silver or plan is pro and tier is gold: a row can be both.", "Metal and Gold both pick Client's rows where a private field has a certain value or plan is pro and a private field has a certain value: a row can be both."),
+            ("Gold: tier is golden", "Gold: tier is golden"),
+            ("checked as a Quiet (a kind of Client), because plan is small", "checked as a (private) (a kind of Client), because (private)"),
+            ("checked as a Front (a kind of Seat), because tier is gold", "checked as a Front (a kind of Seat), because tier is gold"),
+        ] {
+            assert_eq!(scrub.generated(&scrub.picked(written, false)), read);
+        }
+        // kinds a save brings, which nobody knows yet: told by the entity whose rows they pick
+        let two = "Two and One both pick Client's rows where plan is pro and tier is gold: a row can be both.";
+        assert_eq!(scrub.picked(two, true), two.replace("tier is gold", PICKED));
+        for theirs in ["Gold is the one whose tier is gold", "Golden firms. Their tier is gold.", "Quietly run: plan is small", "Gold clients of a Client whose tier is gold"] {
+            assert_eq!((scrub.generated(theirs), scrub.text(theirs)), (theirs.to_string(), theirs.to_string()), "a person's own words stay as written");
+        }
+        let said = |o: &Ontology, n: &str| o.where_said(&o.types[n]);
+        assert_eq!((said(&view, "Gold").as_str(), said(&view, "Metal").as_str(), said(&view, "Front").as_str()), ("plan is pro and a private field has a certain value", PICKED, "tier is gold"));
+        assert_eq!(said(&ont, "Gold"), "plan is pro and tier is gold", "the whole space says it");
+        // rows written in a file: each kind has the ones it has in the whole space, a parent's over its kinds too
+        let ids = |o: &Ontology, n: &str| {
+            let mut l: Vec<String> = crate::data::DataLayer::new(o).instances(n).unwrap().iter().map(|r| r["party_id"].as_str().unwrap().to_string()).collect();
+            l.sort();
+            l
+        };
+        for (kind, its) in [("Red", vec!["a", "c"]), ("RedShop", vec!["a"]), ("Shop", vec!["a", "b"]), ("Party", vec!["a", "b", "c"])] {
+            assert_eq!((ids(&ont, kind), ids(&view, kind)), (its.iter().map(|x| x.to_string()).collect(), its.iter().map(|x| x.to_string()).collect()), "{}", kind);
+        }
+        let red = crate::data::DataLayer::new(&view);
+        assert!(red.find("Red", "c").unwrap().is_some() && red.find("Red", "b").unwrap().is_none());
+        assert!(!format!("{:?}", red.instances("Red").unwrap()).contains("crimson"), "the value is in no row of this view");
+        // what an export writes: not a part of it, which would pick other rows
+        assert!(view.types["Gold"].where_written().is_none() && view.types["Gold"].is_where_kind() && view.types["Front"].where_written().is_some());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn e041_names_a_shared_file_that_needs_private() {
         let d = space(&[
             ("ontology.yaml", MANIFEST),
@@ -3455,6 +3714,34 @@ mod tests {
         hold_back_diags(&mut j, &s, &Scrub::new(&ont, &s));
         let text = j.to_string();
         assert!(!text.contains("FEELEAK") && !text.contains("LINKLEAK") && !text.contains("BINDLEAK"), "{}", text);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A kind that picks its parent's rows has its private field in the parent's rows and in those of the other kinds;
+    /// a link's private field goes by its column too. A field of that name which is shown stays.
+    #[test]
+    fn a_kinds_and_a_links_private_fields_are_left_out_of_the_rows_that_carry_them() {
+        let d = space(&[
+            ("ontology.yaml", MANIFEST),
+            ("sources/files.yaml", "connection: files\nkind: csv\npath: data\ndescription: d\n"),
+            ("types/client.yaml", "entity: Client\ndescription: c\nproperties:\n  client_id: { type: string, key: true, description: id }\n  plan: { type: string, description: p }\nsource: { connection: files, table: clients, key: client_id }\n"),
+            ("types/pro.yaml", "entity: Pro\ndescription: p\nextends: Client\nwhere: { plan: pro }\nproperties:\n  rebate: { type: number, private: true, description: r }\n"),
+            ("types/basic.yaml", "entity: Basic\ndescription: b\nextends: Client\nwhere: { plan: basic }\nproperties:\n  trial: { type: string, description: t }\n"),
+            ("types/odd.yaml", "entity: Odd\ndescription: o\nextends: Client\nwhere: { plan: odd }\nproperties:\n  rebate: { type: number, description: shown here }\n"),
+            ("relationships/knows.yaml", "relationship: knows\nfrom: Client\nto: Client\ncardinality: many-to-many\ndescription: k\nproperties:\n  note: { type: string, private: true, description: n }\n  since: { type: string, description: s }\nsource: { connection: files, table: knows, from_key: a, to_key: b, columns: { note: NOTE, since: SINCE } }\n"),
+        ]);
+        let ont = compile(&d);
+        let s = PrivateSet::of(&ont);
+        for (entity, hidden) in [("Client", vec!["rebate"]), ("Pro", vec!["rebate"]), ("Basic", vec!["rebate"]), ("Odd", vec![])] {
+            assert_eq!(hidden_columns(&ont, &s, entity), hidden, "{}", entity);
+        }
+        for name in ["knows", "Client.knows"] {
+            assert_eq!(hidden_keys(&ont, &s, name), ["note", "NOTE"], "{}", name);
+        }
+        let view = public_view(&ont, &s);
+        assert_eq!(view.hidden_columns.get("Client.knows"), Some(&vec!["note".to_string(), "NOTE".to_string()]));
+        let link = view.relationship("Client.knows")[0];
+        assert_eq!(link.source.as_ref().unwrap().columns.keys().collect::<Vec<_>>(), ["since"], "its binding doesn't name it either");
         let _ = std::fs::remove_dir_all(&d);
     }
 

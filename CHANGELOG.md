@@ -1,5 +1,142 @@
 # Changelog
 
+## 0.4.39 (2027-01-02)
+
+**Team tools: your other systems through your own Lorefile server, and who may use what in them** (experimental, off unless you start the server with `--team-tools`; [the spec](specs/2027-01-01-team-tools-open-source.md), its step 1). You add another MCP once, with a key that stays on your server, and say for each person and each app key which of its tools they may use. This version reads only.
+
+```
+Priya leaves the team.
+
+BEFORE                                            AFTER (tests/team_tools.rs)
+Priya's AI holds a key to the QA database and     lorefile team remove Priya
+one to production; so does the orders app.        Priya's AI is out of both databases from its next
+Find each key, change it, tell everybody else.    call. Nobody else's key changes, and the log has
+Nobody can say what Priya's AI read.              every call Priya's AI made.
+```
+
+```
+acme-mongodb-prod  ›  Who may use what                                            [ Add ]
+                                       find  count  aggregate
+Everybody who opens acme as Editor      ✓     ✓       ✓         Read: every tool that is on
+Sam                                     ✓     ✓       ·         Picked by hand
+key · orders-app-prod                   ✓     ·       ·         Picked by hand
+```
+
+- **Nothing set means nothing allowed.** Everybody starts with no tool, the owner too. Each call is checked again: the MCP isn't stopped, the tool is on, it is ticked for this caller, this AI app was allowed it, an app key's mark is the MCP's, and the other service's own login has the last word.
+- **The key is never in the YAML, git, an export, a log or an answer**, also when the other service repeats it. Typed on the page, it is locked (AES-256-GCM) to that MCP's name and address, in `.lorefile/`; given by the server's environment (`LOREFILE_MCP_…`, with `…_ADDRESS`), only its name is kept, and it goes to that address alone. The lock's own key comes from `LOREFILE_LOCK_KEY` or `LOREFILE_LOCK_KEY_FILE`, or is made on first use. On a server with `--bucket` it has to be given, as it is never in the bucket.
+- **QA and production are two MCPs here**, each with a name of its own, each marked Production or not, and the mark is checked on every call. An app key is for one of the two, for good.
+- **A tool the service changed** is off for everybody within a minute, until the owner has read what changed.
+- **A tool that takes an address** (`connectionString`, `url`, `host` and the like, at any depth of its arguments) can reach other places than its own MCP, also when it says it only reads. The owner is warned, and only a tick by hand gives it to somebody: Read never does.
+- **Tried with MongoDB's own MCP server** (3.6.0) on one computer, with made-up data. `find_tool` gives each tool's arguments whole, short tools first, within Lorefile's usual 24 KB; a tool asked for by its name comes alone; rows that a service gives twice in one answer go to the AI once.
+- **Only reading.** A tool that changes things can't be switched on, for anybody. One whose service doesn't say counts as changing until the owner says they checked.
+- **App keys**: `lorefile token add … --for "The orders app, in QA" --not-production --mcp acme-mongodb-qa=only:find,count`. They end (90 days unless you say otherwise), have somebody who looks after them, 60 calls a minute, and get a new secret with no break (`token replace`: the old one works 7 more days; replaced again in that time, the one from before stops at once). A token from before gets nothing until `token mark` says what it is for.
+- **A log** of every call, written before it goes out: who, through which app, which tool, how it ended, and never what was asked or answered. A file for each day, kept for 90 days. What the owner does is in it too, and says so when it wasn't saved after all.
+- **Private addresses are refused** unless the server names them (`--team-tools-allow http://qa-read:3000`), on every connection, and a cloud's own addresses always. Nothing follows a redirect.
+- **An Owner of one space can't open an MCP to somebody by raising them**: while a line names that space and role, only the server's owner gives it, by hand or by a merge, whose card says who would get what.
+- **When a list can't be read, nobody gets more by it**: while nobody can say who may use what, no space takes an old one's name, no Owner of a space changes a role, and no merge is published.
+- **For an app that runs Lorefile inside it** (`ServeOptions::team_tools`): the lists, the lock, the log and the limits can be the app's own, each asked for the workspace a request is about. The app gives, takes and forgets a line, and asks what a role would open, by calls (`TeamTools::give`, `take`, `forget`, `forget_space`, `gains`), so it never writes a record itself; it may name its own people, keys and spaces (`TeamToolsLists::names`, `spaces`), and nothing is given to somebody or to a space it doesn't name (a line for a space needs `spaces`); and it may set a caller's calls a minute (`TeamToolsCaller::calls`). In such an app an owner types each key (none of them names one the server's environment holds), what the app's database says when it fails is for the owner alone, and one workspace has 4 calls running at once of the 12 a `Host` makes.
+
+**What Lorefile promises changed with it.** It said it never holds a credential and calls nothing. It now says: **by default Lorefile holds no key and calls nothing.** Switch on team tools, and it keeps the keys you give it, locked on your own server, and calls only the addresses you added. The same change is in the README, STABILITY.md (rule 11), ARCHITECTURE.md, DEPLOY.md, PRODUCTION.md and the library's docs.
+
+### A security fix: a file source could read the server's own logins
+
+**Who it was about.** Anybody who serves a space from a folder with a build that has DuckDB, as every release has; 0.3.0 to 0.4.38. What was in reach depends on how you serve it:
+
+| You serve | In reach of a source |
+|---|---|
+| **One space by itself** (`lorefile serve --dir acme`, where `acme` is the space) | The server's own logins, in the space's `.lorefile`; a `.env` in the space's folder; a login in its git remote's address (`.git/config`) |
+| **A workspace of several spaces** | The `.env` and the `.git/config` of the space the source is in. The server's own logins are kept beside the spaces, and were in reach only when a `--data-dir` held the whole workspace |
+
+**What could be read.** An AI that may suggest changes could add a csv source with `path: .lorefile`, an entity on a file in it, and then ask for its rows: the page's login token and the agents' token in `auth.toml`, and `oauth.key`. So an AI with the agent token alone could get the login a person accepts changes with. With `path: .git`, or `.env` as the file, it was the same for those. Each such source is in the space's history or on somebody's branch, where you can look for it.
+
+**Now** no source of any kind (csv, parquet, duckdb, markdown) reads a file or a folder whose name starts with a dot, below the space's folder or below a `--data-dir`, by any spelling, through any link, and through any pattern; W132 says so when it is saved. A pattern (`day_*.csv`, `**/*.csv`) reads the rest of what it matches: how many files and links it left out is said when it is saved (W132) and with the rows of a query, and a hidden folder that `**` or `*/` passes by is left out without a word. DuckDB is let into single files, no longer into whole folders. A data folder that is itself under a hidden one (`--data-dir ~/.kept/rows`) works as before. (A file whose own name holds `[` or `*` is now the file read; DuckDB took it for a pattern, and could read another.)
+
+**What to do**, if you don't trust everybody whose AI could suggest changes: update first. Then
+
+- **one space by itself**: stop the server, delete `.lorefile/auth.toml`, and start it again. It makes two new tokens and prints them: give your agents the new one, and let the AI apps that signed in (ChatGPT, Claude) do so again. If you set `LOREFILE_TOKEN` and `LOREFILE_AGENT_TOKEN` yourself, they were never in that file.
+- **however you serve it, a workspace of several spaces too**: if a space's folder holds a `.env`, or its git remote has a login in its address (`git remote -v` shows it), change those logins where they were given out.
+- **a workspace with a `--data-dir` that holds all of it**: both.
+
+### A smaller one: a source could show the text of a private definition
+
+**Who it was about.** A space that keeps something private (`private: true`, or a file under `private/`), read by somebody who may not read private definitions; 0.4.0 to 0.4.38.
+
+**What could be read.** A csv source may name any file of its space, so one with `path: private` and an entity on `glossary.yaml` showed that file's lines as rows, with `query`, to everybody who may read the space's rows. While a space keeps something private, a save by an AI that may not read it waits for a person, so this took a source that a person had accepted, or one saved before there was anything private. A customer key can't list rows, and a check shows a row only to whoever knows its key, which here is the line itself.
+
+**Now** no source reads a `.yaml` or `.yml` file as rows, in the space or in a `--data-dir`, by its name, a link or a pattern (W132). Rows kept under `private/` in a file of their own (`private/data/orders.csv`) are read as before.
+
+**What to do**: update. If you want to know whether it happened, look in `sources/` for a csv source whose `path:` is `private`, `types` or the whole space (`.`), and in the entities that read it for a `table:` that ends in `.yaml` or has a `*`.
+
+### Another: `query` could show a personal or private field's values
+
+**Who it was about.** A space whose rows are read by Lorefile, with a field marked `sensitivity: personal` or `restricted` (0.3.4 to 0.4.38) or `private: true` (0.4.0 to 0.4.38), on a build that has DuckDB, as every release has.
+
+**What could be seen**, by everybody who may read the space's rows:
+
+- **A column that came to its csv or parquet file later.** Say Client has an `email` marked personal, and `clients.csv` starts with only `id` and `plan`. Lorefile looked at the file's columns once. When a nightly job then added `email` to the file, `query` showed `priya@acme.example` instead of `•••`, until the server was started again or the space changed. `instances` reads the file's columns each time, so it masked this one.
+- **A field marked on a kind or on a link**, from the start. A kind that picks its parent's rows (Pro: a Client whose plan is pro) may mark a field of its own, such as `phone`: `query` showed it for Pro and for Client. A link with a table of its own may mark one too: `query` showed it, and so did `instances` for a personal one, and for a private one read from a column of another name. `instances` also showed a kind's private field in its parent's rows.
+- **A field from a parent, marked again by a kind.** Client has an `email`, and Pro says `sensitivity: personal` or `private: true` on it: the mark was dropped without a word, and `query` and `instances` showed the address. The same where an entity marks a field it has from a field set. With `private: true`, `describe` also showed what Pro says of the field, and that to a customer key too; `search` found Pro by those words, and every export carried them. Where Pro itself is private, its mark held for nobody who may not see Pro: an AI read the address in Client's rows.
+- **A field read from inside a JSON column** (`columns: { email: metadata.contact.email }`). `email` was masked, and the `metadata` column beside it said the address once more. So did a field read from a part around it (`contact: metadata.contact`).
+- **The words of an error.** When a csv file's row 25,002 has a word where there were only numbers, DuckDB repeats the whole row, and `query` passed it on: `Original Line: x-9,pro,priya@acme.example`, with the file's full path on the server. `tables` did too, for a file it couldn't read at all, and a guardrail's `sql:` that fails could repeat a value. Where the files of one pattern don't have the same columns, or an entity couldn't be read, it could name a private field's column.
+- **The value a kind picks its rows by.** Say Acme is a kind of Client `where: { email: priya@acme.example }`, and `email` is private. The field was left out of every answer, and "Client's rows where email is priya@acme.example" said it again: in `describe`, `where_is`, `summary`, what changed since a release, a warning and a check's notes, and in the Ossie and Turtle exports. `query` said it in a warning beside every answer, or to whoever asked DuckDB for a view's own text (`select sql from duckdb_views()`). A save that made another kind one of Acme's said it in its own answer, in the list of what changed.
+- **The words of a refusal.** An action that takes an Acme, asked about another client, answered with that client's value: "`client` needs a Acme; globex is a Client whose email is sam@globex.example". A personal field's too.
+- **An export of rows written in a parent's own file** (`instances:`), where only a kind marks the field personal: the Ossie and Turtle exports carried the values.
+
+**A customer key could see part of it.** It can't list rows, but a check (`validate`) shows the row it is asked about, to whoever knows the row's key, where the space has an action that takes that entity. That row showed a field marked again by a kind, the JSON column, and a kind's private field in its parent's row; a guardrail's `sql:` that failed could say a value of any row; and it read the value a kind picks by, and the refusal above.
+
+**Now** what `query` reads of such an entity or link is the columns Lorefile knows, by name: one that comes to the file later is not among them until Lorefile has seen whose it is, which the next question does, without a restart. It is then masked, or left out when it is private. A mark on a kind (a private one too) or on a link counts as one on the entity itself does, in `query`, in `instances` and in a check's answer. Of two marks on one field the stricter holds. What a marked field is read from inside is masked, or left out, whole. Where DuckDB can't read a file, the error gives the line, the column (unless it is private) and what is wrong in place of the row, and the file as the space says it: "line 25002 of clients.csv can't be read: `id` there isn't a whole number, as it is above". A cast that fails says what it was to be and not the value: "a value isn't written as it has to be, (YYYY-MM-DD)". A file that only gained rows costs a question no more than before.
+
+Of a private field a kind picks by, an answer and an export say only that there is one: "Client's rows where plan is pro and a private field has a certain value". Who may see private definitions reads it whole, as before. A refusal says `•••` for a personal value and doesn't name a private field: "`client` needs an Acme; globex is a Client that isn't one (an Acme is picked by a private field)".
+
+What you may notice:
+
+- **A parent shows less when one of its kinds marks its field.** A Client on the large plan is in Client's rows too, so `email` is masked for all of Client once Pro marks it. Basic, which doesn't, still shows its own. A client who is both, Pro and Late say, is in Late's rows with its `email` as well, as in every release before. `validate` says so (W200): mark the field in Client, and it is closed in every kind.
+- **A JSON column with a marked field in it can't be read by `query` any more.** Give the other parts you need names of their own: `columns: { plan: metadata.plan }`.
+- A kind that picks by a masked field (`where: { email: … }`) finds its rows in `query` too; it found none.
+- **An AI that may not see private definitions isn't told how to fetch the rows of a kind picked by a private field** from a warehouse it reads itself: it hears to ask the owner. Where Lorefile reads the rows, `instances` and `query` both list them, those written in a file too.
+- In a space with such a kind, `query` refuses DuckDB's own copies of a view's text, for who may not see private definitions: `duckdb_views`, `sqlite_master`, `pg_views`, `information_schema.views`, `pg_get_viewdef`, `json_serialize_plan`. `tables` and `information_schema.columns` answer as before.
+- The Ossie and Turtle exports and the sheets write such a kind without its `where:`, and the notes name it. `--include-private` writes it.
+- A `where:` by a field that is personal or restricted, and not private, is still said: those words close a field's rows, not what you write about it. Mark it `private: true` to close both. The filter of a source, a metric or a variant that names a private field is still shown as it is written.
+- `lorefile export --to` stops at a file where a kind marks such a field private, as at any other private definition: move the file to `private/`, or say `--include-private`.
+- No space that compiled stops to. A `sensitivity:` on a parent's or a field set's field that is none of the four words (`persnal`) still does nothing, and `validate` says so now (W129).
+- A second column of the same name (DuckDB calls it `email_1`) is masked as the first is.
+- A `.duckdb` file with such a field that is replaced by a new one is read again at once, which took a restart.
+
+**What to do**: update. If you want to know whether it happened, think of a marked field whose column was added to a file while the server ran, and look for `sensitivity:` or `private:` on a field in `relationships/`, in an entity that has an `extends:` or an `includes:`, and on one whose column has a dot in it (`metadata.email`).
+
+### Also fixed
+
+- **A customer's space deleted, and its name taken again with "Clear them", turned every named token off** (0.4.29 to 0.4.38). The customer key was left with no space, which Lorefile itself took for a damaged file. Now clearing revokes that key, says so before and after, and the others go on working. A folder that is in this state works again once it is opened with 0.4.39.
+- **A data file that wasn't there when the server first read it was not found until a restart** (csv, parquet and `.duckdb`). It is looked for again at the next question, and so is one that is away for a moment while a job writes it anew.
+- **An entity with numbers and words in one field**, its rows written in its own file (`worth: 1000` in one row, `worth: on request` in the next), couldn't be read by `query`: "Table with name Client does not exist". Such a field is text there now.
+- **The Docker image had no templates** (0.4.27 to 0.4.38): `lorefile templates` listed none there, and a new space could only start blank. The image is built with them now.
+
+### Upgrading from 0.4.38
+
+- Rows kept in a folder or a file whose name starts with a dot are not read any more (W132): give it another name.
+- A `.yaml` or `.yml` file is not read as rows any more (W132): keep the rows in a file of their own, such as a `.csv`.
+- A new space is refused while `.lorefile/tokens.json` or `team.json` is there and can't be read: an old line in it could open the new space to somebody, and nobody can tell. Mend the file first. 0.4.38 made the space.
+- A csv or parquet pattern that finds a file is no longer said to be "not found" when it is checked (W106).
+- Without `--team-tools`, team tools add nothing: no page, no tool, no key and no call. The fixes above hold either way.
+- The file format is unchanged (5), and so is every space's folder. New files in `.lorefile/`, made only with team tools: `team-tools.json`, `team-tools-log/`, `lock.key`.
+- **Going back to 0.4.38.** `.lorefile/tokens.json` is written as version 5 as soon as it holds an app key, **or** as soon as one person switches team tools on for an AI app that uses a token of theirs. 0.4.38 and older refuse that file whole, so every named token stops, until you are on 0.4.39 again; the login token, the agent token and the AI apps that signed in go on. Before you go back, while 0.4.39 still runs: revoke every app key (`lorefile token list`, `lorefile token revoke <name>`), and switch team tools off for each AI app (Settings › Connections: the person themself or the server's owner). The file is then written as before.
+- New cargo feature `team-tools`, in the default build: the release binaries, the Docker image, and the npm and Python packages have it. It brings `rustls` into the default build's tree: the calls to your other MCPs go through it.
+- New, all experimental: the flags `--team-tools` and `--team-tools-allow`; `token add --for --production --not-production --holder --ends --mcp`, `token mark`, `token replace`; the MCP tools `find_tool` and `read_with_tool`, offered only to a caller who may use something; the events `team_tool_called` and `team_tools_changed`.
+
+### Checks
+
+- **W200** (new): a kind closes a field (`sensitivity:` or `private: true`) that its parent leaves open, so the parent's rows are masked there too.
+- **W132** also says a source that names a hidden file or folder, or a `.yaml` or `.yml` file as rows, and how many files a pattern left out. **W129** also says a `sensitivity:` that is none of the four words on a parent's or a field set's field. **W106** is no longer given for a pattern that finds a file.
+
+### Checks whose answer changes
+
+None. Every pinned verdict holds.
+
+### Known issues
+
+- Team tools only read in this version: a tool that changes something can't be switched on.
+- A large csv file with a line far down that isn't UTF-8 can stop `query` for the whole space until the server is started again (in 0.4.38 too). Save the file as UTF-8 and restart.
+
 ## 0.4.38 (2026-12-30)
 
 **Setting up a customer with your AI goes right the first time.** An AI can now make a space, is told what to ask first, is told when it saved sources as notes or a call note where a customer could read it, and gets at most three next steps after every save, each with the exact call. On the page, Publish shows the whole branch as one change, saves read as short lists instead of paragraphs, spaces have a switcher of their own, and lists are indented as they are nested ([the spec](specs/2026-12-29-spaces-pr-view-and-advice.md)). Lorefile still never calls a model, another MCP or a warehouse, and never holds a credential.

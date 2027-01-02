@@ -690,6 +690,65 @@ fn e041_a_shared_file_may_not_need_private_and_the_space_without_private_compile
     assert_eq!(cli_json(&fixture, &["validate"])["ok"], true);
 }
 
+/// A source in a shared file may name the files private definitions are written in, saved perhaps before there were
+/// any: none of them is read as rows, for anybody. What is in `private/` and is no definition is read as before.
+#[test]
+fn a_source_never_reads_a_private_definitions_file_as_rows() {
+    let s = Scratch::new("as-rows");
+    let entity = |name: &str, connection: &str, table: &str| (format!("types/{}.yaml", name.to_lowercase()), format!("entity: {name}\ndescription: Rows of a file.\nproperties:\n  id: {{ type: string, key: true, description: id }}\nsource: {{ connection: {connection}, table: \"{table}\", key: id }}\n"));
+    let made = [
+        entity("ByName", "kept", "glossary.yaml"),
+        entity("ByPattern", "kept", "*.yaml"),
+        entity("ByAll", "kept", "*"),
+        entity("ByTwoStars", "whole", "**/*"),
+        entity("ByLink", "linked", "words.csv"),
+        entity("ByNote", "notes", "*"),
+        entity("Fee", "rows", "fees"),
+    ];
+    let mut files: Vec<(&str, &str)> = vec![
+        ("ontology.yaml", "name: c\nversion: 0.1.0\nformat: 5\n"),
+        // (its first line makes it a note with front matter, were it read as one)
+        ("private/glossary.yaml", "---\nterms:\n  - term: school run\n    means: Mondays are NIGHTFALL.\n---\n"),
+        ("types/patron.yaml", "entity: Patron\nprivate: true\ndescription: MOONLIGHT pays.\nproperties:\n  patron_id: { type: string, key: true, description: id }\n"),
+        ("private/data/fees.csv", "id\nfee-1\n"),
+        ("sources/kept.yaml", "connection: kept\nkind: csv\npath: private\n"),
+        ("sources/whole.yaml", "connection: whole\nkind: csv\npath: .\n"),
+        ("sources/linked.yaml", "connection: linked\nkind: csv\npath: data\n"),
+        ("sources/notes.yaml", "connection: notes\nkind: markdown\npath: private\nkey_from: filename\n"),
+        ("sources/rows.yaml", "connection: rows\nkind: csv\npath: private/data\n"),
+        ("data/other.csv", "id\n"),
+    ];
+    files.extend(made.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let dir = s.write(&files);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.join("private/glossary.yaml"), dir.join("data/words.csv")).unwrap();
+    let names = ["ByName", "ByPattern", "ByAll", "ByTwoStars", "ByLink", "ByNote"];
+    let mut calls: Vec<(&str, Json)> = Vec::new();
+    for n in names {
+        calls.push(("instances", json!({ "type": n })));
+        calls.push(("where_is", json!({ "type": n })));
+        #[cfg(feature = "duckdb")]
+        calls.push(("query", json!({ "sql": format!("SELECT * FROM \"{}\"", n) })));
+    }
+    calls.push(("instances", json!({ "type": "Fee" })));
+    #[cfg(feature = "duckdb")]
+    calls.push(("query", json!({ "sql": "SELECT * FROM \"Fee\"" })));
+    let replies = tools(&dir, false, &calls);
+    for ((tool, args), r) in calls.iter().zip(&replies) {
+        let t = r.to_string();
+        assert!(!["school run", "NIGHTFALL", "MOONLIGHT"].iter().any(|w| t.contains(w)), "{} {}: {}", tool, args, t);
+        // (the one that names the file itself says so; where a link leads is nobody's to read)
+        assert!(args.to_string().contains("ByName") || !t.contains("glossary"), "{} {}: {}", tool, args, t);
+        if args.to_string().contains("Fee") {
+            assert!(t.contains("fee-1"), "rows in private/ are rows: {}", t);
+        }
+    }
+    let said = cli_json(&dir, &["validate"]);
+    let w132: Vec<&str> = said["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "W132").filter_map(|d| d["message"].as_str()).collect();
+    assert!(w132.iter().any(|m| m.contains("source `linked` names a .yaml file, which is not read here: it holds definitions, maybe private ones")) || cfg!(not(unix)), "{:?}", w132);
+    assert!(w132.iter().any(|m| m.contains("source `kept` names a .yaml file")), "{:?}", w132);
+}
+
 #[test]
 fn a_private_definitions_grade_is_in_private_trust_yaml_and_nowhere_in_trust_yaml() {
     let (_s, dir) = Scratch::fixture("trust");

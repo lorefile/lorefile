@@ -1,11 +1,12 @@
 # Build stage: compiles the binary with DuckDB bundled (expect 5-10 minutes).
-# examples/ and packs/ are compiled in as the read-only shipped spaces.
+# examples/ and packs/ are compiled in as the read-only shipped spaces, templates/ as the starts of a new one.
 FROM rust:1.89-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs examples.lock ./
 COPY src ./src
 COPY examples ./examples
 COPY packs ./packs
+COPY templates ./templates
 RUN cargo build --release --locked
 
 # Runtime stage: a small image with just the binary. Your spaces live on a volume.

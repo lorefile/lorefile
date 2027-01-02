@@ -1308,6 +1308,15 @@ impl Space {
             }
         }
         let summary = detail["headline"].as_str().map(str::to_string).unwrap_or_else(|| p.summary.clone());
+        if !self.private {
+            if let Some(all) = detail.get_mut("changes").and_then(|v| v.as_array_mut()) {
+                now.scrub().picked_in_changes(all);
+            }
+            // (the same sentences, each after its entity's name)
+            for s in detail["counts"].get_mut("changes").and_then(|v| v.as_array_mut()).into_iter().flatten() {
+                *s = json!(now.scrub().picked(s.as_str().unwrap_or(""), true));
+            }
+        }
         let (summary, reason, detail) = if self.private { (summary, p.reason.clone(), detail) } else { (now.scrub().generated(&summary), now.scrub().text(&p.reason), now.scrub().json_generated(detail, &[])) };
         Waiting { id: p.id.clone(), summary, reason, via: p.via.clone(), caller: p.caller.clone(), created_at: p.created_at.clone(), files, acceptable: blocked.is_none(), blocked, detail, areas, definitions, seen, shown_private: self.private }
     }
@@ -2215,6 +2224,43 @@ pub enum Event {
         /// When.
         at: String,
     },
+    /// \[experimental\] Somebody's AI app, or an app key, called one of the team's other tools
+    /// (`lorefile serve --team-tools`): one for each call, also one that was refused. The same facts are a line in the log
+    /// on the Tools page. Never what was asked or answered, and never a key. It is the workspace's: [`Event::space`] is
+    /// `None`.
+    #[non_exhaustive]
+    TeamToolCalled {
+        /// Whose AI app called, or the app key's name.
+        who: String,
+        /// The AI app; `None` for an app key.
+        app: Option<String>,
+        /// The MCP, by the name the owner gave it; `None` when there is none of the name that was asked for.
+        mcp: Option<String>,
+        /// The tool; `None` when the MCP has none of the name that was asked for.
+        tool: Option<String>,
+        /// How it ended: `went through`, `refused`, `the tool failed`, `timed out`, `key refused`, `not supported` or
+        /// `couldn't be done`.
+        ended: String,
+        /// Why, when it didn't go through, in Lorefile's own words.
+        why: Option<String>,
+        /// The arguments' names, never their values.
+        args: Vec<String>,
+        /// How long it took, in milliseconds.
+        ms: u64,
+        /// When.
+        at: String,
+    },
+    /// \[experimental\] The server's owner changed the team's other tools, or who may use them
+    /// (`lorefile serve --team-tools`). It is the workspace's: [`Event::space`] is `None`.
+    #[non_exhaustive]
+    TeamToolsChanged {
+        /// Who changed it: the owner, by the name they typed.
+        by: String,
+        /// The change in words, as the log keeps it: `gave orders-app-qa: find on acme-mongodb-qa`.
+        said: String,
+        /// When.
+        at: String,
+    },
     /// The webhook fell behind (the `webhook` feature): this many events were dropped, the oldest
     /// first, because 1,000 were waiting to be sent. Only the webhook sends it.
     #[non_exhaustive]
@@ -2257,13 +2303,15 @@ impl Event {
             Event::KeyRevoked { .. } => "key_revoked",
             Event::KeyMakerMade { .. } => "key_maker_made",
             Event::KeyMakerRevoked { .. } => "key_maker_revoked",
+            Event::TeamToolCalled { .. } => "team_tool_called",
+            Event::TeamToolsChanged { .. } => "team_tools_changed",
         }
     }
 
     /// \[experimental\] The space it happened in; `None` for [`Event::TokenUsed`],
     /// [`Event::AccessChanged`], [`Event::StructurePublished`], [`Event::KeyMade`], [`Event::KeyRevoked`],
-    /// [`Event::KeyMakerMade`], [`Event::KeyMakerRevoked`] and
-    /// [`Event::EventsDropped`], which are the server's.
+    /// [`Event::KeyMakerMade`], [`Event::KeyMakerRevoked`], [`Event::TeamToolCalled`],
+    /// [`Event::TeamToolsChanged`] and [`Event::EventsDropped`], which are the server's.
     pub fn space(&self) -> Option<&str> {
         match self {
             Event::ProposalCreated { space, .. }
@@ -2285,7 +2333,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => Some(space),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } => None,
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } | Event::TeamToolCalled { .. } | Event::TeamToolsChanged { .. } => None,
         }
     }
 
@@ -2318,6 +2366,8 @@ impl Event {
             | Event::KeyRevoked { at, .. }
             | Event::KeyMakerMade { at, .. }
             | Event::KeyMakerRevoked { at, .. }
+            | Event::TeamToolCalled { at, .. }
+            | Event::TeamToolsChanged { at, .. }
             | Event::EventsDropped { at, .. } => at,
         }
     }
@@ -2344,7 +2394,7 @@ impl Event {
             | Event::SpaceArchived { space, .. }
             | Event::SpaceRestored { space, .. }
             | Event::SpaceDeleted { space, .. } => *space = name.to_string(),
-            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } => {}
+            Event::TokenUsed { .. } | Event::EventsDropped { .. } | Event::AccessChanged { .. } | Event::StructurePublished { .. } | Event::KeyMade { .. } | Event::KeyRevoked { .. } | Event::KeyMakerMade { .. } | Event::KeyMakerRevoked { .. } | Event::TeamToolCalled { .. } | Event::TeamToolsChanged { .. } => {}
         }
     }
 
@@ -4048,6 +4098,8 @@ pub struct ServeOptions {
     no_usage: bool,
     /// The memory people's own views may take together ([`ServeOptions::view_memory_mb`], 0.4.24).
     view_memory_mb: Option<u32>,
+    #[cfg(feature = "team-tools")]
+    team_tools: Option<TeamTools>,
 }
 
 #[cfg(feature = "bucket")]
@@ -4124,7 +4176,41 @@ impl std::fmt::Debug for ServeOptions {
             // lane D: host
             .field("usage", &!self.no_usage)
             .field("view_memory_mb", &self.view_memory_mb)
+            .field("team_tools", &self.team_tools_said())
             .finish()
+    }
+}
+
+#[cfg(feature = "team-tools")]
+impl ServeOptions {
+    /// \[experimental\] A team's other tools through this server, as `lorefile serve --team-tools` has them
+    /// (specs/2027-01-01-team-tools-open-source.md): its owner adds other MCPs, each with one key, and people's
+    /// AI apps and app keys read with them, each only with the tools the owner gave them. Off without it:
+    /// then Lorefile holds no such key and calls nobody. [`TeamTools`] says which addresses inside your
+    /// network an entry may have, and which of the four places (the lists, the lock, the log and the limits)
+    /// are your app's own. The server's owner does all of it on the page, under Tools, with
+    /// [`ServeOptions::allow_edit`] or without.
+    ///
+    /// Without a lock of your app's, `LOREFILE_LOCK_KEY` or `LOREFILE_LOCK_KEY_FILE` is read from the
+    /// environment, and the keys given there (`LOREFILE_MCP_…`) when an entry names one. In a [`Host`], or
+    /// with [`TeamTools::lists`] of your app's, no entry names one: a workspace's owner isn't who runs the
+    /// server, so they type the key. In a [`Host`] 4 calls to other servers run at once for one
+    /// workspace and 12 over all of them. Needs the `team-tools` feature.
+    pub fn team_tools(mut self, tools: TeamTools) -> ServeOptions {
+        self.team_tools = Some(tools);
+        self
+    }
+}
+
+#[cfg(feature = "serve")]
+impl ServeOptions {
+    /// Which of the places for a team's other tools are the app's, for `Debug`.
+    fn team_tools_said(&self) -> String {
+        #[cfg(feature = "team-tools")]
+        if let Some(t) = &self.team_tools {
+            return format!("{:?}", t);
+        }
+        "off".into()
     }
 }
 
@@ -4583,6 +4669,20 @@ pub struct HostCaller {
     tools: Option<ToolSet>,
     spaces: Option<Vec<String>>,
     access: Option<Access>,
+    #[cfg(feature = "team-tools")]
+    team_tools: Option<TeamToolsCaller>,
+}
+
+#[cfg(feature = "team-tools")]
+impl HostCaller {
+    /// \[experimental\] Who this is to the team's other tools ([`ServeOptions::team_tools`]), said on every
+    /// request: the owner, a person by their id, an app key by its id and mark, or nobody
+    /// ([`TeamToolsCaller::none`]), for a workspace that is paused. Without it: nobody.
+    /// Needs the `team-tools` feature.
+    pub fn team_tools(mut self, who: TeamToolsCaller) -> HostCaller {
+        self.team_tools = Some(who);
+        self
+    }
 }
 
 #[cfg(feature = "serve")]
@@ -4592,7 +4692,16 @@ impl HostCaller {
     /// clean suggestion on a server started with [`ServeOptions::allow_edit`]. Without private
     /// definitions, offered the server's tools.
     pub fn new(who: Verified, level: TokenLevel) -> HostCaller {
-        HostCaller { who, level, private: false, tools: None, spaces: None, access: None }
+        HostCaller {
+            who,
+            level,
+            private: false,
+            tools: None,
+            spaces: None,
+            access: None,
+            #[cfg(feature = "team-tools")]
+            team_tools: None,
+        }
     }
 
     /// \[experimental\] Whether it may pass `include_private: true` (default no), as a named
@@ -4643,7 +4752,7 @@ impl HostCaller {
             Some(t) => Some(t.internal().map_err(|e| format!("the app's sign-in answered with tools Lorefile can't take: {}", e))?),
             None => None,
         };
-        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, person_of: self.who.person_of, level: token_level(self.level), private: self.private, tools, spaces: self.spaces, access: self.access })
+        Ok(crate::serve::HostGrant { name: self.who.name, verified_by: self.who.verified_by, at: self.who.at, person_of: self.who.person_of, level: token_level(self.level), private: self.private, tools, spaces: self.spaces, access: self.access, #[cfg(feature = "team-tools")] team_tools: self.team_tools })
     }
 }
 
@@ -5428,10 +5537,15 @@ impl Server {
     /// on the same site or an `https://` address (a path alone, for one that opens inside the page), a
     /// label it can't take, or more than 20 links (#112, #136); a replaced or hidden item
     /// ([`ServeOptions::replace_item`], [`ServeOptions::hide_item`]) the page doesn't have, or named
-    /// twice (#137);
+    /// twice (#137); an address [`ServeOptions::team_tools`] can't be allowed, or places of your own for
+    /// it with no workspace named;
     /// [`Error::Io`] when the port can't be bound.
     pub fn start(dir: impl AsRef<std::path::Path>, options: &ServeOptions) -> Result<Server, Error> {
         let setup = setup_of(dir.as_ref(), options)?;
+        #[cfg(feature = "team-tools")]
+        if let Some(t) = &options.team_tools {
+            crate::serve::team_tools_routes::fits(t, None).map_err(|message| Error::Refused { message })?;
+        }
         let host = options.host.as_deref().unwrap_or("127.0.0.1");
         let running = crate::serve::start(setup, host, options.port).map_err(|e| Error::Io { message: format!("{:#}", e) })?;
         Ok(Server { running })
@@ -5766,6 +5880,8 @@ pub(crate) fn setup_opening(dir: &std::path::Path, options: &ServeOptions, open_
         uploads,
         // lane D: host
         usage: !options.no_usage,
+        #[cfg(feature = "team-tools")]
+        team_tools: options.team_tools.clone(),
         ..crate::serve::Setup::new(reg, edit, login)
     })
 }
@@ -6446,5 +6562,411 @@ impl StateStore for MemoryStore {
     fn put_earlier(&self, changes: &[HistoryEntry]) -> Result<(), Error> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).earlier = changes.to_vec();
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A team's other tools (specs/2027-01-01-team-tools-open-source.md, Part 9)
+// ---------------------------------------------------------------------------
+
+/// \[experimental\] One entry of a team's other tools, as the place that keeps it gave it: for
+/// [`TeamToolsLists`]. Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TeamToolsRecord {
+    /// \[experimental\] The entry's name, which [`TeamToolsLists::save`] was given.
+    pub name: String,
+    /// \[experimental\] Its text (JSON), as [`TeamToolsLists::save`] was given it. It holds no key in the clear.
+    pub text: String,
+    /// \[experimental\] What changes with every save of it, such as the time your database gives: a save
+    /// says which one it read.
+    pub version: String,
+}
+
+#[cfg(feature = "team-tools")]
+impl TeamToolsRecord {
+    /// \[experimental\] A record as your app read it.
+    pub fn new(name: &str, text: &str, version: &str) -> TeamToolsRecord {
+        TeamToolsRecord { name: name.into(), text: text.into(), version: version.into() }
+    }
+}
+
+/// \[experimental\] Where the lists of a team's other tools are kept: one record for each entry (an MCP,
+/// its locked key, its tools and who may use them). Every call names the workspace it is for: the space's
+/// name in [`Host::answer`], or [`TeamTools::workspace`]. `Err` is your app's own
+/// sentence, which the workspace's owner may read, and nobody else. Needs the `team-tools` feature.
+///
+/// # What your app does when its people, keys and spaces change
+///
+/// An entry's text says who may use what, by id. For the people, tokens and spaces Lorefile keeps itself it
+/// keeps those lines in order, in your lists too. It knows nothing of the ones your app keeps, so your app
+/// calls these, on the same [`TeamTools`] it gave its options:
+///
+/// - **A person leaves, or a key is revoked:** [`TeamTools::forget`]. The line gives nobody anything more as
+///   soon as your sign-in no longer names them, as long as no id ever becomes somebody else's.
+/// - **A space is deleted:** [`TeamTools::forget_space`], at the latest before another space takes its name.
+///   Otherwise everybody with a role in the new one gets what was given in the old one.
+/// - **A role is given, raised or taken, or spaces are merged:** [`TeamTools::gains`] first. When it names an
+///   entry, only the workspace's owner may say yes: an Owner of one space must not open the team's tools to
+///   somebody that way.
+/// - **Your own screens give or take tools:** [`TeamTools::give`] and [`TeamTools::take`]. Never write the
+///   text yourself: what is in it changes with Lorefile.
+///
+/// When one of them is `Err`, don't go on with what it was for.
+#[cfg(feature = "team-tools")]
+pub trait TeamToolsLists: Send + Sync {
+    /// \[experimental\] Every entry of the workspace.
+    fn all(&self, workspace: &str) -> Result<Vec<TeamToolsRecord>, String>;
+
+    /// \[experimental\] One entry, read now and never from a memory: each call checks what it says.
+    fn one(&self, workspace: &str, name: &str) -> Result<Option<TeamToolsRecord>, String>;
+
+    /// \[experimental\] Keep `text` as the entry `name`, or take it out (`None`), if its version is still
+    /// `version` (`None`: there is no such entry yet). `Ok(false)`: it isn't, somebody else saved in
+    /// between, and nothing was changed.
+    fn save(&self, workspace: &str, name: &str, text: Option<&str>, version: Option<&str>) -> Result<bool, String>;
+
+    /// \[experimental\] Whether the workspace's owner stopped every entry at once.
+    fn stopped(&self, workspace: &str) -> Result<bool, String>;
+
+    /// \[experimental\] Stop every entry, or start them again.
+    fn stop(&self, workspace: &str, stopped: bool) -> Result<(), String>;
+
+    /// \[experimental\] What a key's lock is tied to beside the entry: the workspace's name, unless your app
+    /// says otherwise. It may never change for a workspace: its locked keys would not open any more.
+    fn id(&self, workspace: &str) -> Result<String, String> {
+        Ok(workspace.to_string())
+    }
+
+    /// \[experimental\] The people and app keys of your app's own in this workspace, by the ids your sign-in
+    /// gives them: the owner's page then names them, and offers them where somebody is given tools. A line
+    /// for one who isn't among them is shown as somebody who left, and they are given nothing. `None`, which
+    /// it is unless you say otherwise: the page shows their ids.
+    fn names(&self, workspace: &str) -> Result<Option<Vec<TeamToolsWho>>, String> {
+        let _ = workspace;
+        Ok(None)
+    }
+
+    /// \[experimental\] The workspace's spaces, by id: [`TeamTools::give`] gives to everybody in one of these
+    /// alone. A line for a space that isn't there would open the MCP to whoever makes one of its name.
+    /// `None`, which it is unless you say otherwise: it gives to no space. (The page sees them itself.)
+    fn spaces(&self, workspace: &str) -> Result<Option<Vec<String>>, String> {
+        let _ = workspace;
+        Ok(None)
+    }
+}
+
+/// \[experimental\] Who a line of an entry is for, for [`TeamTools::give`] and [`TeamToolsLists::names`].
+/// Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamToolsWho {
+    pub(crate) to: crate::team_tools::access::To,
+    pub(crate) name: String,
+    /// What an app key is for.
+    pub(crate) production: Option<bool>,
+}
+
+#[cfg(feature = "team-tools")]
+impl TeamToolsWho {
+    /// \[experimental\] The workspace's owner, [`TeamToolsCaller::owner`].
+    pub fn owner() -> TeamToolsWho {
+        TeamToolsWho { to: crate::team_tools::access::To::Owner, name: "the owner".into(), production: None }
+    }
+
+    /// \[experimental\] A person, by the id of [`TeamToolsCaller::person`], and the name the log and the page
+    /// show.
+    pub fn person(id: &str, name: &str) -> TeamToolsWho {
+        TeamToolsWho { to: crate::team_tools::access::To::Person(id.into()), name: name.into(), production: None }
+    }
+
+    /// \[experimental\] An app key, by the id of [`TeamToolsCaller::key`], its name, and whether it is for
+    /// production: it is given only entries with the same mark.
+    pub fn key(id: &str, name: &str, production: bool) -> TeamToolsWho {
+        TeamToolsWho { to: crate::team_tools::access::To::Key(id.into()), name: name.into(), production: Some(production) }
+    }
+
+    /// \[experimental\] Everybody who opens this space at `role` or above.
+    pub fn space(space: &str, role: Role) -> TeamToolsWho {
+        TeamToolsWho { to: crate::team_tools::access::To::Group(space.into(), role), name: crate::team_tools::access::group_words(space, role), production: None }
+    }
+}
+
+/// \[experimental\] What [`TeamTools::give`] gives. Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TeamToolsGives {
+    /// \[experimental\] Every tool that only reads, and those switched on later; never one that takes an
+    /// address.
+    Read,
+    /// \[experimental\] Just these, by name: each is switched on, and only reads. None of them: nothing at
+    /// all, whatever a group of theirs is given.
+    Tools(Vec<String>),
+}
+
+/// \[experimental\] The lock on the keys of a team's other tools: your app's own, such as a cloud's key
+/// service. Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+pub trait TeamToolsLock: Send + Sync {
+    /// \[experimental\] Lock `key` so that it opens with this very `tie` alone (additional authenticated
+    /// data). The text to keep: never one that holds the key.
+    fn lock(&self, workspace: &str, tie: &str, key: &str) -> Result<String, String>;
+
+    /// \[experimental\] The key [`TeamToolsLock::lock`] locked with the same `tie`. `Err` says why not, and
+    /// never holds anything of it.
+    fn unlock(&self, workspace: &str, tie: &str, locked: &str) -> Result<String, String>;
+}
+
+/// \[experimental\] The log of the calls: one line (JSON) for each, which never holds what was asked or
+/// answered. Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+pub trait TeamToolsLog: Send + Sync {
+    /// \[experimental\] Keep a new line, from `at` (milliseconds since 1970). It has to be kept when this
+    /// returns: a call goes out only after it. Its id, for [`TeamToolsLog::end`].
+    fn start(&self, workspace: &str, at: i64, line: &str) -> Result<String, String>;
+
+    /// \[experimental\] The same line once the call is over, in the place of the first.
+    fn end(&self, workspace: &str, id: &str, at: i64, line: &str) -> Result<(), String>;
+
+    /// \[experimental\] The newest lines first, `most` of them, all of them from before `below` when it is given.
+    fn latest(&self, workspace: &str, below: Option<i64>, most: usize) -> Result<Vec<String>, String>;
+}
+
+/// \[experimental\] How often somebody called in a minute, for the limits of an app key and of refused
+/// calls. Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+pub trait TeamToolsLimits: Send + Sync {
+    /// \[experimental\] One more by `who` in `minute` (minutes since 1970): how many that makes.
+    fn count(&self, workspace: &str, who: &str, minute: i64) -> Result<u32, String>;
+}
+
+/// \[experimental\] A team's other tools through Lorefile, for [`ServeOptions::team_tools`]:
+/// the owner adds another MCP once, with one key, and people's AI apps and app keys read with it, each only
+/// with the tools the owner gave them. Needs the `team-tools` feature.
+///
+/// Lorefile then holds keys and calls other servers, which it never does otherwise. What an app doesn't
+/// replace is kept as `lorefile serve --team-tools` keeps it: in `.lorefile/`, the keys locked.
+///
+/// ```no_run
+/// # fn main() -> Result<(), lorefile::Error> {
+/// use lorefile::{ServeOptions, TeamTools};
+/// let options = ServeOptions::new().team_tools(TeamTools::new().allow("http://qa-read:3000"));
+/// # let _ = options;
+/// # Ok(()) }
+/// ```
+#[cfg(feature = "team-tools")]
+#[derive(Clone, Default)]
+pub struct TeamTools {
+    pub(crate) allow: Vec<String>,
+    pub(crate) workspace: Option<String>,
+    pub(crate) lists: Option<Arc<dyn TeamToolsLists>>,
+    pub(crate) lock: Option<Arc<dyn TeamToolsLock>>,
+    pub(crate) log: Option<Arc<dyn TeamToolsLog>>,
+    pub(crate) limits: Option<Arc<dyn TeamToolsLimits>>,
+}
+
+/// It says which places are an app's own, and nothing that is in them.
+#[cfg(feature = "team-tools")]
+impl std::fmt::Debug for TeamTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let own = |is: bool| if is { "your app's" } else { "Lorefile's" };
+        f.debug_struct("TeamTools").field("allow", &self.allow).field("workspace", &self.workspace).field("lists", &own(self.lists.is_some())).field("lock", &own(self.lock.is_some())).field("log", &own(self.log.is_some())).field("limits", &own(self.limits.is_some())).finish()
+    }
+}
+
+#[cfg(feature = "team-tools")]
+impl TeamTools {
+    /// \[experimental\] Team tools as `lorefile serve --team-tools` has them.
+    pub fn new() -> TeamTools {
+        TeamTools::default()
+    }
+
+    /// \[experimental\] Let an entry have this address, which is inside your own network, as
+    /// `--team-tools-allow`: a name and a port, `http://qa-read:3000`. Add each in turn.
+    pub fn allow(mut self, address: &str) -> TeamTools {
+        self.allow.push(address.to_string());
+        self
+    }
+
+    /// \[experimental\] The name your places are asked for on a [`Server`]. A
+    /// [`Host`] asks for each space by the name your app gave it.
+    pub fn workspace(mut self, name: &str) -> TeamTools {
+        self.workspace = Some(name.to_string());
+        self
+    }
+
+    /// \[experimental\] Keep the lists in your app's own place.
+    pub fn lists(mut self, lists: impl TeamToolsLists + 'static) -> TeamTools {
+        self.lists = Some(Arc::new(lists));
+        self
+    }
+
+    /// \[experimental\] Lock the keys with your app's own lock.
+    pub fn lock(mut self, lock: impl TeamToolsLock + 'static) -> TeamTools {
+        self.lock = Some(Arc::new(lock));
+        self
+    }
+
+    /// \[experimental\] Keep the log in your app's own place.
+    pub fn log(mut self, log: impl TeamToolsLog + 'static) -> TeamTools {
+        self.log = Some(Arc::new(log));
+        self
+    }
+
+    /// \[experimental\] Count calls in your app's own place, for an app with several instances.
+    pub fn limits(mut self, limits: impl TeamToolsLimits + 'static) -> TeamTools {
+        self.limits = Some(Arc::new(limits));
+        self
+    }
+
+    /// \[experimental\] Give `who` tools of the entry `mcp`, in the place of what they had there. It counts
+    /// from their next call. `by` is who did it, for the log. Like the other calls here it needs the lists and
+    /// the log of your app's own; no [`Event`] tells of it, as it was your app that did it.
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), lorefile::Error> {
+    /// # let tools = lorefile::TeamTools::new();
+    /// use lorefile::{TeamToolsGives, TeamToolsWho};
+    /// let priya = TeamToolsWho::person("m-7", "Priya");
+    /// tools.give("acme", "Dana", "acme-mongodb-qa", &priya, &TeamToolsGives::Read)?;
+    /// // Priya leaves the team
+    /// tools.forget("acme", "Dana", &priya)?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when it may not be given, by the rules of the page: also to an id that is empty or
+    /// over 255 characters, to somebody [`TeamToolsLists::names`] doesn't name, or to everybody in a space
+    /// [`TeamToolsLists::spaces`] doesn't list. [`Error::Io`] when the lists or the log can't be read or
+    /// written. Nothing was given then, in both.
+    pub fn give(&self, workspace: &str, by: &str, mcp: &str, who: &TeamToolsWho, gives: &TeamToolsGives) -> Result<(), Error> {
+        let gives = match gives {
+            TeamToolsGives::Read => crate::team_tools::access::Gives::Read,
+            TeamToolsGives::Tools(names) => crate::team_tools::access::Gives::Only(names.clone()),
+        };
+        crate::team_tools::places::with(self, workspace, |t| {
+            crate::team_tools::places::there(t, who)?;
+            t.give(by, mcp, who.to.clone(), &who.name, who.production.map(Some), gives)
+        })
+    }
+
+    /// \[experimental\] Take the line of `who` away from the entry `mcp`. A person who has none of their own
+    /// may still have a group's.
+    ///
+    /// # Errors
+    ///
+    /// As [`TeamTools::give`], but for whether they are there; they may still have it then.
+    pub fn take(&self, workspace: &str, by: &str, mcp: &str, who: &TeamToolsWho) -> Result<(), Error> {
+        crate::team_tools::places::with(self, workspace, |t| t.take_away(by, mcp, &who.to, &who.name))
+    }
+
+    /// \[experimental\] Take every line of `who` away: a person who left, or a key that was revoked. How many
+    /// there were.
+    ///
+    /// # Errors
+    ///
+    /// As [`TeamTools::take`], and [`Error::Refused`] when an entry's record can't be read, as nobody can say
+    /// who it names; some lines may still be there then.
+    pub fn forget(&self, workspace: &str, by: &str, who: &TeamToolsWho) -> Result<usize, Error> {
+        crate::team_tools::places::with(self, workspace, |t| {
+            who.to.check().map_err(|w| (400, w))?;
+            t.all_read()?;
+            t.clear(by, |to| *to == who.to, &who.name)
+        })
+    }
+
+    /// \[experimental\] Take every line away that is for everybody at some role in `space`: it was deleted, or
+    /// another space is about to take its name. How many there were.
+    ///
+    /// # Errors
+    ///
+    /// As [`TeamTools::forget`]. Make no space of that name then.
+    pub fn forget_space(&self, workspace: &str, by: &str, space: &str) -> Result<usize, Error> {
+        crate::team_tools::places::with(self, workspace, |t| {
+            crate::team_tools::access::To::Group(space.to_string(), Role::Reader).check().map_err(|w| (400, w))?;
+            t.all_read()?;
+            t.clear(by, |to| matches!(to, crate::team_tools::access::To::Group(s, _) if s == space), &crate::team_tools::access::space_words(space))
+        })
+    }
+
+    /// \[experimental\] The entries that open to a person, or of which they could use more, once the spaces
+    /// they open are `after` in the place of `before`, with their role in each. Ask it before you give, raise
+    /// or take a role: taking one can also give more, since of two groups only the tools both have count. Leave
+    /// out an archived space.
+    ///
+    /// # Errors
+    ///
+    /// As [`TeamTools::forget`]: nobody can say then, so leave the role as it is.
+    pub fn gains(&self, workspace: &str, person: &str, before: &[(&str, Role)], after: &[(&str, Role)]) -> Result<Vec<String>, Error> {
+        let who = |opens: &[(&str, Role)]| crate::team_tools::access::Who::Person { id: person.to_string(), opens: opens.iter().map(|(s, r)| (s.to_string(), *r)).collect() };
+        let (before, after) = (who(before), who(after));
+        crate::team_tools::places::with(self, workspace, |t| Ok(t.all_read()?.iter().filter(|e| crate::team_tools::access::crosses(e, &before, &after) || crate::team_tools::access::gains(e, &before, &after)).map(|e| e.name.clone()).collect()))
+    }
+
+    /// Whether a place is the app's own, which has to be told whose it is asked for.
+    pub(crate) fn replaced(&self) -> bool {
+        self.lists.is_some() || self.lock.is_some() || self.log.is_some() || self.limits.is_some()
+    }
+}
+
+/// \[experimental\] Who is calling, for the team's other tools, as your app's sign-in says it
+/// ([`HostCaller::team_tools`]). Needs the `team-tools` feature.
+#[cfg(feature = "team-tools")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamToolsCaller {
+    pub(crate) who: Option<HostWho>,
+    pub(crate) app: String,
+    pub(crate) calls: Option<u32>,
+}
+
+#[cfg(feature = "team-tools")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HostWho {
+    Owner,
+    Person(String),
+    Key { id: String, production: Option<bool> },
+}
+
+#[cfg(feature = "team-tools")]
+impl TeamToolsCaller {
+    /// \[experimental\] Nothing of the team's other tools, for this call: the workspace is stopped,
+    /// or nobody allowed this AI app to use them. Also what a caller without a word of yours gets.
+    pub fn none() -> TeamToolsCaller {
+        TeamToolsCaller { who: None, app: String::new(), calls: None }
+    }
+
+    /// \[experimental\] The workspace's owner. On the page, the owner alone adds entries and says who may use
+    /// what.
+    pub fn owner() -> TeamToolsCaller {
+        TeamToolsCaller { who: Some(HostWho::Owner), app: String::new(), calls: None }
+    }
+
+    /// \[experimental\] A person, by an id that never becomes somebody else's. What they open, and as what,
+    /// is [`HostCaller::access`].
+    pub fn person(id: &str) -> TeamToolsCaller {
+        TeamToolsCaller { who: Some(HostWho::Person(id.to_string())), app: String::new(), calls: None }
+    }
+
+    /// \[experimental\] An app key of your app's, by an id that never becomes another's, and what it is for:
+    /// production, or not. It reaches only entries with the same mark, and makes 60 calls a minute at most
+    /// unless [`TeamToolsCaller::calls`] says otherwise.
+    pub fn key(id: &str, production: bool) -> TeamToolsCaller {
+        TeamToolsCaller { who: Some(HostWho::Key { id: id.to_string(), production: Some(production) }), app: String::new(), calls: None }
+    }
+
+    /// \[experimental\] The most calls they make in a minute. Without it a person's AI apps have no such
+    /// limit, and an app key has 60.
+    pub fn calls(mut self, a_minute: u32) -> TeamToolsCaller {
+        self.calls = Some(a_minute);
+        self
+    }
+
+    /// \[experimental\] The AI app they call through, for the log: `Claude`.
+    pub fn app(mut self, name: &str) -> TeamToolsCaller {
+        self.app = name.to_string();
+        self
     }
 }

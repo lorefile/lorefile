@@ -376,14 +376,15 @@ pub fn set_roles(root: &Path, name: &str, give: &[(String, Role)], take: &[Strin
 
 /// The people whose list names the space `id`, by name (access per space, Part 10: a new space that takes an id
 /// still on somebody's list asks first). Somebody set to every space has no list, and is not one of them.
-pub fn listing(root: &Path, id: &str) -> Vec<String> {
-    read_at(&crate::signin::place(root, NAME, false)).map(|people| people.iter().filter(|p| p.access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.iter().any(|(k, _)| k == id))).map(|p| p.who.name.clone()).collect()).unwrap_or_default()
+pub fn listing(root: &Path, id: &str) -> Result<Vec<String>, String> {
+    let people = read_at(&crate::signin::place(root, NAME, false)).map_err(|why| format!("{} can't be read ({})", NAME, why))?;
+    Ok(people.iter().filter(|p| p.access.as_ref().and_then(|a| a.spaces()).is_some_and(|l| l.iter().any(|(k, _)| k == id))).map(|p| p.who.name.clone()).collect())
 }
 
 /// Take the space `id` out of every person's list, by `by`, a line in the log each: what a new space that takes
 /// the id does when its maker says "Clear them". The people it was taken from.
 pub fn drop_space(root: &Path, id: &str, by: &str) -> Result<Vec<String>, Fail> {
-    if listing(root, id).is_empty() {
+    if listing(root, id).map_err(Fail::Io)?.is_empty() {
         return Ok(Vec::new());
     }
     let gone = change(root, |people| {
