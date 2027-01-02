@@ -1311,7 +1311,8 @@ fn a_save_says_nothing_of_a_private_where_its_new_kinds_take_over() {
 }
 
 /// Many kinds under one parent are read in about the time of as many entities without one: what they mark and keep
-/// private is worked out once, not by each of them over all the others.
+/// private is worked out once, not by each of them over all the others. (Worked out by each, these took 10 and 20
+/// seconds where they take 2: the limit leaves a slow computer room, and not that.)
 #[test]
 fn many_kinds_under_one_parent_are_read_in_good_time() {
     let space = |n: usize, mark: &str, kind: &dyn Fn(usize) -> String| {
@@ -1328,7 +1329,7 @@ fn many_kinds_under_one_parent_are_read_in_good_time() {
         began.elapsed()
     };
     let (few, many) = (first(space(600, "", &alone)), first(space(600, ", private: true", &by("email"))));
-    assert!(many < few * 3 + Duration::from_secs(1), "{:?}, and {:?} without a parent", many, few);
+    assert!(many < few * 3 + Duration::from_secs(3), "{:?}, and {:?} without a parent", many, few);
     // and `validate`, with nothing private
     let checked = |sp: Space| {
         let began = Instant::now();
@@ -1336,7 +1337,7 @@ fn many_kinds_under_one_parent_are_read_in_good_time() {
         began.elapsed()
     };
     let (few, many) = (checked(space(900, "", &alone)), checked(space(900, "", &by("plan"))));
-    assert!(many < few * 3 + Duration::from_secs(1), "{:?}, and {:?} without a parent", many, few);
+    assert!(many < few * 3 + Duration::from_secs(3), "{:?}, and {:?} without a parent", many, few);
 }
 
 /// A row that isn't of the kind an action takes: what it is instead is said, a personal or restricted value masked.

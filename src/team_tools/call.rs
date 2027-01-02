@@ -223,7 +223,10 @@ impl Slot {
             return None;
         }
         if let Some(most) = all {
-            ALL.fetch_update(SeqCst, SeqCst, |n| (n < most).then_some(n + 1)).ok()?;
+            // (`try_update` in a newer Rust than the oldest one this builds with)
+            #[allow(deprecated)]
+            let took = ALL.fetch_update(SeqCst, SeqCst, |n| (n < most).then_some(n + 1));
+            took.ok()?;
         }
         for (which, _) in places {
             *running.entry(which.clone()).or_default() += 1;

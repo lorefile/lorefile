@@ -179,11 +179,11 @@ impl<'a> Files<'a> {
         std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
         let mut f = how.open(&path).map_err(say)?;
         // a line that was cut off (a full disk, a computer that went off) stays one of its own: this one never joins it
-        let mut last = [b'\n'];
+        let mut last = *b"\n";
         if f.seek(std::io::SeekFrom::End(0)).map_err(say)? > 0 {
             f.seek(std::io::SeekFrom::End(-1)).and_then(|_| f.read_exact(&mut last)).map_err(say)?;
         }
-        let whole = format!("{}{}\n", if last == [b'\n'] { "" } else { "\n" }, line);
+        let whole = format!("{}{}\n", if last == *b"\n" { "" } else { "\n" }, line);
         f.write_all(whole.as_bytes()).map_err(say)?;
         if lasts {
             f.sync_data().map_err(say)?;

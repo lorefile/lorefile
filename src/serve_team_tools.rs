@@ -890,13 +890,10 @@ fn forget(reg: &Mutex<Registry>, ctx: &Ctx, by: &str, why: &str, gone: impl Fn(&
     let at_rest;
     let on = match &ctx.team_tools {
         Some(on) => on,
-        None => match On::new(TeamTools::new(), &ctx.root, true, ctx.home.is_some(), Vec::new(), None, None) {
-            Ok(o) => {
-                at_rest = o;
-                &at_rest
-            }
-            Err(why) => return Err(why),
-        },
+        None => {
+            at_rest = On::new(TeamTools::new(), &ctx.root, true, ctx.home.is_some(), Vec::new(), None, None)?;
+            &at_rest
+        }
     };
     with(on, reg, ctx, true, |t| t.clear(by, &gone, why)).map_err(|(_, why)| why)
 }
